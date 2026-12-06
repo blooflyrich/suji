@@ -19,7 +19,10 @@ const coverRawRgbCache = new Map<string, [number, number, number]>();
 const coverAspectCache = new Map<string, number>();
 let sharedSampleCanvas: HTMLCanvasElement | null = null;
 
-function sampleImageRawRgb(img: HTMLImageElement, cacheKey: string): [number, number, number] | null {
+function sampleImageRawRgb(
+  img: HTMLImageElement,
+  cacheKey: string,
+): [number, number, number] | null {
   const cached = coverRawRgbCache.get(cacheKey);
   if (cached) return cached;
   try {
@@ -67,14 +70,29 @@ function sampleImageRawRgb(img: HTMLImageElement, cacheKey: string): [number, nu
   }
 }
 
-function highlightText(text: string, query?: string): ReactNode {
-  const terms = (query ?? "")
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean);
-  if (!text || terms.length === 0) return text;
+let cachedHighlightQuery = "";
+let cachedHighlightRegex: RegExp | null = null;
+
+function getHighlightRegex(query?: string): RegExp | null {
+  const normalized = (query ?? "").trim();
+  if (!normalized) return null;
+  if (normalized === cachedHighlightQuery) return cachedHighlightRegex;
+  const terms = normalized.split(/\s+/u).filter(Boolean);
+  if (terms.length === 0) {
+    cachedHighlightQuery = normalized;
+    cachedHighlightRegex = null;
+    return null;
+  }
   const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const regex = new RegExp(`(${escaped.join("|")})`, "giu");
+  cachedHighlightQuery = normalized;
+  cachedHighlightRegex = new RegExp(`(${escaped.join("|")})`, "giu");
+  return cachedHighlightRegex;
+}
+
+function highlightText(text: string, query?: string): ReactNode {
+  if (!text) return text;
+  const regex = getHighlightRegex(query);
+  if (!regex) return text;
   const parts = text.split(regex);
   if (parts.length <= 1) return text;
   return parts.map((part, idx) =>
@@ -128,11 +146,11 @@ const WallCard = memo(function WallCard({
     if (!note.coverImage) return "";
     return resolveMarkdownImageSrc(note.coverImage, imageBaseDir, convertFileSrc);
   }, [note.coverImage, imageBaseDir]);
-  const [coverRawRgb, setCoverRawRgb] = useState<[number, number, number] | null>(
-    () => (coverUrl ? coverRawRgbCache.get(coverUrl) ?? null : null),
+  const [coverRawRgb, setCoverRawRgb] = useState<[number, number, number] | null>(() =>
+    coverUrl ? (coverRawRgbCache.get(coverUrl) ?? null) : null,
   );
-  const [coverAspect, setCoverAspect] = useState<number>(
-    () => (coverUrl ? coverAspectCache.get(coverUrl) ?? 4 / 3 : 4 / 3),
+  const [coverAspect, setCoverAspect] = useState<number>(() =>
+    coverUrl ? (coverAspectCache.get(coverUrl) ?? 4 / 3) : 4 / 3,
   );
   const longPressTimerRef = useRef<number | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
@@ -140,8 +158,8 @@ const WallCard = memo(function WallCard({
 
   useEffect(() => {
     setImgFailed(false);
-    setCoverRawRgb(coverUrl ? coverRawRgbCache.get(coverUrl) ?? null : null);
-    setCoverAspect(coverUrl ? coverAspectCache.get(coverUrl) ?? 4 / 3 : 4 / 3);
+    setCoverRawRgb(coverUrl ? (coverRawRgbCache.get(coverUrl) ?? null) : null);
+    setCoverAspect(coverUrl ? (coverAspectCache.get(coverUrl) ?? 4 / 3) : 4 / 3);
   }, [coverUrl]);
 
   useEffect(() => {
@@ -264,7 +282,7 @@ const WallCard = memo(function WallCard({
       }
       onTouchEnd={isMobile && onMobileLongPress ? cancelLongPress : undefined}
       onTouchCancel={isMobile && onMobileLongPress ? cancelLongPress : undefined}
-      className={`floral-wall-card group relative rounded-[18px] overflow-hidden text-left border transition-all duration-150 cursor-pointer flex flex-col ${
+      className={`floral-wall-card group relative rounded-[18px] overflow-hidden text-left border transition-[transform,border-color,box-shadow,background-color] duration-150 cursor-pointer flex flex-col ${
         isSelected
           ? "bg-bamboo-mist/92 border-bamboo/35 shadow-[0_6px_20px_rgba(45,90,61,0.12)]"
           : "floral-apple-card hover:border-bamboo/30 hover:shadow-[0_6px_18px_var(--color-shadow)]"
@@ -288,8 +306,23 @@ const WallCard = memo(function WallCard({
                 coverAspectCache.set(coverUrl, ratio);
                 setCoverAspect(ratio);
               }
-              const raw = sampleImageRawRgb(imgEl, coverUrl);
-              if (raw) setCoverRawRgb(raw);
+              if (
+                typeof document !== "undefined" &&
+                document.documentElement.getAttribute("data-card-glass") === "on"
+              ) {
+                const runSample = () => {
+                  const raw = sampleImageRawRgb(imgEl, coverUrl);
+                  if (raw) setCoverRawRgb(raw);
+                };
+                if (
+                  typeof window !== "undefined" &&
+                  typeof window.requestIdleCallback === "function"
+                ) {
+                  window.requestIdleCallback(runSample, { timeout: 300 });
+                } else {
+                  globalThis.setTimeout(runSample, 0);
+                }
+              }
             }}
             onError={() => setImgFailed(true)}
             className="w-full h-full object-cover block group-hover:scale-[1.02] transition-transform duration-300"
@@ -355,14 +388,18 @@ const WallCard = memo(function WallCard({
             <span className="text-[10.5px] font-body font-medium text-bamboo/90">
               私密内容已隐藏
             </span>
-            <span className="text-[9.5px] font-body text-ink-ghost">
-              点开查看完整笔记
-            </span>
+            <span className="text-[9.5px] font-body text-ink-ghost">点开查看完整笔记</span>
           </div>
         ) : isVoiceOnlyCard ? (
           <div className="my-1 px-2.5 py-2 rounded-xl bg-bamboo-mist/55 border border-bamboo/15 flex items-center gap-2">
             <span className="w-6 h-6 rounded-full bg-bamboo/90 text-cloud flex items-center justify-center shrink-0">
-              <svg width="10" height="10" viewBox="0 0 14 14" fill="currentColor" className="translate-x-[0.5px]">
+              <svg
+                width="10"
+                height="10"
+                viewBox="0 0 14 14"
+                fill="currentColor"
+                className="translate-x-[0.5px]"
+              >
                 <path d="M3 2.1c0-.76.82-1.23 1.48-.85l7.4 4.28a.98.98 0 0 1 0 1.7l-7.4 4.28A.98.98 0 0 1 3 10.66V2.1Z" />
               </svg>
             </span>
@@ -391,8 +428,7 @@ const WallCard = memo(function WallCard({
             {visibleTags.map((tag) => {
               const lower = tag.toLowerCase();
               const isMatched =
-                activeTagSet.has(lower) ||
-                [...activeTagSet].some((a) => lower.startsWith(`${a}/`));
+                activeTagSet.has(lower) || [...activeTagSet].some((a) => lower.startsWith(`${a}/`));
               return (
                 <button
                   key={tag}
@@ -422,7 +458,7 @@ const WallCard = memo(function WallCard({
             <span className="tabular-nums shrink-0">{formatShortDate(note.updatedAt)}</span>
             {isMasked || isVaultNote ? (
               <span
-                className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/90 text-bamboo font-body text-[9px] shrink-0"
+                className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded-full bg-bamboo-mist/90 text-bamboo font-body text-[9px] leading-none shrink-0"
                 title={isVaultNote ? "位于私密暗匣" : "列表防窥遮罩"}
               >
                 <svg
@@ -443,10 +479,19 @@ const WallCard = memo(function WallCard({
             ) : null}
             {note.hasAudio && !isMasked ? (
               <span
-                className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/85 text-bamboo font-body text-[9px] shrink-0"
+                className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded-full bg-bamboo-mist/85 text-bamboo font-body text-[9px] leading-none shrink-0"
                 title="包含语音录音"
               >
-                <svg width="8.5" height="8.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <svg
+                  width="8.5"
+                  height="8.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
                   <rect x="9" y="2" width="6" height="12" rx="3" />
                   <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
                 </svg>
@@ -456,7 +501,7 @@ const WallCard = memo(function WallCard({
           </div>
           {note.category ? (
             <span
-              className="truncate max-w-[92px] px-1.5 py-[1px] rounded bg-paper-deep/45 font-body text-bamboo/80"
+              className="inline-flex items-center leading-none truncate max-w-[92px] px-1.5 py-[2px] rounded bg-paper-deep/45 font-body text-bamboo/80"
               title={note.category}
             >
               {note.category.split("/").pop()}
@@ -563,18 +608,35 @@ export const NoteCardWall = memo(function NoteCardWall({
     }
 
     const nodes = cardNodesRef.current;
+    // 超 80 张卡片跳过 FLIP 测量，避免大库筛选触发昂贵批量回流
+    if (nodes.size > 80) {
+      for (const el of nodes.values()) {
+        el.style.transition = "";
+        el.style.transform = "";
+        el.style.opacity = "";
+      }
+      prevRectsRef.current = new Map();
+      prevIdsRef.current = new Set(nodes.keys());
+      if (nodes.size > 0) hasMountedRef.current = true;
+      return;
+    }
+
     const nextRects = new Map<string, DOMRect>();
     const nextIds = new Set<string>();
+    const viewportH = typeof window !== "undefined" ? window.innerHeight : 1200;
 
-    // 读写严格分批：先批量清空行内变换，再批量测量坐标，避免 N 次交替读写触发 N 次强制同步回流
+    // 读写严格分批：先批量清空行内变换，再仅对视口附近卡片记录坐标，避免离屏动画浪费
     for (const el of nodes.values()) {
       el.style.transition = "none";
       el.style.transform = "";
       el.style.opacity = "";
     }
     for (const [id, el] of nodes) {
-      nextRects.set(id, el.getBoundingClientRect());
       nextIds.add(id);
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom >= -120 && rect.top <= viewportH + 120) {
+        nextRects.set(id, rect);
+      }
     }
 
     const prevRects = prevRectsRef.current;
@@ -661,9 +723,7 @@ export const NoteCardWall = memo(function NoteCardWall({
       return (
         <div className="px-3 py-8 text-center animate-view-fade">
           <div className="inline-flex flex-col items-center gap-2 px-4 py-4 rounded-2xl bg-paper-warm/65 border border-paper-deep/45">
-            <span className="text-[12px] text-ink-faint">
-              当前印签组合下暂无笔记
-            </span>
+            <span className="text-[12px] text-ink-faint">当前印签组合下暂无笔记</span>
             {onClearTags && (
               <button
                 type="button"
@@ -681,10 +741,7 @@ export const NoteCardWall = memo(function NoteCardWall({
   }
 
   return (
-    <div
-      ref={containerRef}
-      className="grid grid-cols-2 gap-2 px-1 pt-0.5 pb-2 items-start"
-    >
+    <div ref={containerRef} className="grid grid-cols-2 gap-2 px-1 pt-0.5 pb-2 items-start">
       <div className="flex flex-col gap-2 min-w-0">
         {leftCol.map((note) => (
           <WallCard

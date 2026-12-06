@@ -100,7 +100,8 @@ const TaskListContext = createContext<((offset: number, checked: boolean) => voi
   undefined,
 );
 
-const remarkPlugins = [remarkGfm, remarkMath, remarkAlerts, remarkBreaks];
+const remarkPluginsWithMath = [remarkGfm, remarkMath, remarkAlerts, remarkBreaks];
+const remarkPluginsNoMath = [remarkGfm, remarkAlerts, remarkBreaks];
 const sanitizeSchema = {
   ...defaultSchema,
   // v1.2.8：录音在 Markdown 笔记里以 <audio> 标签内联播放。
@@ -153,11 +154,18 @@ function allowImageUrlTransform(url: string): string {
   return defaultUrlTransform(value);
 }
 
-const rehypePluginsDefault = [rehypeKatex, rehypeSlug, rehypeTaskLists];
-const rehypePluginsWithHtml = [
+const rehypePluginsDefaultWithMath = [rehypeKatex, rehypeSlug, rehypeTaskLists];
+const rehypePluginsDefaultNoMath = [rehypeSlug, rehypeTaskLists];
+const rehypePluginsWithHtmlWithMath = [
   rehypeRaw,
   [rehypeSanitize, sanitizeSchema],
   rehypeKatex,
+  rehypeSlug,
+  rehypeTaskLists,
+] as Parameters<typeof Markdown>[0]["rehypePlugins"];
+const rehypePluginsWithHtmlNoMath = [
+  rehypeRaw,
+  [rehypeSanitize, sanitizeSchema],
   rehypeSlug,
   rehypeTaskLists,
 ] as Parameters<typeof Markdown>[0]["rehypePlugins"];
@@ -399,10 +407,19 @@ const MarkdownBody = memo(function MarkdownBody({
   if (!content.trim()) {
     return <p className="text-ink-ghost leading-[1.9]">{emptyHint}</p>;
   }
+  const hasMath = content.includes("$");
+  const activeRemarkPlugins = hasMath ? remarkPluginsWithMath : remarkPluginsNoMath;
+  const activeRehypePlugins = renderHtml
+    ? hasMath
+      ? rehypePluginsWithHtmlWithMath
+      : rehypePluginsWithHtmlNoMath
+    : hasMath
+      ? rehypePluginsDefaultWithMath
+      : rehypePluginsDefaultNoMath;
   return (
     <Markdown
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={renderHtml ? rehypePluginsWithHtml : rehypePluginsDefault}
+      remarkPlugins={activeRemarkPlugins}
+      rehypePlugins={activeRehypePlugins}
       urlTransform={allowImageUrlTransform}
       components={components}
     >
@@ -429,6 +446,8 @@ export const MarkdownPreview = memo(function MarkdownPreview({
   contentRef.current = content;
   const onContentChangeRef = useRef(onContentChange);
   onContentChangeRef.current = onContentChange;
+  const onImageClickRef = useRef(onImageClick);
+  onImageClickRef.current = onImageClick;
   const loadedSrcsRef = useRef<Set<string>>(new Set());
   const aspectRatiosRef = useRef<Map<string, string>>(new Map());
 
@@ -513,7 +532,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
         el.classList.contains("floral-md-img-selected")
       ) {
         clearSelectedImage();
-        onImageClick?.(rawSrc, alt);
+        onImageClickRef.current?.(rawSrc, alt);
         return;
       }
 
@@ -530,7 +549,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
         widthPercent: parseImageWidthPercent(el.getAttribute("width"), el.style),
       });
     },
-    [clearSelectedImage, onImageClick],
+    [clearSelectedImage],
   );
 
   const handleCommitImageWidth = useCallback((nextWidthPercent: number | null) => {
@@ -616,18 +635,15 @@ export const MarkdownPreview = memo(function MarkdownPreview({
                   }
                 : undefined
             }
-            onDoubleClick={
-              onImageClick
-                ? (event) => {
-                    event.stopPropagation();
-                    clearSelectedImage();
-                    onImageClick(rawSrc, alt ?? "");
-                  }
-                : undefined
-            }
+            onDoubleClick={(event) => {
+              if (!onImageClickRef.current) return;
+              event.stopPropagation();
+              clearSelectedImage();
+              onImageClickRef.current(rawSrc, alt ?? "");
+            }}
             {...props}
-            // 放在 {...props} 之后，确保不被 Markdown 原始属性覆盖；使用 async 解码避免大图重排期阻塞主线程。
-            loading="eager"
+            // 放在 {...props} 之后，确保不被 Markdown 原始属性覆盖；使用 lazy + async 避免长文离屏大图抢占首帧。
+            loading="lazy"
             decoding="async"
             style={{
               opacity: alreadyLoaded ? 1 : 0,
@@ -652,15 +668,7 @@ export const MarkdownPreview = memo(function MarkdownPreview({
         );
       },
     }),
-    [
-      imageBaseDir,
-      onContentChange,
-      onImageClick,
-      onImageEdit,
-      handleSelectImageEl,
-      clearSelectedImage,
-      t,
-    ],
+    [imageBaseDir, handleSelectImageEl, clearSelectedImage, t],
   );
   const handleTaskToggle = useCallback((offset: number, checked: boolean) => {
     const current = contentRef.current;

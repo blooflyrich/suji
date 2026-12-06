@@ -145,15 +145,18 @@
   --color-danger-bg: rgba(220, 38, 38, 0.18);
 }
 
-/* Theme transition — applied briefly on desktop during theme switch for a uniform crossfade */
+/* Theme transition — scoped to top-level surfaces to avoid O(N) style recalc on every DOM node */
 html.theme-transition,
-html.theme-transition *,
-html.theme-transition *::before,
-html.theme-transition *::after {
+html.theme-transition .app-window-shell,
+html.theme-transition .floral-titlebar,
+html.theme-transition .floral-side-panel,
+html.theme-transition aside,
+html.theme-transition main,
+html.theme-transition header {
   transition:
-    color 0.28s ease,
-    background-color 0.28s ease,
-    border-color 0.28s ease !important;
+    color 0.24s ease,
+    background-color 0.24s ease,
+    border-color 0.24s ease !important;
   transition-delay: 0s !important;
 }
 html.theme-transition .sliding-highlight {
@@ -1455,51 +1458,43 @@ html.theme-transition .sliding-highlight {
     0 10px 24px -6px rgba(0, 0, 0, 0.54);
 }
 
-/* v3.1.0 / v3.1.1：方案 A + 莫奈路线 3「饱满水滴凸面 · 4 层光学液态玻璃 + 棱镜色彩折射（含无图卡片）」
-   ① 顶部曲面高光冠 + 天光暖棱镜 (::before) ② 下沿厚玻璃内倒角 + 彩色焦散折射光池 (::after)
-   ③ 34–48% 通透渐变玻璃体 + blur(12px) saturate(1.85) ④ 饱满悬浮双层投影 + 单卡莫奈折射焦散 + 按压压陷回弹 */
+/* 滚动瀑布流卡片基础合成隔离：跳过离屏布局/绘制，保障 120Hz 滚动流畅 */
+.floral-wall-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+  contain: layout style paint;
+}
+
+/* v4.0.x：对齐 Android 铁律 #14「晶体液态玻璃」——滚动列表卡片彻底移除逐卡 backdrop-filter，
+   改用高通透晶体渐变 + 亮白棱边 + ≤2 层柔影，既透出宣纸底纹又保障透明 WebView2 HWND 下 120Hz 满帧滚动 */
 :root[data-card-glass="on"] .floral-apple-card {
   position: relative;
   background: linear-gradient(
     156deg,
-    rgba(255, 255, 255, 0.64) 0%,
-    rgba(255, 255, 255, 0.36) 48%,
-    rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.065) 100%
+    rgba(255, 255, 255, 0.72) 0%,
+    rgba(255, 255, 255, 0.44) 48%,
+    rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.08) 100%
   );
-  backdrop-filter: blur(12px) saturate(1.85);
-  -webkit-backdrop-filter: blur(12px) saturate(1.85);
-  border: 1px solid rgba(255, 255, 255, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.88);
   box-shadow:
-    inset 0 2px 3px rgba(255, 255, 255, 0.96),
-    inset 0 1px 0 rgba(255, 255, 255, 1),
-    inset 1px 0 2px rgba(255, 255, 255, 0.64),
-    inset 0 -3px 6px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.14),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.68),
-    0 2px 4px rgba(20, 32, 28, 0.1),
-    0 12px 24px -8px rgba(20, 32, 28, 0.16),
-    0 6px 16px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.19);
+    inset 0 1px 0 rgba(255, 255, 255, 0.96),
+    0 10px 22px -8px rgba(20, 32, 28, 0.14),
+    0 4px 12px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.15);
 }
 :root[data-card-glass="on"] .floral-wall-card.floral-apple-card {
   position: relative;
   border-radius: 22px;
   background: linear-gradient(
     156deg,
-    rgba(255, 255, 255, 0.66) 0%,
-    rgba(255, 255, 255, 0.33) 46%,
-    rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.085) 100%
+    rgba(255, 255, 255, 0.74) 0%,
+    rgba(255, 255, 255, 0.42) 46%,
+    rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.095) 100%
   );
-  backdrop-filter: blur(12px) saturate(1.9);
-  -webkit-backdrop-filter: blur(12px) saturate(1.9);
-  border: 1px solid rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.92);
   box-shadow:
-    inset 0 2px 3.5px rgba(255, 255, 255, 0.98),
-    inset 0 1px 0 rgba(255, 255, 255, 1),
-    inset 1.5px 0 2.5px rgba(255, 255, 255, 0.7),
-    inset 0 -4px 8px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.17),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.76),
-    0 2px 4px rgba(20, 32, 28, 0.12),
-    0 14px 28px -8px rgba(20, 32, 28, 0.19),
-    0 8px 20px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.25);
+    inset 0 1px 0 rgba(255, 255, 255, 0.98),
+    0 12px 24px -8px rgba(20, 32, 28, 0.16),
+    0 6px 16px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.2);
   transition:
     transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
     box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -1515,21 +1510,21 @@ html.theme-transition .sliding-highlight {
   background:
     radial-gradient(
       ellipse 92% 40% at 26% -4%,
-      rgba(255, 255, 255, 0.92) 0%,
-      rgba(255, 255, 255, 0.32) 44%,
+      rgba(255, 255, 255, 0.88) 0%,
+      rgba(255, 255, 255, 0.28) 44%,
       transparent 72%
     ),
     radial-gradient(
       ellipse 62% 28% at 88% 4%,
-      rgba(var(--suji-prism-warm-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.11) 0%,
+      rgba(var(--suji-prism-warm-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.1) 0%,
       transparent 70%
     ),
     linear-gradient(
       180deg,
-      rgba(255, 255, 255, 0.54) 0%,
+      rgba(255, 255, 255, 0.48) 0%,
       rgba(255, 255, 255, 0) 24%,
       rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.04) 80%,
-      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.14) 100%
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.13) 100%
     );
 }
 /* 底部弯曲玻璃棱镜折射光池：无论有无封面主图，卡片底缘均流淌柔和双色折射微光 */
@@ -1543,43 +1538,35 @@ html.theme-transition .sliding-highlight {
   background:
     radial-gradient(
       ellipse 78% 36% at 76% 104%,
-      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.22) 0%,
-      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.07) 48%,
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.2) 0%,
+      rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.06) 48%,
       transparent 76%
     ),
     radial-gradient(
       ellipse 56% 28% at 18% 102%,
-      rgba(var(--suji-prism-cool-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.14) 0%,
+      rgba(var(--suji-prism-cool-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.13) 0%,
       transparent 72%
     );
 }
 :root[data-card-glass="on"] .floral-wall-card.floral-apple-card:active {
   transform: scale(0.975) translateY(1px);
   box-shadow:
-    inset 0 1.5px 2px rgba(255, 255, 255, 0.92),
-    inset 0 -2px 4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.19),
-    0 1px 2px rgba(20, 32, 28, 0.14),
-    0 6px 14px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.22);
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 5px 12px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 45, 90, 61)), 0.2);
 }
 :root[data-theme="dark"][data-card-glass="on"] .floral-apple-card,
 :root[data-theme="dark"][data-card-glass="on"] .floral-wall-card.floral-apple-card {
   background: linear-gradient(
     156deg,
-    rgba(255, 255, 255, 0.16) 0%,
-    rgba(255, 255, 255, 0.055) 48%,
+    rgba(255, 255, 255, 0.14) 0%,
+    rgba(255, 255, 255, 0.05) 48%,
     rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.13) 100%
   );
-  backdrop-filter: blur(16px) saturate(1.7);
-  -webkit-backdrop-filter: blur(16px) saturate(1.7);
   border: 1px solid rgba(255, 255, 255, 0.22);
   box-shadow:
-    inset 0 2px 3px rgba(255, 255, 255, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.3),
-    inset 0 -4px 8px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.18),
-    inset 0 -1px 0 rgba(255, 255, 255, 0.12),
-    0 2px 6px rgba(0, 0, 0, 0.44),
-    0 14px 30px -8px rgba(0, 0, 0, 0.62),
-    0 8px 20px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.28);
+    inset 0 1px 0 rgba(255, 255, 255, 0.28),
+    0 12px 26px -8px rgba(0, 0, 0, 0.56),
+    0 6px 16px -4px rgba(var(--card-refract-rgb, var(--suji-accent-rgb, 79, 170, 112)), 0.24);
 }
 :root[data-theme="dark"][data-card-glass="on"] .floral-wall-card.floral-apple-card::before {
   background:
@@ -1795,7 +1782,9 @@ html.theme-transition .sliding-highlight {
   cursor: nwse-resize;
   touch-action: none;
   user-select: none;
-  transition: transform 0.12s ease, background-color 0.12s ease;
+  transition:
+    transform 0.12s ease,
+    background-color 0.12s ease;
 }
 
 .floral-img-resize-handle:hover {

@@ -8,12 +8,44 @@ export interface ShortcutCheckResult {
   message: string;
 }
 
-export function getConfig(): Promise<AppConfig> {
-  return invoke("config_get");
+const CONFIG_CACHE_TTL_MS = 1500;
+let cachedConfigEntry: { value: AppConfig; expiresAt: number } | null = null;
+let inflightConfigRequest: Promise<AppConfig> | null = null;
+
+/** 收到跨窗口 config-changed 时原地同步短时缓存，避免后续读到旧配置。 */
+export function syncConfigCache(config: AppConfig): void {
+  cachedConfigEntry = { value: config, expiresAt: Date.now() + CONFIG_CACHE_TTL_MS };
+}
+
+export function getConfig(options?: { fresh?: boolean }): Promise<AppConfig> {
+  if (!options?.fresh) {
+    if (cachedConfigEntry && Date.now() < cachedConfigEntry.expiresAt) {
+      return Promise.resolve(cachedConfigEntry.value);
+    }
+    if (inflightConfigRequest) {
+      return inflightConfigRequest;
+    }
+  }
+  const req = invoke<AppConfig>("config_get")
+    .then((config) => {
+      cachedConfigEntry = { value: config, expiresAt: Date.now() + CONFIG_CACHE_TTL_MS };
+      return config;
+    })
+    .finally(() => {
+      if (inflightConfigRequest === req) {
+        inflightConfigRequest = null;
+      }
+    });
+  inflightConfigRequest = req;
+  return req;
 }
 
 export function saveConfig(config: AppConfig): Promise<AppConfig> {
-  return invoke("config_save", { config });
+  cachedConfigEntry = null;
+  return invoke<AppConfig>("config_save", { config }).then((saved) => {
+    cachedConfigEntry = { value: saved, expiresAt: Date.now() + CONFIG_CACHE_TTL_MS };
+    return saved;
+  });
 }
 
 export function checkGlobalShortcut(shortcut: string): Promise<ShortcutCheckResult> {
@@ -30,7 +62,11 @@ export async function chooseDataDirectory(): Promise<string | null> {
 }
 
 export function migrateDataDir(newDataDir: string): Promise<AppConfig> {
-  return invoke("config_migrate_data_dir", { newDataDir });
+  cachedConfigEntry = null;
+  return invoke<AppConfig>("config_migrate_data_dir", { newDataDir }).then((saved) => {
+    cachedConfigEntry = { value: saved, expiresAt: Date.now() + CONFIG_CACHE_TTL_MS };
+    return saved;
+  });
 }
 
 export async function chooseBackgroundImage(): Promise<string | null> {

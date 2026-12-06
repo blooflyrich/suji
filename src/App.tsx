@@ -1,17 +1,22 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import "./App.css";
 import { ContextMenuProvider } from "./components/ContextMenu";
-import { MainWindow } from "./components/MainWindow";
-import { NotePad } from "./components/NotePad";
-import { TileShowcase } from "./components/TileShowcase";
 import { ToastContainer } from "./components/Toast";
 import { tabToIndentListener } from "indent-textarea";
-import { getConfig } from "./features/settings/api";
+import { getConfig, syncConfigCache } from "./features/settings/api";
 import { applyLiquidGlassCards, applyTheme, watchSystemTheme } from "./features/settings/theme";
 import type { AppConfig, ThemeOption } from "./features/settings/types";
 import { getInitialRoute } from "./features/windows/windowRoutes";
 import { syncLanguage } from "./locales";
 import { listen } from "@tauri-apps/api/event";
+
+const MainWindow = lazy(() =>
+  import("./components/MainWindow").then((m) => ({ default: m.MainWindow })),
+);
+const NotePad = lazy(() => import("./components/NotePad").then((m) => ({ default: m.NotePad })));
+const TileShowcase = lazy(() =>
+  import("./components/TileShowcase").then((m) => ({ default: m.TileShowcase })),
+);
 
 function App() {
   const route = getInitialRoute();
@@ -38,6 +43,7 @@ function App() {
   useEffect(() => {
     let themeCleanup = () => {};
     const unlisten = listen<AppConfig>("config-changed", (event) => {
+      syncConfigCache(event.payload);
       const theme = (event.payload.theme || "system") as ThemeOption;
       applyTheme(theme, event.payload.paperTheme, event.payload.paperTexture);
       applyLiquidGlassCards(Boolean(event.payload.liquidGlassCards));
@@ -83,13 +89,15 @@ function App() {
   return (
     <ContextMenuProvider>
       <div className="app-window-shell h-full font-body text-ink overflow-hidden">
-        {activeView === "main" ? (
-          <MainWindow />
-        ) : activeView === "notepad" ? (
-          <NotePad initialNoteId={route.noteId} />
-        ) : (
-          <TileShowcase noteId={route.noteId} />
-        )}
+        <Suspense fallback={null}>
+          {activeView === "main" ? (
+            <MainWindow />
+          ) : activeView === "notepad" ? (
+            <NotePad initialNoteId={route.noteId} />
+          ) : (
+            <TileShowcase noteId={route.noteId} />
+          )}
+        </Suspense>
         <ToastContainer />
       </div>
     </ContextMenuProvider>

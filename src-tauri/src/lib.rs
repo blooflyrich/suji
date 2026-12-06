@@ -171,10 +171,44 @@ fn record_local_deletions(store: &crate::services::notes::NoteStore, ids: &[Stri
     suji_core::record_local_deletions(store, ids);
 }
 
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotesChangedPayload {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_window: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+fn emit_notes_changed(
+    app: &AppHandle,
+    window: Option<&tauri::WebviewWindow>,
+    note_id: Option<String>,
+    updated_at: Option<chrono::DateTime<chrono::Utc>>,
+) {
+    let payload = NotesChangedPayload {
+        source_window: window.map(|w| w.label().to_string()),
+        note_id,
+        updated_at,
+    };
+    let _ = app.emit("notes-changed", payload);
+}
+
 #[tauri::command]
-async fn notes_create(app: AppHandle, request: SaveNoteRequest) -> Result<Note, AppError> {
+async fn notes_create(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    request: SaveNoteRequest,
+) -> Result<Note, AppError> {
     let note = run_blocking(move || default_store()?.create_note(request)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(note.id.clone()),
+        Some(note.updated_at),
+    );
     notify_sync_of_local_change(&app);
     Ok(note)
 }
@@ -182,11 +216,17 @@ async fn notes_create(app: AppHandle, request: SaveNoteRequest) -> Result<Note, 
 #[tauri::command]
 async fn notes_update(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     id: String,
     request: SaveNoteRequest,
 ) -> Result<Note, AppError> {
     let note = run_blocking(move || default_store()?.update_note(&id, request)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(note.id.clone()),
+        Some(note.updated_at),
+    );
     notify_sync_of_local_change(&app);
     Ok(note)
 }
@@ -194,9 +234,14 @@ async fn notes_update(
 /// v1.3.0：删除默认进回收站（软删除）。正文、图片、分类都保留，
 /// 只推进元数据 LWW 时钟，由同步层把 `deletedAt` 传播到对端。
 #[tauri::command]
-async fn notes_delete(app: AppHandle, id: String) -> Result<(), AppError> {
+async fn notes_delete(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<(), AppError> {
+    let note_id = id.clone();
     run_blocking(move || default_store()?.soft_delete_note(&id)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), Some(note_id), None);
     notify_sync_of_local_change(&app);
     Ok(())
 }
@@ -208,9 +253,14 @@ async fn notes_trash_list() -> Result<Vec<NoteMetadata>, AppError> {
 
 /// 从回收站恢复：清标记并推进时钟，按普通元数据变更同步给对端。
 #[tauri::command]
-async fn notes_restore(app: AppHandle, id: String) -> Result<(), AppError> {
+async fn notes_restore(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<(), AppError> {
+    let note_id = id.clone();
     run_blocking(move || default_store()?.restore_note(&id)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), Some(note_id), None);
     notify_sync_of_local_change(&app);
     Ok(())
 }
@@ -218,7 +268,12 @@ async fn notes_restore(app: AppHandle, id: String) -> Result<(), AppError> {
 /// 彻底删除：物理移除正文/图片，并写显式墓碑让对端同步移除。
 /// 这是唯一仍走墓碑链路的删除路径，绝不从「文件消失」反推删除。
 #[tauri::command]
-async fn notes_purge(app: AppHandle, id: String) -> Result<(), AppError> {
+async fn notes_purge(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<(), AppError> {
+    let note_id = id.clone();
     run_blocking(move || {
         let store = default_store()?;
         store.delete_note(&id)?;
@@ -226,13 +281,17 @@ async fn notes_purge(app: AppHandle, id: String) -> Result<(), AppError> {
         Ok(())
     })
     .await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), Some(note_id), None);
     notify_sync_of_local_change(&app);
     Ok(())
 }
 
 #[tauri::command]
-async fn notes_purge_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
+async fn notes_purge_batch(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    ids: Vec<String>,
+) -> Result<usize, AppError> {
     let purged_len = run_blocking(move || {
         let store = default_store()?;
         let purged = store.delete_notes_batch(&ids)?;
@@ -243,14 +302,17 @@ async fn notes_purge_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, Ap
     })
     .await?;
     if purged_len > 0 {
-        let _ = app.emit("notes-changed", ());
+        emit_notes_changed(&app, Some(&window), None, None);
         notify_sync_of_local_change(&app);
     }
     Ok(purged_len)
 }
 
 #[tauri::command]
-async fn notes_trash_empty(app: AppHandle) -> Result<usize, AppError> {
+async fn notes_trash_empty(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<usize, AppError> {
     let purged_len = run_blocking(|| {
         let store = default_store()?;
         let purged = store.empty_trash()?;
@@ -261,17 +323,21 @@ async fn notes_trash_empty(app: AppHandle) -> Result<usize, AppError> {
     })
     .await?;
     if purged_len > 0 {
-        let _ = app.emit("notes-changed", ());
+        emit_notes_changed(&app, Some(&window), None, None);
         notify_sync_of_local_change(&app);
     }
     Ok(purged_len)
 }
 
 #[tauri::command]
-async fn notes_restore_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
+async fn notes_restore_batch(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    ids: Vec<String>,
+) -> Result<usize, AppError> {
     let restored = run_blocking(move || default_store()?.restore_notes_batch(&ids)).await?;
     if restored > 0 {
-        let _ = app.emit("notes-changed", ());
+        emit_notes_changed(&app, Some(&window), None, None);
         notify_sync_of_local_change(&app);
     }
     Ok(restored)
@@ -285,6 +351,7 @@ async fn notes_search(query: String) -> Result<Vec<NoteSearchHit>, AppError> {
 #[tauri::command]
 async fn notes_import_markdown(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     path: String,
     category: Option<String>,
 ) -> Result<Note, AppError> {
@@ -292,7 +359,12 @@ async fn notes_import_markdown(
         default_store()?.import_markdown_file(&PathBuf::from(path), &category.unwrap_or_default())
     })
     .await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(note.id.clone()),
+        Some(note.updated_at),
+    );
     notify_sync_of_local_change(&app);
     Ok(note)
 }
@@ -437,28 +509,37 @@ async fn categories_list() -> Result<Vec<String>, AppError> {
 }
 
 #[tauri::command]
-async fn categories_create(app: AppHandle, name: String) -> Result<(), AppError> {
+async fn categories_create(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    name: String,
+) -> Result<(), AppError> {
     run_blocking(move || default_store()?.create_category(&name)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), None, None);
     Ok(())
 }
 
 #[tauri::command]
 async fn categories_rename(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     old_name: String,
     new_name: String,
 ) -> Result<(), AppError> {
     run_blocking(move || default_store()?.rename_category(&old_name, &new_name)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), None, None);
     notify_sync_of_local_change(&app);
     Ok(())
 }
 
 #[tauri::command]
-async fn categories_delete(app: AppHandle, name: String) -> Result<(), AppError> {
+async fn categories_delete(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    name: String,
+) -> Result<(), AppError> {
     run_blocking(move || default_store()?.delete_category(&name)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), None, None);
     notify_sync_of_local_change(&app);
     Ok(())
 }
@@ -466,20 +547,35 @@ async fn categories_delete(app: AppHandle, name: String) -> Result<(), AppError>
 #[tauri::command]
 async fn notes_move_category(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     id: String,
     category: String,
 ) -> Result<NoteMetadata, AppError> {
     let result =
         run_blocking(move || default_store()?.move_note_to_category(&id, &category)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(result.id.clone()),
+        Some(result.updated_at),
+    );
     notify_sync_of_local_change(&app);
     Ok(result)
 }
 
 #[tauri::command]
-async fn notes_toggle_pin(app: AppHandle, id: String) -> Result<NoteMetadata, AppError> {
+async fn notes_toggle_pin(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<NoteMetadata, AppError> {
     let result = run_blocking(move || default_store()?.toggle_pin(&id)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(result.id.clone()),
+        Some(result.updated_at),
+    );
     notify_sync_of_local_change(&app);
     Ok(result)
 }
@@ -487,11 +583,17 @@ async fn notes_toggle_pin(app: AppHandle, id: String) -> Result<NoteMetadata, Ap
 #[tauri::command]
 async fn notes_set_tags(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     id: String,
     tags: Vec<String>,
 ) -> Result<NoteMetadata, AppError> {
     let result = run_blocking(move || default_store()?.set_tags(&id, tags)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(result.id.clone()),
+        Some(result.updated_at),
+    );
     notify_sync_of_local_change(&app);
     Ok(result)
 }
@@ -504,11 +606,12 @@ async fn tags_get_pinned(vault_only: bool) -> Result<Vec<String>, AppError> {
 #[tauri::command]
 async fn tags_set_pinned(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     tags: Vec<String>,
     vault_only: bool,
 ) -> Result<Vec<String>, AppError> {
     let result = run_blocking(move || default_store()?.set_pinned_tags(tags, vault_only)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), None, None);
     notify_sync_of_local_change(&app);
     Ok(result)
 }
@@ -516,6 +619,7 @@ async fn tags_set_pinned(
 #[tauri::command]
 async fn tags_rename(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     old_tag: String,
     new_tag: String,
     include_children: bool,
@@ -525,7 +629,7 @@ async fn tags_rename(
         default_store()?.rename_tag(&old_tag, &new_tag, include_children, vault_only)
     })
     .await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), None, None);
     notify_sync_of_local_change(&app);
     Ok(result)
 }
@@ -533,6 +637,7 @@ async fn tags_rename(
 #[tauri::command]
 async fn tags_delete(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     tag: String,
     include_children: bool,
     vault_only: bool,
@@ -540,7 +645,7 @@ async fn tags_delete(
     let result =
         run_blocking(move || default_store()?.delete_tag(&tag, include_children, vault_only))
             .await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(&app, Some(&window), None, None);
     notify_sync_of_local_change(&app);
     Ok(result)
 }
@@ -548,11 +653,17 @@ async fn tags_delete(
 #[tauri::command]
 async fn notes_set_privacy(
     app: AppHandle,
+    window: tauri::WebviewWindow,
     id: String,
     privacy: String,
 ) -> Result<NoteMetadata, AppError> {
     let result = run_blocking(move || default_store()?.set_privacy(&id, &privacy)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(result.id.clone()),
+        Some(result.updated_at),
+    );
     notify_sync_of_local_change(&app);
     Ok(result)
 }
@@ -761,32 +872,102 @@ async fn images_copy_rgba(
 }
 
 // ===== 数据层附件命令（attachments/ 独立文件 + 原图保留 + base64 迁移）=====
-// 双端通用：桌面与 Android 的 invoke_handler 均注册。
+// 桌面端全部走 raw binary IPC（`tauri::ipc::Request` / `tauri::ipc::Response`），
+// 消除 `Array.from(Uint8Array)` 与 JSON 数字数组 4~5 倍体积膨胀及主线程解析卡顿。
 
-#[tauri::command]
-async fn attachments_save(data: Vec<u8>, extension: String) -> Result<String, AppError> {
-    run_blocking(move || default_store()?.save_attachment(&data, &extension)).await
+fn percent_decode_header(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
 }
 
 #[tauri::command]
-async fn attachments_get(reference: String) -> Result<Vec<u8>, AppError> {
-    run_blocking(move || default_store()?.get_attachment(&reference)).await
+async fn attachments_save(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err(AppError {
+            code: "invalidPayload".into(),
+            message: "attachments_save expects a raw binary payload".into(),
+            details: Default::default(),
+        });
+    };
+    let extension = request
+        .headers()
+        .get("x-attachment-ext")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_header)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError {
+            code: "invalidPayload".into(),
+            message: "missing x-attachment-ext header".into(),
+            details: Default::default(),
+        })?;
+    let bytes = data.clone();
+    run_blocking(move || default_store()?.save_attachment(&bytes, &extension)).await
 }
 
 #[tauri::command]
-async fn attachments_save_original(name: String, data: Vec<u8>) -> Result<String, AppError> {
-    run_blocking(move || default_store()?.save_original_image(&name, &data)).await
+async fn attachments_get(reference: String) -> Result<tauri::ipc::Response, AppError> {
+    let bytes = run_blocking(move || default_store()?.get_attachment(&reference)).await?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
-async fn attachments_restore_original(name: String) -> Result<Vec<u8>, AppError> {
-    run_blocking(move || default_store()?.restore_original_image(&name)).await
+async fn attachments_save_original(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
+    let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
+        return Err(AppError {
+            code: "invalidPayload".into(),
+            message: "attachments_save_original expects a raw binary payload".into(),
+            details: Default::default(),
+        });
+    };
+    let name = request
+        .headers()
+        .get("x-attachment-name")
+        .and_then(|v| v.to_str().ok())
+        .map(percent_decode_header)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| AppError {
+            code: "invalidPayload".into(),
+            message: "missing x-attachment-name header".into(),
+            details: Default::default(),
+        })?;
+    let bytes = data.clone();
+    run_blocking(move || default_store()?.save_original_image(&name, &bytes)).await
 }
 
 #[tauri::command]
-async fn notes_migrate_images(app: AppHandle, id: String) -> Result<Note, AppError> {
+async fn attachments_restore_original(name: String) -> Result<tauri::ipc::Response, AppError> {
+    let bytes = run_blocking(move || default_store()?.restore_original_image(&name)).await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn notes_migrate_images(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<Note, AppError> {
     let note = run_blocking(move || default_store()?.migrate_note_images(&id)).await?;
-    let _ = app.emit("notes-changed", ());
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(note.id.clone()),
+        Some(note.updated_at),
+    );
     notify_sync_of_local_change(&app);
     Ok(note)
 }

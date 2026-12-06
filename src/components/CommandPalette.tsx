@@ -57,14 +57,29 @@ type PaletteEntry =
   | { kind: "note"; id: string; note: NoteMetadata; snippet?: string }
   | { kind: "command"; id: string; command: CommandPaletteAction };
 
-function highlightQuery(text: string, query: string): ReactNode {
-  const terms = query
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean);
-  if (!text || terms.length === 0) return text;
+let cachedPaletteQuery = "";
+let cachedPaletteRegex: RegExp | null = null;
+
+function getPaletteHighlightRegex(query: string): RegExp | null {
+  const normalized = query.trim();
+  if (!normalized) return null;
+  if (normalized === cachedPaletteQuery) return cachedPaletteRegex;
+  const terms = normalized.split(/\s+/u).filter(Boolean);
+  if (terms.length === 0) {
+    cachedPaletteQuery = normalized;
+    cachedPaletteRegex = null;
+    return null;
+  }
   const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const regex = new RegExp(`(${escaped.join("|")})`, "giu");
+  cachedPaletteQuery = normalized;
+  cachedPaletteRegex = new RegExp(`(${escaped.join("|")})`, "giu");
+  return cachedPaletteRegex;
+}
+
+function highlightQuery(text: string, query: string): ReactNode {
+  if (!text) return text;
+  const regex = getPaletteHighlightRegex(query);
+  if (!regex) return text;
   const parts = text.split(regex);
   if (parts.length <= 1) return text;
   return parts.map((part, idx) =>
@@ -174,9 +189,7 @@ export function CommandPalette({
       {
         id: "cmd-reading-width",
         label:
-          readingWidth === "comfortable"
-            ? "切换正文版心：铺满窗口"
-            : "切换正文版心：黄金阅读版心",
+          readingWidth === "comfortable" ? "切换正文版心：铺满窗口" : "切换正文版心：黄金阅读版心",
         hint: readingWidth === "comfortable" ? "当前为 760px 居中版心" : "当前为铺满宽屏",
         keywords: "width reading measure 版心 居中 宽屏 阅读",
         onRun: onToggleReadingWidth,
@@ -350,11 +363,7 @@ export function CommandPalette({
 
     const q = cleanQuery.toLowerCase();
     const matchedCommands: PaletteEntry[] = allCommands
-      .filter(
-        (c) =>
-          c.label.toLowerCase().includes(q) ||
-          c.keywords.toLowerCase().includes(q),
-      )
+      .filter((c) => c.label.toLowerCase().includes(q) || c.keywords.toLowerCase().includes(q))
       .slice(0, 4)
       .map((command) => ({ kind: "command", id: command.id, command }));
 
@@ -373,7 +382,9 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return;
-    const activeEl = listRef.current?.querySelector<HTMLElement>(`[data-palette-idx="${activeIndex}"]`);
+    const activeEl = listRef.current?.querySelector<HTMLElement>(
+      `[data-palette-idx="${activeIndex}"]`,
+    );
     activeEl?.scrollIntoView({ block: "nearest" });
   }, [activeIndex, open]);
 
@@ -414,7 +425,8 @@ export function CommandPalette({
           }
           if (e.key === "ArrowUp") {
             e.preventDefault();
-            if (entries.length > 0) setActiveIndex((i) => (i - 1 + entries.length) % entries.length);
+            if (entries.length > 0)
+              setActiveIndex((i) => (i - 1 + entries.length) % entries.length);
             return;
           }
           if (e.key === "Enter") {
@@ -458,7 +470,11 @@ export function CommandPalette({
           <button
             type="button"
             onClick={() => {
-              setQuery((prev) => (prev.trimStart().startsWith(">") ? prev.trimStart().slice(1).trimStart() : `> ${prev}`));
+              setQuery((prev) =>
+                prev.trimStart().startsWith(">")
+                  ? prev.trimStart().slice(1).trimStart()
+                  : `> ${prev}`,
+              );
               inputRef.current?.focus();
             }}
             className={`px-2 py-0.5 rounded-md text-[10.5px] font-mono transition-colors cursor-pointer shrink-0 ${
@@ -523,7 +539,7 @@ export function CommandPalette({
                             {highlightQuery(getDisplayTitle(entry.note, t), cleanQuery)}
                           </span>
                           {entry.note.category && (
-                            <span className="px-1.5 py-[1px] rounded bg-paper-deep/50 text-[9.5px] text-bamboo/80 shrink-0 max-w-[110px] truncate">
+                            <span className="inline-flex items-center leading-none px-1.5 py-[2px] rounded bg-paper-deep/50 text-[9.5px] text-bamboo/80 shrink-0 max-w-[110px] truncate">
                               {entry.note.category}
                             </span>
                           )}

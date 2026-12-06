@@ -64,6 +64,12 @@ async function decodeDurationFromBytes(bytes: Uint8Array): Promise<number | null
   }
 }
 
+export function peekLocalAudioBlob(rawSrc: string): CachedAudioEntry | null {
+  const normalized = normalizeLocalAudioRef(rawSrc);
+  if (!normalized) return null;
+  return cache.get(normalized) ?? null;
+}
+
 export async function loadLocalAudioBlob(rawSrc: string): Promise<CachedAudioEntry | null> {
   const normalized = normalizeLocalAudioRef(rawSrc);
   if (!normalized) return null;
@@ -84,10 +90,9 @@ export async function loadLocalAudioBlob(rawSrc: string): Promise<CachedAudioEnt
       const bytes = await getAttachment(normalized);
       if (!bytes || bytes.length === 0) return null;
       const mime = mimeFromRef(normalized);
-      const copy = new Uint8Array(bytes);
-      const blob = new Blob([copy.buffer], { type: mime });
+      const blob = new Blob([bytes.slice()], { type: mime });
       const url = URL.createObjectURL(blob);
-      const durationSec = await decodeDurationFromBytes(copy);
+      const durationSec = await decodeDurationFromBytes(bytes);
       const entry: CachedAudioEntry = { url, durationSec };
 
       if (cache.size >= MAX_CACHE_ENTRIES) {

@@ -157,7 +157,7 @@ import {
 import { audioExtensionFromFile, saveAudio, saveAudioFromPath } from "../features/media/audio";
 import { useAudioRecorder } from "../features/media/useAudioRecorder";
 import {
-  bytesToDataUrl,
+  bytesToObjectUrl,
   extensionFromSource,
   getAttachment,
   restoreOriginal,
@@ -246,6 +246,34 @@ const LazyVaultLockModal = lazy(() =>
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
 type SidePanelMode = "about" | "settings";
+
+const EMPTY_TAGS: string[] = [];
+
+function isSameNoteMetadata(a: NoteMetadata, b: NoteMetadata): boolean {
+  if (a === b) return true;
+  if (
+    a.id !== b.id ||
+    a.title !== b.title ||
+    a.preview !== b.preview ||
+    a.updatedAt !== b.updatedAt ||
+    a.wordCount !== b.wordCount ||
+    Boolean(a.pinned) !== Boolean(b.pinned) ||
+    (a.category ?? "") !== (b.category ?? "") ||
+    (a.privacy ?? "") !== (b.privacy ?? "") ||
+    (a.coverImage ?? "") !== (b.coverImage ?? "") ||
+    Boolean(a.hasAudio) !== Boolean(b.hasAudio) ||
+    (a.kind ?? "markdown") !== (b.kind ?? "markdown")
+  ) {
+    return false;
+  }
+  const aTags = a.tags ?? EMPTY_TAGS;
+  const bTags = b.tags ?? EMPTY_TAGS;
+  if (aTags.length !== bTags.length) return false;
+  for (let i = 0; i < aTags.length; i += 1) {
+    if (aTags[i] !== bTags[i]) return false;
+  }
+  return true;
+}
 
 interface NoteMenuState {
   x: number;
@@ -548,6 +576,11 @@ export function MainWindow({
   /** v1.5.4：移动端预览页 1:1 跟手滑动返回所需的 DOM 引用（零文字浮层、纯 GPU 动画）。 */
   const mobileRootRef = useRef<HTMLDivElement>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const sidebarInnerRef = useRef<HTMLDivElement>(null);
+  const lastRefreshAtRef = useRef<number>(0);
+  const mdSelectionRafRef = useRef<number>(0);
+  const configEmitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const hasOpenPopupMenuRef = useRef(false);
   const editorPaneRef = useRef<HTMLDivElement>(null);
   /** v2.3.0：移动端全屏子页（设置 / 关于 / 回收站 / 分类浏览）左滑返回手势引用与冷启动入场阶段。 */
   const aboutSwipeRef = useRef<HTMLDivElement>(null);
@@ -562,15 +595,22 @@ export function MainWindow({
   const [mobilePane, setMobilePane] = useState<"list" | "editor">("list");
   const isMobile = capabilities.mobile;
   const [content, setContent] = useState("");
-  /** 图片编辑会话：src 为正文中的原始引用，dataUrl 为加载后的底图。
-   * v1.3.4：originalBytes 是打开时真正读到的原图备份，避免「恢复原图」按
-   * 当前（可能已被替换过的）附件名去 originals/ 找文件而报 os error 2。 */
+  /** 图片编辑会话：src 为正文中的原始引用，dataUrl 为加载后的底图（Blob URL 或 data URL）。
+   * originalBytes 改为按需拉取（保存/恢复原图时再查 originals/），打开画布仅读 1 次 raw binary。 */
   const [imageEditSession, setImageEditSession] = useState<{
     src: string;
     dataUrl: string;
+    isObjectUrl?: boolean;
     hasOriginal: boolean;
-    originalBytes?: number[];
+    currentBytes?: Uint8Array;
   } | null>(null);
+  useEffect(() => {
+    if (!imageEditSession?.isObjectUrl) return;
+    const url = imageEditSession.dataUrl;
+    return () => {
+      URL.revokeObjectURL(url);
+    };
+  }, [imageEditSession]);
   /** v1.6.0：图片灯箱预览会话，先高清缩放查看，再按需一键进入编辑标注。 */
   const [lightboxSession, setLightboxSession] = useState<{
     images: string[];
@@ -1011,8 +1051,10 @@ export function MainWindow({
 
   const allTagStats = useMemo(() => collectTagStats(scopedNotes), [scopedNotes]);
 
+  const deferredSearchQuery = useDeferredValue(searchQuery);
+
   const notesBeforeTagFilter = useMemo(() => {
-    const trimmed = searchQuery.trim();
+    const trimmed = deferredSearchQuery.trim();
     if (!trimmed) {
       return filterNotesByCategory(scopedNotes, activeCategory);
     }
@@ -1041,7 +1083,7 @@ export function MainWindow({
       return filterNotesByCategory(matched, activeCategory);
     }
     return filterNotesByCategory(filterNotes(scopedNotes, trimmed), activeCategory);
-  }, [scopedNotes, vaultOpen, searchQuery, fullTextHits, activeCategory]);
+  }, [scopedNotes, vaultOpen, deferredSearchQuery, fullTextHits, activeCategory]);
 
   const ribbonTagStats = useMemo(
     () => collectTagStats(notesBeforeTagFilter),
@@ -1074,7 +1116,7 @@ export function MainWindow({
   const flatCategories = useMemo(() => flattenCategoryTree(fullCategoryTree), [fullCategoryTree]);
 
   const sidebarTree = useMemo(() => {
-    const trimmedQuery = searchQuery.trim();
+    const trimmedQuery = deferredSearchQuery.trim();
     if (trimmedQuery || activeTags.length > 0 || vaultOpen) {
       return buildCategoryTree(unpinnedFilteredNotes, []);
     }
@@ -1086,7 +1128,14 @@ export function MainWindow({
       return buildCategoryTree(unpinnedFilteredNotes, scopedCategories);
     }
     return buildCategoryTree(unpinnedFilteredNotes, categories);
-  }, [unpinnedFilteredNotes, categories, activeCategory, searchQuery, activeTags, vaultOpen]);
+  }, [
+    unpinnedFilteredNotes,
+    categories,
+    activeCategory,
+    deferredSearchQuery,
+    activeTags,
+    vaultOpen,
+  ]);
 
   const notesByCategory = useMemo(() => {
     const map = new Map<string, NoteMetadata[]>();
@@ -1148,7 +1197,9 @@ export function MainWindow({
     content: string;
   }>({ id: selectedId, content });
   useEffect(() => {
-    if (viewMode !== "split" || splitPreviewState.id !== selectedId) {
+    // 非分栏模式下直接跳过，消除编辑/预览单栏打字时每次击键额外触发一次全量重渲染
+    if (viewMode !== "split") return;
+    if (splitPreviewState.id !== selectedId) {
       setSplitPreviewState({ id: selectedId, content });
       return;
     }
@@ -1216,6 +1267,10 @@ export function MainWindow({
   const replaceNoteMetadata = useCallback((note: Note | NoteMetadata) => {
     const metadata: NoteMetadata = "content" in note ? metadataFromNote(note) : note;
     setNotes((current) => {
+      const existing = current.find((item) => item.id === metadata.id);
+      if (existing && isSameNoteMetadata(existing, metadata)) {
+        return current;
+      }
       const rest = current.filter((item) => item.id !== metadata.id);
       return [metadata, ...rest].sort((left, right) => {
         const pinDiff = Number(Boolean(right.pinned)) - Number(Boolean(left.pinned));
@@ -1240,15 +1295,38 @@ export function MainWindow({
   );
 
   const refreshNotes = useCallback(async () => {
+    lastRefreshAtRef.current = Date.now();
     const [loadedNotes, loadedCategories, loadedPinnedTags] = await Promise.all([
       listNotes(),
       listCategories(),
       getPinnedTags(vaultOpenRef.current).catch(() => [] as string[]),
     ]);
     const uniqueNotes = dedupNotesById(loadedNotes);
-    setNotes(uniqueNotes);
-    setCategories(loadedCategories);
-    setPinnedTagsState(loadedPinnedTags);
+    setNotes((current) => {
+      if (current.length === 0) return uniqueNotes;
+      const prevById = new Map(current.map((item) => [item.id, item]));
+      let changed = current.length !== uniqueNotes.length;
+      const merged = uniqueNotes.map((item, idx) => {
+        const prev = prevById.get(item.id);
+        if (prev && isSameNoteMetadata(prev, item)) {
+          if (current[idx] !== prev) changed = true;
+          return prev;
+        }
+        changed = true;
+        return item;
+      });
+      return changed ? merged : current;
+    });
+    setCategories((prev) =>
+      prev.length === loadedCategories.length && prev.every((v, i) => v === loadedCategories[i])
+        ? prev
+        : loadedCategories,
+    );
+    setPinnedTagsState((prev) =>
+      prev.length === loadedPinnedTags.length && prev.every((v, i) => v === loadedPinnedTags[i])
+        ? prev
+        : loadedPinnedTags,
+    );
     return uniqueNotes;
   }, [dedupNotesById]);
 
@@ -1585,8 +1663,8 @@ export function MainWindow({
     }
 
     setSidePanelContentVisible(false);
-    // 已预热过则常驻保活（opacity:0 + pointer-events:none + React.memo 零重渲染），关闭不再销毁重挂
-    if (aboutPrewarmedRef.current || settingsPrewarmedRef.current) return;
+    // 已预热面板仍由 aboutPrewarmed/settingsPrewarmed 保持挂载，此处延迟清空 mountedSidePanel
+    // 以便关闭过渡结束后自动切为 visibility: hidden 释放闲置 GPU 合成层。
     const prevMounted = mountedSidePanelRef.current;
     if (!prevMounted) return;
 
@@ -1598,7 +1676,26 @@ export function MainWindow({
   }, [visibleSidePanel]);
 
   useEffect(() => {
-    const unlisten = listen("notes-changed", () => {
+    const unlisten = listen<{
+      sourceWindow?: string;
+      noteId?: string;
+      updatedAt?: string;
+    } | null>("notes-changed", (event) => {
+      const payload = event.payload;
+      // 若本次 notes-changed 是本窗口刚刚保存完成的回声（来源窗口与 (noteId, updatedAt) 均匹配），
+      // 元数据已由 replaceNoteMetadata 同步完毕，直接跳过整轮 listNotes / listCategories / getNote。
+      if (
+        payload?.sourceWindow &&
+        windowLabelRef.current &&
+        payload.sourceWindow === windowLabelRef.current &&
+        payload.noteId &&
+        payload.updatedAt &&
+        lastLocalSaveRef.current?.id === payload.noteId &&
+        lastLocalSaveRef.current.updatedAt === payload.updatedAt
+      ) {
+        return;
+      }
+
       // 记录事件到达时的 epoch；其间用户一旦切换/加载了笔记，本次同步即过期，
       // 不再用过期的列表快照去改选中或回填内容，避免把选中"拉回"刚保存的旧笔记
       const epochAtEvent = loadEpoch.peek();
@@ -1662,6 +1759,8 @@ export function MainWindow({
 
   useEffect(() => {
     function handleFocus() {
+      // 节流窗口获焦刷新（15s 冷却），避免频繁 Alt-Tab 触发全量列表重拉
+      if (Date.now() - lastRefreshAtRef.current < 15_000) return;
       void refreshNotes();
     }
     window.addEventListener("focus", handleFocus);
@@ -1858,8 +1957,9 @@ export function MainWindow({
       }
     }
 
-    // 瀑布流/列表滚动或滚轮滚动时立刻收起长按/右键操作菜单（菜单内部滚动分类子列表时除外）
+    // 瀑布流/列表滚动或滚轮滚动时立刻收起长按/右键操作菜单（无菜单展开时跳过，避免滚动触发 setState）
     function handleScrollClose(event: Event) {
+      if (!hasOpenPopupMenuRef.current) return;
       if (isInsideContextMenu(event.target)) return;
       setNoteMenuClosing(true);
       setCategoryMenuClosing(true);
@@ -1872,7 +1972,7 @@ export function MainWindow({
     document.addEventListener("mousedown", closeMenus);
     document.addEventListener("touchstart", closeMenus, { passive: true });
     document.addEventListener("keydown", handleKeyDown);
-    window.addEventListener("scroll", handleScrollClose, true);
+    window.addEventListener("scroll", handleScrollClose, { capture: true, passive: true });
     window.addEventListener("wheel", handleScrollClose, { passive: true });
     return () => {
       document.removeEventListener("mousedown", closeMenus);
@@ -2780,16 +2880,18 @@ export function MainWindow({
    * 出现 window.__floralBack 被短暂 delete 导致误退回桌面的竞态。
    */
   const backHandlerRef = useRef<() => boolean>(() => false);
-  const recordingGuardRef = useRef<{ isRecording: boolean; elapsedMs: number; cancel: () => void }>(
-    {
-      isRecording: false,
-      elapsedMs: 0,
-      cancel: () => {},
-    },
-  );
+  const recordingGuardRef = useRef<{
+    isRecording: boolean;
+    getElapsedMs: () => number;
+    cancel: () => void;
+  }>({
+    isRecording: false,
+    getElapsedMs: () => 0,
+    cancel: () => {},
+  });
   backHandlerRef.current = () => {
     if (recordingGuardRef.current.isRecording) {
-      if (recordingGuardRef.current.elapsedMs < 3000) {
+      if (recordingGuardRef.current.getElapsedMs() < 3000) {
         recordingGuardRef.current.cancel();
         showToast("已取消录音", "info");
       } else {
@@ -3050,11 +3152,30 @@ export function MainWindow({
   const handleSettingsChange = useCallback(
     (nextConfig: AppConfig) => {
       setSettingsConfig(nextConfig);
-      void emit("config-changed", nextConfig);
+      if (configEmitTimerRef.current) {
+        clearTimeout(configEmitTimerRef.current);
+      }
+      configEmitTimerRef.current = setTimeout(() => {
+        configEmitTimerRef.current = null;
+        void emit("config-changed", nextConfig);
+      }, 120);
       persistSettings(nextConfig);
     },
     [persistSettings],
   );
+
+  useEffect(() => {
+    return () => {
+      if (configEmitTimerRef.current) {
+        clearTimeout(configEmitTimerRef.current);
+        configEmitTimerRef.current = null;
+      }
+      if (mdSelectionRafRef.current) {
+        cancelAnimationFrame(mdSelectionRafRef.current);
+        mdSelectionRafRef.current = 0;
+      }
+    };
+  }, []);
 
   const handleQuickTriggerSync = useCallback(async () => {
     setSyncStatus((prev) => ({ ...prev, syncing: true }));
@@ -3987,7 +4108,7 @@ export function MainWindow({
     }
   };
 
-  const toggleCategoryCollapse = (category: string) => {
+  const toggleCategoryCollapse = useCallback((category: string) => {
     setCollapsedCategories((prev) => {
       const next = new Set(prev);
       if (next.has(category)) {
@@ -3997,7 +4118,7 @@ export function MainWindow({
       }
       return next;
     });
-  };
+  }, []);
 
   const markDirty = useCallback(() => {
     // 用 ref 判断：在空白态直接插图/录音自动新建笔记时，applyNote 已更新 ref，
@@ -4297,45 +4418,24 @@ export function MainWindow({
     clearSwipeTitlebarStyles,
   ]);
 
-  /** 点击预览中的图片：加载为 dataUrl 并打开编辑画布。 */
+  /** 点击预览中的图片：raw binary 读取后转 Blob Object URL 打开编辑画布（原图按需拉取）。 */
   const handleImageClick = useCallback(
     async (src: string) => {
       try {
         let dataUrl: string;
-        let currentBytes: number[] | undefined;
-        const name = (src.split("/").pop() || `image-${Date.now()}`).replace(/[^\w.-]/g, "_");
+        let isObjectUrl = false;
+        let currentBytes: Uint8Array | undefined;
         if (/^data:image\//i.test(src)) {
           // 旧 base64 图片：直接作为底图；保存时会自动另存为独立附件（迁移）。
           dataUrl = src;
         } else {
-          // 后端 attachments_get 已兼容旧版 `images/_shared/...` 布局，
-          // 因此旧笔记里的图片也能点开编辑，不再报「找不到文件」。
+          // 后端 attachments_get 已兼容旧版 `images/_shared/...` 布局并走 raw binary IPC。
           currentBytes = await getAttachment(src);
           const ext = extensionFromSource(src);
-          dataUrl = bytesToDataUrl(
-            new Uint8Array(currentBytes),
-            `image/${ext === "jpg" ? "jpeg" : ext}`,
-          );
+          dataUrl = bytesToObjectUrl(currentBytes, `image/${ext === "jpg" ? "jpeg" : ext}`);
+          isObjectUrl = true;
         }
-        // v1.3.5：恢复原图按钮始终可用。原图字节优先取 historical 备份，
-        // 取不到就用「打开编辑器这一刻的图片字节」兜底——既不隐藏功能，
-        // 也不会因为 originals/ 缺文件而抛「系统找不到指定的文件 (os error 2)」。
-        let originalBytes: number[] = [];
-        try {
-          const fromDisk = await restoreOriginal(name);
-          if (fromDisk.length > 0) originalBytes = fromDisk;
-        } catch {
-          // 没有历史备份：走内存兜底。
-        }
-        if (originalBytes.length === 0) {
-          if (currentBytes) {
-            originalBytes = currentBytes;
-          } else {
-            const binary = atob(dataUrl.split(",")[1] ?? "");
-            originalBytes = Array.from(binary, (ch) => ch.charCodeAt(0));
-          }
-        }
-        setImageEditSession({ src, dataUrl, hasOriginal: true, originalBytes });
+        setImageEditSession({ src, dataUrl, isObjectUrl, hasOriginal: true, currentBytes });
       } catch (err) {
         showToast(
           `${t("imageEditor.loadFailed", { defaultValue: "加载图片失败" })}：${getErrorMessage(err)}`,
@@ -4346,7 +4446,7 @@ export function MainWindow({
     [t],
   );
 
-  /** 编辑器保存：edit 结果另存新附件，替换正文引用；编辑前保存原图。 */
+  /** 编辑器保存：edit 结果另存新附件，替换正文引用；按需读取历史原图并按新名落盘备份。 */
   const handleImageEditorSave = useCallback(
     async (pngDataUrl: string, _objects: unknown) => {
       if (!imageEditSession) return;
@@ -4356,24 +4456,35 @@ export function MainWindow({
         const bytes = new Uint8Array(binary.length);
         for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
 
-        // v1.3.4：原图字节必须同时按「编辑后的新附件名」落一份。保存后正文
-        // 引用会变成新的 hash 文件名，旧逻辑只按编辑前的文件名存原图，导致
-        // 再次点开这张已编辑的图时按新名找不到备份 → 恢复原图报 os error 2。
-        const originalBytes =
-          imageEditSession.originalBytes ??
-          (await (async () => {
-            if (imageEditSession.src.startsWith("data:")) {
-              const srcBinary = atob(imageEditSession.src.split(",")[1] ?? "");
-              const out = new Uint8Array(srcBinary.length);
-              for (let i = 0; i < srcBinary.length; i += 1) out[i] = srcBinary.charCodeAt(i);
-              return Array.from(out);
-            }
-            return getAttachment(imageEditSession.src);
-          })());
+        // v1.3.4：原图字节必须同时按「编辑后的新附件名」落一份；按需从 originals/ 读取历史真原图，
+        // 若不存在则以本次打开时的 currentBytes 兜底。
+        const prevName = (imageEditSession.src.split("/").pop() || `image-${Date.now()}`).replace(
+          /[^\w.-]/g,
+          "_",
+        );
+        let originalBytes: Uint8Array | undefined;
+        try {
+          const fromDisk = await restoreOriginal(prevName);
+          if (fromDisk.length > 0) originalBytes = fromDisk;
+        } catch {
+          // 无历史原图备份，走当前图兜底
+        }
+        if (!originalBytes) {
+          if (imageEditSession.currentBytes) {
+            originalBytes = imageEditSession.currentBytes;
+          } else if (imageEditSession.src.startsWith("data:")) {
+            const srcBinary = atob(imageEditSession.src.split(",")[1] ?? "");
+            const out = new Uint8Array(srcBinary.length);
+            for (let i = 0; i < srcBinary.length; i += 1) out[i] = srcBinary.charCodeAt(i);
+            originalBytes = out;
+          } else {
+            originalBytes = await getAttachment(imageEditSession.src);
+          }
+        }
         const ref = await saveAttachment(bytes, "png");
         const newName = (ref.split("/").pop() || `image-${Date.now()}`).replace(/[^\w.-]/g, "_");
         try {
-          await saveOriginal(newName, new Uint8Array(originalBytes));
+          await saveOriginal(newName, originalBytes);
         } catch {
           // 原图保存失败不阻断编辑结果保存
         }
@@ -4393,7 +4504,7 @@ export function MainWindow({
     [imageEditSession, markDirty, t],
   );
 
-  /** 恢复原图：把 originals/ 中的字节另存为新附件并替换引用。 */
+  /** 恢复原图：按需读取 originals/ 字节（无历史备份时兜底当前图）另存为新附件并替换引用。 */
   const handleImageEditorRestore = useCallback(async () => {
     if (!imageEditSession) return;
     try {
@@ -4401,9 +4512,27 @@ export function MainWindow({
         /[^\w.-]/g,
         "_",
       );
-      const bytes = imageEditSession.originalBytes ?? (await restoreOriginal(name));
+      let bytes: Uint8Array | undefined;
+      try {
+        const fromDisk = await restoreOriginal(name);
+        if (fromDisk.length > 0) bytes = fromDisk;
+      } catch {
+        // 无历史备份时回退至打开时字节
+      }
+      if (!bytes) {
+        if (imageEditSession.currentBytes) {
+          bytes = imageEditSession.currentBytes;
+        } else if (imageEditSession.src.startsWith("data:")) {
+          const srcBinary = atob(imageEditSession.src.split(",")[1] ?? "");
+          const out = new Uint8Array(srcBinary.length);
+          for (let i = 0; i < srcBinary.length; i += 1) out[i] = srcBinary.charCodeAt(i);
+          bytes = out;
+        } else {
+          bytes = await getAttachment(imageEditSession.src);
+        }
+      }
       const ext = extensionFromSource(imageEditSession.src);
-      const ref = await saveAttachment(new Uint8Array(bytes), ext);
+      const ref = await saveAttachment(bytes, ext);
       setContent((prev) => {
         const next = prev.replace(imageEditSession.src, ref);
         contentValueRef.current = next;
@@ -4453,7 +4582,7 @@ export function MainWindow({
 
   recordingGuardRef.current = {
     isRecording: recorder.isRecording,
-    elapsedMs: recorder.elapsedMs,
+    getElapsedMs: recorder.getElapsedMs,
     cancel: recorder.cancel,
   };
 
@@ -4788,26 +4917,32 @@ export function MainWindow({
   }, [isExternal, processImageFiles, t]);
 
   const updateMarkdownSelectionBar = useCallback(() => {
-    const textarea = contentRef.current;
-    if (!textarea || isPlainNote || !selectedId) {
-      setMdSelectionBarRect(null);
-      return;
+    if (mdSelectionRafRef.current) {
+      cancelAnimationFrame(mdSelectionRafRef.current);
     }
-    const { selectionStart: start, selectionEnd: end } = textarea;
-    if (end <= start || !textarea.value.slice(start, end).trim()) {
-      setMdSelectionBarRect(null);
-      return;
-    }
-    const startCoords = measureTextareaCaret(textarea, start);
-    const endCoords = measureTextareaCaret(textarea, end);
-    const left =
-      Math.abs(startCoords.top - endCoords.top) < startCoords.height
-        ? (startCoords.left + endCoords.left) / 2
-        : startCoords.left + 48;
-    setMdSelectionBarRect({
-      left,
-      top: Math.min(startCoords.top, endCoords.top),
-      bottom: Math.max(startCoords.top, endCoords.top) + startCoords.height,
+    mdSelectionRafRef.current = requestAnimationFrame(() => {
+      mdSelectionRafRef.current = 0;
+      const textarea = contentRef.current;
+      if (!textarea || isPlainNote || !selectedId) {
+        setMdSelectionBarRect(null);
+        return;
+      }
+      const { selectionStart: start, selectionEnd: end } = textarea;
+      if (end <= start || !textarea.value.slice(start, end).trim()) {
+        setMdSelectionBarRect(null);
+        return;
+      }
+      const startCoords = measureTextareaCaret(textarea, start);
+      const endCoords = measureTextareaCaret(textarea, end);
+      const left =
+        Math.abs(startCoords.top - endCoords.top) < startCoords.height
+          ? (startCoords.left + endCoords.left) / 2
+          : startCoords.left + 48;
+      setMdSelectionBarRect({
+        left,
+        top: Math.min(startCoords.top, endCoords.top),
+        bottom: Math.max(startCoords.top, endCoords.top) + startCoords.height,
+      });
     });
   }, [isPlainNote, selectedId]);
 
@@ -4962,12 +5097,18 @@ export function MainWindow({
     void isCurrentWindowMaximized()
       .then(setIsMaximized)
       .catch(() => undefined);
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
     const unlisten = getCurrentWindow().onResized(() => {
-      void isCurrentWindowMaximized()
-        .then(setIsMaximized)
-        .catch(() => undefined);
+      if (resizeTimer) clearTimeout(resizeTimer);
+      resizeTimer = setTimeout(() => {
+        resizeTimer = null;
+        void isCurrentWindowMaximized()
+          .then(setIsMaximized)
+          .catch(() => undefined);
+      }, 120);
     });
     return () => {
+      if (resizeTimer) clearTimeout(resizeTimer);
       void unlisten.then((fn) => fn());
     };
   }, [capabilities.mobile]);
@@ -4979,17 +5120,21 @@ export function MainWindow({
     document.body.style.cursor = "col-resize";
 
     let rafId = 0;
-    let latestX = 0;
+    let latestWidth = sidebarWidth;
     const onMouseMove = (e: globalThis.MouseEvent) => {
-      latestX = e.clientX;
+      latestWidth = Math.min(Math.max(e.clientX, 180), 500);
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        const newWidth = Math.min(Math.max(latestX, 180), 500);
-        setSidebarWidth(newWidth);
+        const w = `${latestWidth}px`;
+        if (sidebarRef.current) sidebarRef.current.style.width = w;
+        if (sidebarInnerRef.current) sidebarInnerRef.current.style.width = w;
       });
     };
-    const onMouseUp = () => setIsResizingSidebar(false);
+    const onMouseUp = () => {
+      setSidebarWidth(latestWidth);
+      setIsResizingSidebar(false);
+    };
 
     document.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mouseup", onMouseUp);
@@ -5009,20 +5154,24 @@ export function MainWindow({
     document.body.style.cursor = "col-resize";
 
     let rafId = 0;
-    let latestX = 0;
+    let latestRatio = splitRatio;
     const onMouseMove = (e: globalThis.MouseEvent) => {
-      latestX = e.clientX;
+      const container = splitContainerRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      latestRatio = Math.min(Math.max((e.clientX - rect.left) / rect.width, 0.2), 0.8);
       if (rafId) return;
       rafId = requestAnimationFrame(() => {
         rafId = 0;
-        const container = splitContainerRef.current;
-        if (!container) return;
-        const rect = container.getBoundingClientRect();
-        const ratio = (latestX - rect.left) / rect.width;
-        setSplitRatio(Math.min(Math.max(ratio, 0.2), 0.8));
+        splitContainerRef.current?.style.setProperty("--split-ratio", `${latestRatio * 100}%`);
       });
     };
-    const onMouseUp = () => setIsResizingSplit(false);
+    const onMouseUp = () => {
+      splitContainerRef.current?.style.removeProperty("--split-ratio");
+      setSplitRatio(latestRatio);
+      setIsResizingSplit(false);
+    };
 
     document.addEventListener("mousemove", onMouseMove);
     document.addEventListener("mouseup", onMouseUp);
@@ -5068,7 +5217,11 @@ export function MainWindow({
         const preview = previewScrollRef.current;
         if (!textarea || !preview) return;
 
-        const editorOffsets = await measureBlockOffsets(content, textarea, controller.signal);
+        const editorOffsets = await measureBlockOffsets(
+          contentValueRef.current,
+          textarea,
+          controller.signal,
+        );
         if (controller.signal.aborted) return;
 
         tagPreviewBlocks(preview);
@@ -5103,7 +5256,7 @@ export function MainWindow({
         runAfterLayout();
       }
     },
-    [cancelScrollMeasurement, content, scrollSyncEnabled, viewMode],
+    [cancelScrollMeasurement, scrollSyncEnabled, viewMode],
   );
 
   // 切换笔记时通过 rAF 测量（不阻塞首帧渲染），编辑时 debounce 避免频繁重排
@@ -5436,6 +5589,136 @@ export function MainWindow({
   markDirtyRef.current = markDirty;
   const handleContentReadyRef = useRef(handleContentReady);
   handleContentReadyRef.current = handleContentReady;
+  const activeCategoryRef = useRef(activeCategory);
+  activeCategoryRef.current = activeCategory;
+  const isMobileRef = useRef(isMobile);
+  isMobileRef.current = isMobile;
+  const handleTogglePinTagRef = useRef(handleTogglePinTag);
+  handleTogglePinTagRef.current = handleTogglePinTag;
+  const handleMovePinnedTagRef = useRef(handleMovePinnedTag);
+  handleMovePinnedTagRef.current = handleMovePinnedTag;
+  const handleMoveNoteRef = useRef(handleMoveNote);
+  handleMoveNoteRef.current = handleMoveNote;
+  const handleRenameCategoryRef = useRef(handleRenameCategory);
+  handleRenameCategoryRef.current = handleRenameCategory;
+  const handleCreateSubcategoryRef = useRef(handleCreateSubcategory);
+  handleCreateSubcategoryRef.current = handleCreateSubcategory;
+  const handleNewNoteRef = useRef(handleNewNote);
+  handleNewNoteRef.current = handleNewNote;
+  const selectActiveCategoryRef = useRef(selectActiveCategory);
+  selectActiveCategoryRef.current = selectActiveCategory;
+  const handleSetNotePrivacyRef = useRef(handleSetNotePrivacy);
+  handleSetNotePrivacyRef.current = handleSetNotePrivacy;
+  const handleSetNoteTagsRef = useRef(handleSetNoteTags);
+  handleSetNoteTagsRef.current = handleSetNoteTags;
+  const handleToggleTagFilterRef = useRef(handleToggleTagFilter);
+  handleToggleTagFilterRef.current = handleToggleTagFilter;
+  const returnToMobileListRef = useRef(returnToMobileList);
+  returnToMobileListRef.current = returnToMobileList;
+  const processImageFilesRef = useRef(processImageFiles);
+  processImageFilesRef.current = processImageFiles;
+  const handlePasteClipboardImageRef = useRef(handlePasteClipboardImage);
+  handlePasteClipboardImageRef.current = handlePasteClipboardImage;
+  const handleToggleRecordingRef = useRef(handleToggleRecording);
+  handleToggleRecordingRef.current = handleToggleRecording;
+  const handleFinishRecordingRef = useRef(handleFinishRecording);
+  handleFinishRecordingRef.current = handleFinishRecording;
+  hasOpenPopupMenuRef.current = Boolean(noteMenu || categoryMenu);
+
+  // 稳定回调适配器：避免向 React.memo 子树传入匿名箭头函数击穿缓存
+  const onRibbonTogglePinTag = useCallback((tag: string) => {
+    void handleTogglePinTagRef.current(tag);
+  }, []);
+  const onRibbonMovePinnedTag = useCallback((tag: string, delta: -1 | 1) => {
+    void handleMovePinnedTagRef.current(tag, delta);
+  }, []);
+  const onRibbonRenameTag = useCallback((tag: string) => {
+    setTagManageAction({ mode: "rename", tag });
+  }, []);
+  const onRibbonGroupTag = useCallback((tag: string) => {
+    setTagManageAction({ mode: "group", tag });
+  }, []);
+  const onRibbonMergeTag = useCallback((tag: string) => {
+    setTagManageAction({ mode: "merge", tag });
+  }, []);
+  const onRibbonDeleteTag = useCallback((tag: string) => {
+    setTagManageAction({ mode: "delete", tag });
+  }, []);
+  const onCategoryToggleFilter = useCallback((path: string) => {
+    selectActiveCategoryRef.current(activeCategoryRef.current === path ? "" : path);
+  }, []);
+  const onCategoryOpenMenu = useCallback((e: MouseEvent<HTMLElement>, path: string) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setCategoryMenu({ x: e.clientX, y: e.clientY, category: path });
+    setCategoryMenuClosing(false);
+    setCategoryMenuConfirmDelete(false);
+  }, []);
+  const onCategoryDropNote = useCallback((noteId: string, category: string) => {
+    void handleMoveNoteRef.current(noteId, category);
+  }, []);
+  const onCategoryCommitRename = useCallback((oldPath: string) => {
+    void handleRenameCategoryRef.current(oldPath);
+  }, []);
+  const onCategoryCancelRename = useCallback(() => {
+    setRenamingCategory(null);
+  }, []);
+  const onCategoryStartCreateSub = useCallback((parentPath: string) => {
+    setCreatingSubcategoryParent(parentPath);
+    setSubcategoryInputValue("");
+    setCollapsedCategories((prev) => {
+      const next = new Set(prev);
+      for (const anc of categoryAncestors(parentPath)) next.delete(anc);
+      return next;
+    });
+  }, []);
+  const onCategoryCreateNoteIn = useCallback((catPath: string) => {
+    void handleNewNoteRef.current(undefined, catPath);
+  }, []);
+  const onCategoryCommitCreateSub = useCallback((parentPath: string) => {
+    void handleCreateSubcategoryRef.current(parentPath);
+  }, []);
+  const onCategoryCancelCreateSub = useCallback(() => {
+    setCreatingSubcategoryParent(null);
+    setSubcategoryInputValue("");
+  }, []);
+  const onSelectedNotePrivacyChange = useCallback((next: NotePrivacy) => {
+    const id = selectedIdRef.current;
+    if (id) void handleSetNotePrivacyRef.current(id, next);
+  }, []);
+  const onSelectedNoteTagsChange = useCallback((nextTags: string[]) => {
+    const id = selectedIdRef.current;
+    if (id) void handleSetNoteTagsRef.current(id, nextTags);
+  }, []);
+  const onNoteTagBarClickTag = useCallback((tag: string) => {
+    handleToggleTagFilterRef.current(tag, false);
+    if (isMobileRef.current) {
+      returnToMobileListRef.current();
+    }
+  }, []);
+  const onRichEditorChange = useCallback((html: string) => {
+    contentValueRef.current = html;
+    setContent(html);
+    markDirtyRef.current();
+  }, []);
+  const onRichEditorImageClick = useCallback((src: string) => {
+    void handleImageClickRef.current(src);
+  }, []);
+  const onRichEditorImagePreview = useCallback((src: string) => {
+    handleOpenImageLightboxRef.current(src);
+  }, []);
+  const onRichEditorPasteFiles = useCallback((files: File[]) => {
+    void processImageFilesRef.current(files);
+  }, []);
+  const onRichEditorPasteClipboardImage = useCallback(() => {
+    void handlePasteClipboardImageRef.current();
+  }, []);
+  const onRichEditorToggleRecording = useCallback(() => {
+    void handleToggleRecordingRef.current();
+  }, []);
+  const onFinishRecordingStable = useCallback(() => {
+    void handleFinishRecordingRef.current();
+  }, []);
 
   const onPreviewContentChange = useCallback((nextContent: string) => {
     if (!selectedIdRef.current) return;
@@ -6499,10 +6782,13 @@ export function MainWindow({
         <div className="floral-main-row relative z-10 flex flex-1 min-h-0">
           <div
             ref={sidebarRef}
-            className="floral-sidebar floral-paper-surface border-r border-paper-deep/25 bg-paper/45 shrink-0 overflow-hidden transition-[width] duration-[600ms]"
+            className={`floral-sidebar floral-paper-surface border-r border-paper-deep/25 bg-paper/45 shrink-0 overflow-hidden ${
+              isResizingSidebar ? "transition-none" : "transition-[width] duration-200 ease-out"
+            }`}
             style={{ width: sidebarCollapsed ? 0 : sidebarWidth }}
           >
             <div
+              ref={sidebarInnerRef}
               className="floral-sidebar-inner relative flex flex-col h-full"
               style={{ width: `${sidebarWidth}px` }}
             >
@@ -6553,7 +6839,7 @@ export function MainWindow({
                       <button
                         type="button"
                         onClick={() => setCommandPaletteOpen(true)}
-                        className="px-1.5 py-[1px] rounded-full bg-paper-deep/50 text-[9.5px] font-mono text-ink-faint hover:text-bamboo hover:bg-bamboo-mist transition-colors cursor-pointer shrink-0"
+                        className="inline-flex items-center leading-none px-1.5 py-[2px] rounded-full bg-paper-deep/50 text-[9.5px] font-mono text-ink-faint hover:text-bamboo hover:bg-bamboo-mist transition-colors cursor-pointer shrink-0"
                         title="打开全局快搜与命令面板（Ctrl+K）"
                       >
                         {isMacOS ? "⌘K" : "Ctrl K"}
@@ -6636,7 +6922,7 @@ export function MainWindow({
                               {t("main.sidebar.kindMarkdown", { defaultValue: "Markdown 笔记" })}
                             </span>
                             {defaultNoteKind === "markdown" && (
-                              <span className="px-1.5 py-[1px] rounded-full bg-bamboo/12 text-bamboo text-[9.5px] font-medium">
+                              <span className="inline-flex items-center leading-none px-1.5 py-[2px] rounded-full bg-bamboo/12 text-bamboo text-[9.5px] font-medium">
                                 默认
                               </span>
                             )}
@@ -6655,7 +6941,7 @@ export function MainWindow({
                           <span className="flex items-center justify-between gap-1 text-[12px] text-ink-soft">
                             <span>{t("main.sidebar.kindPlain", { defaultValue: "普通笔记" })}</span>
                             {defaultNoteKind === "plain" && (
-                              <span className="px-1.5 py-[1px] rounded-full bg-bamboo/12 text-bamboo text-[9.5px] font-medium">
+                              <span className="inline-flex items-center leading-none px-1.5 py-[2px] rounded-full bg-bamboo/12 text-bamboo text-[9.5px] font-medium">
                                 默认
                               </span>
                             )}
@@ -6862,12 +7148,12 @@ export function MainWindow({
                 onToggleTag={handleToggleTagFilter}
                 onClearTags={handleClearTags}
                 onToggleMultiSelect={handleToggleTagMultiSelect}
-                onTogglePinTag={(tag) => void handleTogglePinTag(tag)}
-                onMovePinnedTag={(tag, delta) => void handleMovePinnedTag(tag, delta)}
-                onRequestRenameTag={(tag) => setTagManageAction({ mode: "rename", tag })}
-                onRequestGroupTag={(tag) => setTagManageAction({ mode: "group", tag })}
-                onRequestMergeTag={(tag) => setTagManageAction({ mode: "merge", tag })}
-                onRequestDeleteTag={(tag) => setTagManageAction({ mode: "delete", tag })}
+                onTogglePinTag={onRibbonTogglePinTag}
+                onMovePinnedTag={onRibbonMovePinnedTag}
+                onRequestRenameTag={onRibbonRenameTag}
+                onRequestGroupTag={onRibbonGroupTag}
+                onRequestMergeTag={onRibbonMergeTag}
+                onRequestDeleteTag={onRibbonDeleteTag}
               />
 
               <div
@@ -6986,7 +7272,7 @@ export function MainWindow({
                       themeKey={`${settingsConfig?.theme ?? "system"}:${settingsConfig?.paperTheme ?? "xuan"}:${monetRevision}`}
                       activeTags={activeTags}
                       imageBaseDir={imageBaseDir ?? undefined}
-                      searchQuery={searchQuery}
+                      searchQuery={deferredSearchQuery}
                       searchSnippets={searchSnippets}
                       t={t}
                       onSelectNote={onSidebarSelectNote}
@@ -7003,7 +7289,7 @@ export function MainWindow({
                           notes={pinnedFilteredNotes}
                           selectedId={isMobile ? null : selectedId}
                           hoveredId={menuTargetNoteId}
-                          searchQuery={searchQuery}
+                          searchQuery={deferredSearchQuery}
                           searchSnippets={searchSnippets}
                           imageBaseDir={imageBaseDir ?? undefined}
                           isMobile={isMobile}
@@ -7034,7 +7320,7 @@ export function MainWindow({
                             creatingSubcategoryParent={creatingSubcategoryParent}
                             subcategoryInputValue={subcategoryInputValue}
                             isMobile={isMobile}
-                            searchQuery={searchQuery}
+                            searchQuery={deferredSearchQuery}
                             searchSnippets={searchSnippets}
                             imageBaseDir={imageBaseDir ?? undefined}
                             swipedNoteId={swipedNoteId}
@@ -7044,43 +7330,18 @@ export function MainWindow({
                             onRequestDelete={onSidebarRequestDelete}
                             t={t}
                             onToggleCollapse={toggleCategoryCollapse}
-                            onToggleFilter={(path) =>
-                              selectActiveCategory(activeCategory === path ? "" : path)
-                            }
-                            onOpenCategoryMenu={(e, path) => {
-                              e.preventDefault();
-                              e.stopPropagation();
-                              setCategoryMenu({ x: e.clientX, y: e.clientY, category: path });
-                              setCategoryMenuClosing(false);
-                              setCategoryMenuConfirmDelete(false);
-                            }}
+                            onToggleFilter={onCategoryToggleFilter}
+                            onOpenCategoryMenu={onCategoryOpenMenu}
                             onDragOverCategory={setDragOverCategory}
-                            onDropNoteToCategory={(noteId, category) =>
-                              void handleMoveNote(noteId, category)
-                            }
+                            onDropNoteToCategory={onCategoryDropNote}
                             onRenameValueChange={setRenameCategoryValue}
-                            onCommitRename={(oldPath) => void handleRenameCategory(oldPath)}
-                            onCancelRename={() => setRenamingCategory(null)}
-                            onStartCreateSubcategory={(parentPath) => {
-                              setCreatingSubcategoryParent(parentPath);
-                              setSubcategoryInputValue("");
-                              setCollapsedCategories((prev) => {
-                                const next = new Set(prev);
-                                for (const anc of categoryAncestors(parentPath)) next.delete(anc);
-                                return next;
-                              });
-                            }}
-                            onCreateNoteInCategory={(catPath) =>
-                              void handleNewNote(undefined, catPath)
-                            }
+                            onCommitRename={onCategoryCommitRename}
+                            onCancelRename={onCategoryCancelRename}
+                            onStartCreateSubcategory={onCategoryStartCreateSub}
+                            onCreateNoteInCategory={onCategoryCreateNoteIn}
                             onSubcategoryInputChange={setSubcategoryInputValue}
-                            onCommitCreateSubcategory={(parentPath) =>
-                              void handleCreateSubcategory(parentPath)
-                            }
-                            onCancelCreateSubcategory={() => {
-                              setCreatingSubcategoryParent(null);
-                              setSubcategoryInputValue("");
-                            }}
+                            onCommitCreateSubcategory={onCategoryCommitCreateSub}
+                            onCancelCreateSubcategory={onCategoryCancelCreateSub}
                             onSelectNote={onSidebarSelectNote}
                             onOpenNoteMenu={handleOpenNoteMenu}
                           />
@@ -7132,7 +7393,7 @@ export function MainWindow({
                                   isHovered={note.id === menuTargetNoteId}
                                   showCategoryBadge={false}
                                   snippetOverride={searchSnippets.get(note.id)}
-                                  highlightQuery={searchQuery}
+                                  highlightQuery={deferredSearchQuery}
                                   imageBaseDir={imageBaseDir ?? undefined}
                                   isMobile={isMobile}
                                   swipedOpen={swipedNoteId === note.id}
@@ -7180,7 +7441,7 @@ export function MainWindow({
                             {t("main.sidebar.kindMarkdown", { defaultValue: "Markdown 笔记" })}
                           </span>
                           {defaultNoteKind === "markdown" && (
-                            <span className="px-1.5 py-[1px] rounded-full bg-bamboo/12 text-bamboo text-[10px] font-medium">
+                            <span className="inline-flex items-center leading-none px-1.5 py-[2px] rounded-full bg-bamboo/12 text-bamboo text-[10px] font-medium">
                               默认
                             </span>
                           )}
@@ -7199,7 +7460,7 @@ export function MainWindow({
                         <span className="flex items-center justify-between gap-2 text-[13px] font-medium text-ink-soft">
                           <span>{t("main.sidebar.kindPlain", { defaultValue: "普通笔记" })}</span>
                           {defaultNoteKind === "plain" && (
-                            <span className="px-1.5 py-[1px] rounded-full bg-bamboo/12 text-bamboo text-[10px] font-medium">
+                            <span className="inline-flex items-center leading-none px-1.5 py-[2px] rounded-full bg-bamboo/12 text-bamboo text-[10px] font-medium">
                               默认
                             </span>
                           )}
@@ -7779,7 +8040,7 @@ export function MainWindow({
                           <button
                             type="button"
                             onClick={() => void handleTogglePin(selectedNote.id)}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full bg-bamboo-mist/80 text-bamboo text-[10px] font-body cursor-pointer hover:bg-bamboo/15 transition-colors"
+                            className="inline-flex items-center leading-none gap-0.5 px-1.5 py-[2px] rounded-full bg-bamboo-mist/80 text-bamboo text-[10px] font-body cursor-pointer hover:bg-bamboo/15 transition-colors"
                             title={t("noteMenu.unpin", { defaultValue: "取消置顶" })}
                           >
                             <svg
@@ -7799,23 +8060,16 @@ export function MainWindow({
                         <NotePrivacyPill
                           privacy={selectedNote.privacy ?? ""}
                           isMobile={isMobile}
-                          onSelectPrivacy={(next) => handleSetNotePrivacy(selectedNote.id, next)}
+                          onSelectPrivacy={onSelectedNotePrivacyChange}
                         />
                       )}
                     </div>
                     {selectedNote && !isExternal && (
                       <NoteTagBar
-                        tags={selectedNote.tags ?? []}
+                        tags={selectedNote.tags?.length ? selectedNote.tags : EMPTY_TAGS}
                         allTagStats={allTagStats}
-                        onChangeTags={(nextTags) =>
-                          void handleSetNoteTags(selectedNote.id, nextTags)
-                        }
-                        onClickTag={(tag) => {
-                          handleToggleTagFilter(tag, false);
-                          if (isMobile) {
-                            returnToMobileList();
-                          }
-                        }}
+                        onChangeTags={onSelectedNoteTagsChange}
+                        onClickTag={onNoteTagBarClickTag}
                       />
                     )}
                   </div>
@@ -7838,7 +8092,7 @@ export function MainWindow({
                           style={{
                             width:
                               !isPlainNote && renderMode === "split"
-                                ? `${splitRatio * 100}%`
+                                ? `var(--split-ratio, ${splitRatio * 100}%)`
                                 : "100%",
                           }}
                         >
@@ -8043,20 +8297,16 @@ export function MainWindow({
                                     key={selectedId ?? "empty"}
                                     ref={richEditorRef}
                                     content={content}
-                                    onChange={(html) => {
-                                      contentValueRef.current = html;
-                                      setContent(html);
-                                      markDirty();
-                                    }}
+                                    onChange={onRichEditorChange}
                                     imageBaseDir={imageBaseDir ?? undefined}
                                     fontSize={settingsConfig?.fontSize ?? 14}
                                     disabled={!selectedId}
-                                    onImageClick={(src) => void handleImageClick(src)}
-                                    onImagePreview={(src) => handleOpenImageLightbox(src)}
-                                    onPasteFiles={(files) => void processImageFiles(files)}
+                                    onImageClick={onRichEditorImageClick}
+                                    onImagePreview={onRichEditorImagePreview}
+                                    onPasteFiles={onRichEditorPasteFiles}
                                     onPickImages={handlePickImages}
-                                    onPasteClipboardImage={() => void handlePasteClipboardImage()}
-                                    onToggleRecording={() => void handleToggleRecording()}
+                                    onPasteClipboardImage={onRichEditorPasteClipboardImage}
+                                    onToggleRecording={onRichEditorToggleRecording}
                                     onContentReady={handleContentReady}
                                     placeholder={t("main.editor.contentPlaceholder", {
                                       defaultValue: "开始写作……（键入 / 可快捷插入）",
@@ -8624,18 +8874,30 @@ export function MainWindow({
             />
           )}
           <div
-            className={`floral-side-panel relative shrink-0 overflow-hidden h-full transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            className={`floral-side-panel relative shrink-0 overflow-hidden h-full ${
               visibleSidePanel ? "floral-side-panel-open" : ""
             } ${sidePanelExpanded ? "border-l border-paper-deep/20" : "border-l-0"} ${
               settingsOverlay
-                ? `absolute right-0 top-0 bottom-0 z-30 ${visibleSidePanel ? "w-[360px] shadow-xl" : "w-0"}`
-                : `${sidePanelExpanded ? "w-[360px]" : "w-0"}`
+                ? `absolute right-0 top-0 bottom-0 z-30 w-[360px] transition-transform duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    visibleSidePanel
+                      ? "translate-x-0 shadow-xl pointer-events-auto"
+                      : "translate-x-full pointer-events-none"
+                  }`
+                : `transition-[width] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    sidePanelExpanded ? "w-[360px]" : "w-0"
+                  }`
             }`}
           >
             <div
               ref={aboutSwipeRef}
               aria-hidden={visibleSidePanel !== "about"}
-              className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              style={{
+                visibility:
+                  visibleSidePanel === "about" || mountedSidePanel === "about"
+                    ? "visible"
+                    : "hidden",
+              }}
+              className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 sidePanelContentVisible && visibleSidePanel === "about"
                   ? "floral-side-panel-visible translate-x-0 opacity-100"
                   : "pointer-events-none translate-x-6 opacity-0"
@@ -8648,7 +8910,13 @@ export function MainWindow({
             <div
               ref={settingsSwipeRef}
               aria-hidden={visibleSidePanel !== "settings"}
-              className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              style={{
+                visibility:
+                  visibleSidePanel === "settings" || mountedSidePanel === "settings"
+                    ? "visible"
+                    : "hidden",
+              }}
+              className={`absolute inset-0 w-[360px] h-full transition-[opacity,transform] duration-250 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 sidePanelContentVisible && visibleSidePanel === "settings"
                   ? "floral-side-panel-visible translate-x-0 opacity-100"
                   : "pointer-events-none translate-x-6 opacity-0"
@@ -9132,12 +9400,11 @@ export function MainWindow({
       {createPortal(
         <RecordingPill
           visible={recorder.isRecording}
-          elapsedMs={recorder.elapsedMs}
-          levels={recorder.levels}
+          subscribeMeter={recorder.subscribeMeter}
           mode={recordingMode}
           isMobile={isMobile}
           onCancel={handleCancelRecording}
-          onFinish={() => void handleFinishRecording()}
+          onFinish={onFinishRecordingStable}
         />,
         document.body,
       )}

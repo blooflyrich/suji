@@ -3,22 +3,32 @@ import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 
 /** 保存编辑结果（独立文件，content-hash 命名去重）。返回相对引用如 /attachments/xxx.webp */
 export function saveAttachment(data: Uint8Array, extension: string): Promise<string> {
-  return invoke("attachments_save", { data: Array.from(data), extension });
+  return invoke<string>("attachments_save", data, {
+    headers: {
+      "x-attachment-ext": encodeURIComponent(extension),
+    },
+  });
 }
 
-/** 读取附件字节。reference 为正文中的相对引用。 */
-export function getAttachment(reference: string): Promise<number[]> {
-  return invoke("attachments_get", { reference });
+/** 读取附件字节（raw binary IPC）。reference 为正文中的相对引用。 */
+export async function getAttachment(reference: string): Promise<Uint8Array> {
+  const buf = await invoke<ArrayBuffer>("attachments_get", { reference });
+  return new Uint8Array(buf);
 }
 
-/** 编辑前保存原图到 originals/，供"恢复原图"使用。 */
+/** 编辑前保存原图到 originals/，供"恢复原图"使用（raw binary IPC）。 */
 export function saveOriginal(name: string, data: Uint8Array): Promise<string> {
-  return invoke("attachments_save_original", { name, data: Array.from(data) });
+  return invoke<string>("attachments_save_original", data, {
+    headers: {
+      "x-attachment-name": encodeURIComponent(name),
+    },
+  });
 }
 
-/** 恢复原图字节。 */
-export function restoreOriginal(name: string): Promise<number[]> {
-  return invoke("attachments_restore_original", { name });
+/** 恢复原图字节（raw binary IPC）。 */
+export async function restoreOriginal(name: string): Promise<Uint8Array> {
+  const buf = await invoke<ArrayBuffer>("attachments_restore_original", { name });
+  return new Uint8Array(buf);
 }
 
 /** 把指定笔记正文里的 base64 图片迁移为独立附件引用，返回迁移后的正文。 */
@@ -39,7 +49,13 @@ export function resolveAttachmentSrc(reference: string, imageBaseDir?: string): 
   return reference;
 }
 
-/** Uint8Array → data URL（Konva 加载图片用）。 */
+/** Uint8Array → 同源 Blob Object URL（零 base64 编码开销，Konva/Canvas 同源不污染）。调用方需在适当时机 revokeObjectURL。 */
+export function bytesToObjectUrl(bytes: Uint8Array, mime = "image/png"): string {
+  const copy = bytes.slice();
+  return URL.createObjectURL(new Blob([copy], { type: mime }));
+}
+
+/** Uint8Array → data URL（兼容旧调用）。 */
 export function bytesToDataUrl(bytes: Uint8Array, mime = "image/png"): string {
   let binary = "";
   for (const b of bytes) binary += String.fromCharCode(b);

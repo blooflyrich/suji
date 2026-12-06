@@ -21,22 +21,34 @@ import {
   type CategoryNode,
 } from "../features/notes/noteUtils";
 
-function renderHighlightedText(text: string, query?: string): ReactNode {
-  const terms = (query ?? "")
-    .trim()
-    .split(/\s+/u)
-    .filter(Boolean);
-  if (!text || terms.length === 0) return text;
+let cachedSidebarHighlightQuery = "";
+let cachedSidebarHighlightRegex: RegExp | null = null;
+
+function getSidebarHighlightRegex(query?: string): RegExp | null {
+  const normalized = (query ?? "").trim();
+  if (!normalized) return null;
+  if (normalized === cachedSidebarHighlightQuery) return cachedSidebarHighlightRegex;
+  const terms = normalized.split(/\s+/u).filter(Boolean);
+  if (terms.length === 0) {
+    cachedSidebarHighlightQuery = normalized;
+    cachedSidebarHighlightRegex = null;
+    return null;
+  }
   const escaped = terms.map((term) => term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
-  const regex = new RegExp(`(${escaped.join("|")})`, "giu");
+  cachedSidebarHighlightQuery = normalized;
+  cachedSidebarHighlightRegex = new RegExp(`(${escaped.join("|")})`, "giu");
+  return cachedSidebarHighlightRegex;
+}
+
+function renderHighlightedText(text: string, query?: string): ReactNode {
+  if (!text) return text;
+  const regex = getSidebarHighlightRegex(query);
+  if (!regex) return text;
   const parts = text.split(regex);
   if (parts.length <= 1) return text;
   return parts.map((part, idx) =>
     idx % 2 === 1 ? (
-      <mark
-        key={idx}
-        className="bg-bamboo/18 text-bamboo font-medium rounded-[3px] px-0.5"
-      >
+      <mark key={idx} className="bg-bamboo/18 text-bamboo font-medium rounded-[3px] px-0.5">
         {part}
       </mark>
     ) : (
@@ -108,9 +120,7 @@ export const NoteListCard = memo(function NoteListCard({
     setThumbFailed(false);
   }, [coverUrl]);
 
-  const swipeEnabled = Boolean(
-    isMobile && onTogglePin && onRequestMoveCategory && onRequestDelete,
-  );
+  const swipeEnabled = Boolean(isMobile && onTogglePin && onRequestMoveCategory && onRequestDelete);
   const cardRef = useRef<HTMLDivElement>(null);
   const [dragOffset, setDragOffset] = useState<number | null>(null);
   const suppressClickRef = useRef(false);
@@ -225,7 +235,11 @@ export const NoteListCard = memo(function NoteListCard({
 
       // 方向感知 + 轻滑速度感知：左滑展开利落，右滑收起轻轻一拨立刻归位不碍手
       const shouldOpen = wasOpen
-        ? !(delta >= 26 || (delta >= 12 && velocity >= 0.18) || currentOffset > -SWIPE_ACTION_WIDTH + 28)
+        ? !(
+            delta >= 26 ||
+            (delta >= 12 && velocity >= 0.18) ||
+            currentOffset > -SWIPE_ACTION_WIDTH + 28
+          )
         : currentOffset <= -48 || (delta <= -22 && velocity >= 0.25);
 
       setDragOffset(null);
@@ -290,17 +304,17 @@ export const NoteListCard = memo(function NoteListCard({
               contain: "layout style",
               transform: `translate3d(${translateX}px, 0, 0)`,
               transition:
-                dragOffset !== null
-                  ? "none"
-                  : "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
+                dragOffset !== null ? "none" : "transform 200ms cubic-bezier(0.22, 1, 0.36, 1)",
               willChange: dragOffset !== null ? "transform" : undefined,
             } as CSSProperties)
           : ({
               "--card-refract-rgb": cardRefractRgb,
-              contain: "layout style",
+              contain: "layout style paint",
+              contentVisibility: "auto",
+              containIntrinsicSize: compact ? "auto 56px" : "auto 68px",
             } as CSSProperties)
       }
-      className={`w-full text-left rounded-2xl transition-all duration-150 ease-out cursor-pointer group relative ${
+      className={`w-full text-left rounded-2xl transition-[background-color,box-shadow,border-color] duration-150 ease-out cursor-pointer group relative ${
         compact ? "px-2.5 py-2" : "px-3 py-2.5"
       } ${
         isSelected
@@ -317,7 +331,7 @@ export const NoteListCard = memo(function NoteListCard({
       }`}
     >
       <div
-        className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-bamboo transition-all duration-150 ${
+        className={`absolute left-0 top-1/2 -translate-y-1/2 w-[3px] rounded-r-full bg-bamboo transition-[height,opacity] duration-150 ${
           isSelected ? "h-5 opacity-100" : "h-0 opacity-0"
         }`}
       />
@@ -404,7 +418,7 @@ export const NoteListCard = memo(function NoteListCard({
             </span>
             {isMasked || isVaultNote ? (
               <span
-                className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full text-[9px] font-body bg-bamboo-mist/90 text-bamboo shrink-0"
+                className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded-full text-[9px] leading-none font-body bg-bamboo-mist/90 text-bamboo shrink-0"
                 title={isVaultNote ? "位于私密暗匣" : "列表防窥遮罩"}
               >
                 <span>{isVaultNote ? "暗匣" : "防窥"}</span>
@@ -412,10 +426,19 @@ export const NoteListCard = memo(function NoteListCard({
             ) : null}
             {note.hasAudio && !isMasked ? (
               <span
-                className="inline-flex items-center gap-0.5 px-1.5 py-[1px] rounded-full text-[9px] font-body bg-bamboo-mist/85 text-bamboo shrink-0"
+                className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded-full text-[9px] leading-none font-body bg-bamboo-mist/85 text-bamboo shrink-0"
                 title="包含语音录音"
               >
-                <svg width="8.5" height="8.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <svg
+                  width="8.5"
+                  height="8.5"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
                   <rect x="9" y="2" width="6" height="12" rx="3" />
                   <path d="M5 11a7 7 0 0 0 14 0M12 18v4" />
                 </svg>
@@ -424,7 +447,7 @@ export const NoteListCard = memo(function NoteListCard({
             ) : null}
             {isPlain ? (
               <span
-                className="px-1.5 py-[1px] rounded text-[9px] font-body bg-bamboo/10 text-bamboo/75 shrink-0"
+                className="inline-flex items-center leading-none px-1.5 py-[2px] rounded text-[9px] font-body bg-bamboo/10 text-bamboo/75 shrink-0"
                 title={t("main.sidebar.kindPlain", { defaultValue: "普通笔记" })}
               >
                 {t("main.sidebar.kindPlainBadge", { defaultValue: "富文本" })}
@@ -432,7 +455,7 @@ export const NoteListCard = memo(function NoteListCard({
             ) : null}
             {showCategoryBadge && note.category ? (
               <span
-                className="ml-auto truncate max-w-[100px] px-1.5 py-[1px] rounded bg-paper-deep/45 text-[9.5px] font-body text-bamboo/75"
+                className="ml-auto inline-flex items-center leading-none truncate max-w-[100px] px-1.5 py-[2px] rounded bg-paper-deep/45 text-[9.5px] font-body text-bamboo/75"
                 title={note.category}
               >
                 {note.category.split("/").pop()}
@@ -587,7 +610,13 @@ export const PinnedNotesSection = memo(function PinnedNotesSection({
     <div className="mb-2 pb-2 border-b border-paper-deep/35">
       <div className="flex items-center justify-between px-3 pb-1 text-[10px] font-mono text-bamboo/75 tracking-wider">
         <span className="inline-flex items-center gap-1">
-          <svg width="10" height="10" viewBox="0 0 24 24" fill="currentColor" className="-rotate-12">
+          <svg
+            width="10"
+            height="10"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            className="-rotate-12"
+          >
             <path d="M16 3a1 1 0 0 1 .7.29l4 4a1 1 0 0 1-1.41 1.42L18 7.41l-4.3 4.3 1.3 5.2a1 1 0 0 1-1.67.95L9.8 14.33 5.2 18.93a1 1 0 1 1-1.41-1.41l4.6-4.6-3.53-3.53a1 1 0 0 1 .95-1.67l5.2 1.3L15.3 4.7l-1.29-1.29A1 1 0 0 1 16 3z" />
           </svg>
           {t("main.pinned.title", { defaultValue: "置顶" })}
@@ -899,13 +928,9 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
             <div className="flex-1 min-w-0 flex items-center gap-1.5">
               <span
                 className={`truncate transition-colors duration-150 ${
-                  node.depth === 0
-                    ? "text-[12.5px] font-medium"
-                    : "text-[12px] font-normal"
+                  node.depth === 0 ? "text-[12.5px] font-medium" : "text-[12px] font-normal"
                 } ${
-                  isFiltering
-                    ? "text-bamboo font-medium"
-                    : "text-ink-soft group-hover/cat:text-ink"
+                  isFiltering ? "text-bamboo font-medium" : "text-ink-soft group-hover/cat:text-ink"
                 }`}
               >
                 {node.name}
@@ -933,7 +958,9 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
                   onCreateNoteInCategory(node.path);
                 }}
                 className={`w-[26px] h-[26px] flex items-center justify-center rounded-lg text-ink-ghost/85 hover:text-bamboo hover:bg-bamboo-mist/70 active:scale-95 transition-all duration-150 cursor-pointer ${
-                  isMobile ? "opacity-85" : "opacity-0 group-hover/cat:opacity-100 focus:opacity-100"
+                  isMobile
+                    ? "opacity-85"
+                    : "opacity-0 group-hover/cat:opacity-100 focus:opacity-100"
                 }`}
                 title={newNoteHereLabel}
                 aria-label={newNoteHereLabel}
@@ -1018,81 +1045,83 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
 
         <div className={`category-body ${isCollapsed ? "" : "expanded"}`}>
           <div className="category-body-inner">
-            <div
-              className={`ml-[13px] pl-2.5 mt-0.5 mb-1 border-l transition-colors duration-150 space-y-0.5 ${
-                isDragTarget ? "border-bamboo/45" : "border-bamboo/15 hover:border-bamboo/30"
-              }`}
-              onDragOver={(e) => {
-                e.preventDefault();
-                e.dataTransfer.dropEffect = "move";
-                onDragOverCategory(node.path);
-              }}
-              onDragLeave={(e) => {
-                if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+            {(!isCollapsed || isCreatingChildHere) && (
+              <div
+                className={`ml-[13px] pl-2.5 mt-0.5 mb-1 border-l transition-colors duration-150 space-y-0.5 ${
+                  isDragTarget ? "border-bamboo/45" : "border-bamboo/15 hover:border-bamboo/30"
+                }`}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                  onDragOverCategory(node.path);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node)) {
+                    onDragOverCategory(null);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
                   onDragOverCategory(null);
-                }
-              }}
-              onDrop={(e) => {
-                e.preventDefault();
-                onDragOverCategory(null);
-                const noteId = e.dataTransfer.getData("text/plain");
-                if (noteId) onDropNoteToCategory(noteId, node.path);
-              }}
-            >
-              {isCreatingChildHere && (
-                <div className="py-1 pr-1">
-                  <input
-                    type="text"
-                    autoFocus
-                    value={subcategoryInputValue}
-                    onChange={(e) => onSubcategoryInputChange(e.target.value)}
-                    onKeyDown={(e) => {
-                      e.stopPropagation();
-                      if (e.key === "Enter") onCommitCreateSubcategory(node.path);
-                      if (e.key === "Escape") onCancelCreateSubcategory();
-                    }}
-                    onBlur={() => onCommitCreateSubcategory(node.path)}
-                    placeholder={t("main.category.subcategoryPlaceholder", {
-                      parent: node.name,
-                      defaultValue: "在「{{parent}}」下新建子分类…",
-                    })}
-                    className="w-full px-2 h-7 rounded-lg text-[11.5px] font-body text-ink bg-cloud border border-bamboo/35 placeholder:text-ink-ghost/65"
+                  const noteId = e.dataTransfer.getData("text/plain");
+                  if (noteId) onDropNoteToCategory(noteId, node.path);
+                }}
+              >
+                {isCreatingChildHere && (
+                  <div className="py-1 pr-1">
+                    <input
+                      type="text"
+                      autoFocus
+                      value={subcategoryInputValue}
+                      onChange={(e) => onSubcategoryInputChange(e.target.value)}
+                      onKeyDown={(e) => {
+                        e.stopPropagation();
+                        if (e.key === "Enter") onCommitCreateSubcategory(node.path);
+                        if (e.key === "Escape") onCancelCreateSubcategory();
+                      }}
+                      onBlur={() => onCommitCreateSubcategory(node.path)}
+                      placeholder={t("main.category.subcategoryPlaceholder", {
+                        parent: node.name,
+                        defaultValue: "在「{{parent}}」下新建子分类…",
+                      })}
+                      className="w-full px-2 h-7 rounded-lg text-[11.5px] font-body text-ink bg-cloud border border-bamboo/35 placeholder:text-ink-ghost/65"
+                    />
+                  </div>
+                )}
+
+                {node.children.map((child) => renderNode(child))}
+
+                {directNotes.map((note) => (
+                  <NoteListCard
+                    key={note.id}
+                    note={note}
+                    isSelected={note.id === selectedId}
+                    isHovered={note.id === hoveredId}
+                    compact
+                    showCategoryBadge={false}
+                    snippetOverride={searchSnippets?.get(note.id)}
+                    highlightQuery={searchQuery}
+                    imageBaseDir={imageBaseDir}
+                    isMobile={isMobile}
+                    swipedOpen={swipedNoteId === note.id}
+                    onSwipeOpenChange={onSwipeOpenChange}
+                    onTogglePin={onTogglePin}
+                    onRequestMoveCategory={onRequestMoveCategory}
+                    onRequestDelete={onRequestDelete}
+                    t={t}
+                    onSelect={onSelectNote}
+                    onContextMenu={onOpenNoteMenu}
+                    onHoverChange={onHoverNoteChange}
                   />
-                </div>
-              )}
+                ))}
 
-              {node.children.map((child) => renderNode(child))}
-
-              {directNotes.map((note) => (
-                <NoteListCard
-                  key={note.id}
-                  note={note}
-                  isSelected={note.id === selectedId}
-                  isHovered={note.id === hoveredId}
-                  compact
-                  showCategoryBadge={false}
-                  snippetOverride={searchSnippets?.get(note.id)}
-                  highlightQuery={searchQuery}
-                  imageBaseDir={imageBaseDir}
-                  isMobile={isMobile}
-                  swipedOpen={swipedNoteId === note.id}
-                  onSwipeOpenChange={onSwipeOpenChange}
-                  onTogglePin={onTogglePin}
-                  onRequestMoveCategory={onRequestMoveCategory}
-                  onRequestDelete={onRequestDelete}
-                  t={t}
-                  onSelect={onSelectNote}
-                  onContextMenu={onOpenNoteMenu}
-                  onHoverChange={onHoverNoteChange}
-                />
-              ))}
-
-              {isTrulyEmpty ? (
-                <div className="px-2 py-2 text-[11px] text-ink-ghost/55 font-body">
-                  {t("main.category.emptyFolder", { defaultValue: "空文件夹" })}
-                </div>
-              ) : null}
-            </div>
+                {isTrulyEmpty ? (
+                  <div className="px-2 py-2 text-[11px] text-ink-ghost/55 font-body">
+                    {t("main.category.emptyFolder", { defaultValue: "空文件夹" })}
+                  </div>
+                ) : null}
+              </div>
+            )}
           </div>
         </div>
       </div>

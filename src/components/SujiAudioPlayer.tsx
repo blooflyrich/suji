@@ -1,5 +1,9 @@
 import { memo, useCallback, useEffect, useId, useRef, useState } from "react";
-import { loadLocalAudioBlob, normalizeLocalAudioRef } from "../features/media/audioBlobCache";
+import {
+  loadLocalAudioBlob,
+  normalizeLocalAudioRef,
+  peekLocalAudioBlob,
+} from "../features/media/audioBlobCache";
 
 const PLAY_EVENT = "suji-audio-play";
 
@@ -33,50 +37,51 @@ export const SujiAudioPlayer = memo(function SujiAudioPlayer({
   const trackRef = useRef<HTMLDivElement | null>(null);
   const scrubbingRef = useRef(false);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const [resolvedUrl, setResolvedUrl] = useState<string>(() => {
-    return normalizeLocalAudioRef(rawSrc) ? "" : (fallbackUrl || rawSrc || "");
+    const localRef = normalizeLocalAudioRef(rawSrc);
+    if (!localRef) return fallbackUrl || rawSrc || "";
+    return peekLocalAudioBlob(localRef)?.url ?? "";
   });
-  const [loading, setLoading] = useState<boolean>(() => Boolean(normalizeLocalAudioRef(rawSrc)));
+  const [loading, setLoading] = useState<boolean>(false);
   const [loadError, setLoadError] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
-  const [duration, setDuration] = useState<number>(0);
+  const [duration, setDuration] = useState<number>(() => {
+    const localRef = normalizeLocalAudioRef(rawSrc);
+    if (!localRef) return 0;
+    return peekLocalAudioBlob(localRef)?.durationSec ?? 0;
+  });
 
-  // 加载本地音频字节为 Blob URL，并顺带获取精准解码时长
+  // 源地址变化时仅同步内存缓存命中态，不主动读盘/解码 PCM，点击播放时再按需拉取
   useEffect(() => {
-    let active = true;
     const localRef = normalizeLocalAudioRef(rawSrc);
     setLoadError(false);
     setIsPlaying(false);
     setCurrentTime(0);
+    setLoading(false);
 
     if (!localRef) {
       setResolvedUrl(fallbackUrl || rawSrc || "");
-      setLoading(false);
+      setDuration(0);
       return;
     }
 
-    setLoading(true);
-    void loadLocalAudioBlob(localRef).then((entry) => {
-      if (!active) return;
-      if (entry) {
-        setResolvedUrl(entry.url);
-        if (entry.durationSec && entry.durationSec > 0) {
-          setDuration(entry.durationSec);
-        }
-        setLoading(false);
-      } else if (fallbackUrl) {
-        setResolvedUrl(fallbackUrl);
-        setLoading(false);
-      } else {
-        setLoadError(true);
-        setLoading(false);
-      }
-    });
-
-    return () => {
-      active = false;
-    };
+    const cached = peekLocalAudioBlob(localRef);
+    if (cached) {
+      setResolvedUrl(cached.url);
+      setDuration(cached.durationSec && cached.durationSec > 0 ? cached.durationSec : 0);
+    } else {
+      setResolvedUrl("");
+      setDuration(0);
+    }
   }, [rawSrc, fallbackUrl]);
 
   // 多条语音互斥播放：别的播放器开始时自动暂停本条
@@ -105,15 +110,50 @@ export const SujiAudioPlayer = memo(function SujiAudioPlayer({
 
   const handleTogglePlay = useCallback(async () => {
     const el = audioRef.current;
-    if (!el || loading || loadError || !resolvedUrl) return;
+    if (!el || loading || loadError) return;
     if (!el.paused) {
       el.pause();
       return;
     }
+
+    let playUrl = resolvedUrl;
+    let knownDuration = duration;
+    if (!playUrl) {
+      const localRef = normalizeLocalAudioRef(rawSrc);
+      if (!localRef) {
+        playUrl = fallbackUrl || rawSrc || "";
+      } else {
+        setLoading(true);
+        const entry = await loadLocalAudioBlob(localRef);
+        if (!mountedRef.current) return;
+        if (entry) {
+          playUrl = entry.url;
+          setResolvedUrl(entry.url);
+          if (entry.durationSec && entry.durationSec > 0) {
+            knownDuration = entry.durationSec;
+            setDuration(entry.durationSec);
+          }
+          setLoading(false);
+        } else if (fallbackUrl) {
+          playUrl = fallbackUrl;
+          setResolvedUrl(fallbackUrl);
+          setLoading(false);
+        } else {
+          setLoadError(true);
+          setLoading(false);
+          return;
+        }
+      }
+    }
+    if (!playUrl) return;
+    if (el.src !== playUrl) {
+      el.src = playUrl;
+    }
+
     window.dispatchEvent(new CustomEvent(PLAY_EVENT, { detail: playerId }));
     try {
       // 若已播到末尾，重新从头起播
-      if (duration > 0 && el.currentTime >= duration - 0.08) {
+      if (knownDuration > 0 && el.currentTime >= knownDuration - 0.08) {
         el.currentTime = 0;
         setCurrentTime(0);
       }
@@ -121,15 +161,14 @@ export const SujiAudioPlayer = memo(function SujiAudioPlayer({
     } catch {
       setLoadError(true);
     }
-  }, [duration, loadError, loading, playerId, resolvedUrl]);
+  }, [duration, fallbackUrl, loadError, loading, playerId, rawSrc, resolvedUrl]);
 
   const seekByClientX = useCallback(
     (clientX: number) => {
       const track = trackRef.current;
       const el = audioRef.current;
       if (!track || !el) return;
-      const total =
-        Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration;
+      const total = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : duration;
       if (!total || total <= 0) return;
       const rect = track.getBoundingClientRect();
       if (rect.width <= 0) return;
@@ -155,7 +194,7 @@ export const SujiAudioPlayer = memo(function SujiAudioPlayer({
       <audio
         ref={audioRef}
         src={resolvedUrl || undefined}
-        preload="auto"
+        preload="metadata"
         playsInline
         onLoadedMetadata={(e) => {
           const d = e.currentTarget.duration;
@@ -195,7 +234,7 @@ export const SujiAudioPlayer = memo(function SujiAudioPlayer({
       <button
         type="button"
         onClick={() => void handleTogglePlay()}
-        disabled={loading || loadError || !resolvedUrl}
+        disabled={loading || loadError || (!resolvedUrl && !normalizeLocalAudioRef(rawSrc))}
         aria-label={isPlaying ? "暂停语音" : "播放语音"}
         className={`w-9 h-9 rounded-full shrink-0 flex items-center justify-center transition-all duration-150 cursor-pointer active:scale-92 ${
           loadError
@@ -211,7 +250,13 @@ export const SujiAudioPlayer = memo(function SujiAudioPlayer({
             <rect x="8.3" y="2" width="3.2" height="10" rx="1.2" />
           </svg>
         ) : (
-          <svg width="13" height="13" viewBox="0 0 14 14" fill="currentColor" className="translate-x-[1px]">
+          <svg
+            width="13"
+            height="13"
+            viewBox="0 0 14 14"
+            fill="currentColor"
+            className="translate-x-[1px]"
+          >
             <path d="M3 2.1c0-.76.82-1.23 1.48-.85l7.4 4.28a.98.98 0 0 1 0 1.7l-7.4 4.28A.98.98 0 0 1 3 10.66V2.1Z" />
           </svg>
         )}

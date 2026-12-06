@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   STARTER_TAG_SUGGESTIONS,
@@ -21,7 +21,7 @@ interface NoteTagBarProps {
  * - 展示当前笔记全部印签胶囊（点击标签名直接跳转瀑布流/列表筛选，点 × 即刻移除）；
  * - 点「+ 标签」展开内联输入 + Portal 视口防裁联想菜单，支持历史标签补全、层级标签 `A/B` 与新手推荐印签。
  */
-export function NoteTagBar({
+export const NoteTagBar = memo(function NoteTagBar({
   tags,
   allTagStats,
   disabled = false,
@@ -53,8 +53,7 @@ export function NoteTagBar({
 
     const exactExists =
       Boolean(cleanDraft) &&
-      (currentSet.has(q) ||
-        fromNotebook.some((item) => item.tag.toLowerCase() === q));
+      (currentSet.has(q) || fromNotebook.some((item) => item.tag.toLowerCase() === q));
 
     const items: Array<{ tag: string; count?: number; isNew: boolean; isStarter: boolean }> = [];
     if (cleanDraft && !exactExists) {
@@ -63,10 +62,7 @@ export function NoteTagBar({
     items.push(...fromNotebook);
 
     if (!q && items.length < 4) {
-      const usedKeys = new Set([
-        ...currentSet,
-        ...items.map((item) => item.tag.toLowerCase()),
-      ]);
+      const usedKeys = new Set([...currentSet, ...items.map((item) => item.tag.toLowerCase())]);
       for (const starter of STARTER_TAG_SUGGESTIONS) {
         if (usedKeys.has(starter.toLowerCase())) continue;
         items.push({ tag: starter, isNew: false, isStarter: true });
@@ -93,19 +89,29 @@ export function NoteTagBar({
       const top = Math.max(8, Math.min(rect.bottom + 6, window.innerHeight - 220));
       setMenuPos({ left, top });
     };
+    let rafId = 0;
+    const scheduleUpdatePos = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        updatePos();
+      });
+    };
     updatePos();
-    requestAnimationFrame(() => inputRef.current?.focus());
+    const focusRafId = requestAnimationFrame(() => inputRef.current?.focus());
     const dismissFloating = () => {
       inputRef.current?.blur();
       setEditing(false);
       setDraft("");
     };
-    window.addEventListener("resize", updatePos);
-    window.addEventListener("scroll", updatePos, true);
+    window.addEventListener("resize", scheduleUpdatePos, { passive: true });
+    window.addEventListener("scroll", scheduleUpdatePos, { capture: true, passive: true });
     window.addEventListener("suji-dismiss-floating-menus", dismissFloating);
     return () => {
-      window.removeEventListener("resize", updatePos);
-      window.removeEventListener("scroll", updatePos, true);
+      if (rafId) cancelAnimationFrame(rafId);
+      cancelAnimationFrame(focusRafId);
+      window.removeEventListener("resize", scheduleUpdatePos);
+      window.removeEventListener("scroll", scheduleUpdatePos, true);
       window.removeEventListener("suji-dismiss-floating-menus", dismissFloating);
     };
   }, [editing]);
@@ -282,7 +288,7 @@ export function NoteTagBar({
                     </span>
                   </span>
                   {item.isNew ? (
-                    <span className="text-[9.5px] px-1.5 py-[1px] rounded bg-bamboo/12 text-bamboo shrink-0">
+                    <span className="inline-flex items-center leading-none text-[9.5px] px-1.5 py-[2px] rounded bg-bamboo/12 text-bamboo shrink-0">
                       新建
                     </span>
                   ) : item.isStarter ? (
@@ -300,4 +306,4 @@ export function NoteTagBar({
         : null}
     </div>
   );
-}
+});

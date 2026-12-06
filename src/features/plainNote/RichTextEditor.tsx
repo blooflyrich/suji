@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -304,8 +305,8 @@ interface RichTextEditorProps {
  * - 选中状态下按 Backspace / Delete，或在图片下方行首按 Backspace、图片前按 Delete，
  *   均能稳定删除该图片，解决「下方还有文字时无法删图」的问题。
  */
-export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorProps>(
-  function RichTextEditor(
+export const RichTextEditor = memo(
+  forwardRef<RichTextEditorHandle, RichTextEditorProps>(function RichTextEditor(
     {
       content,
       onChange,
@@ -386,9 +387,19 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
     }, [disabled]);
 
     useEffect(() => {
-      const onSelChange = () => updateSelectionBar();
+      let rafId = 0;
+      const onSelChange = () => {
+        if (rafId) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          updateSelectionBar();
+        });
+      };
       document.addEventListener("selectionchange", onSelChange);
-      return () => document.removeEventListener("selectionchange", onSelChange);
+      return () => {
+        if (rafId) cancelAnimationFrame(rafId);
+        document.removeEventListener("selectionchange", onSelChange);
+      };
     }, [updateSelectionBar]);
 
     const detectPlainSlash = useCallback(() => {
@@ -514,17 +525,38 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         const el = divRef.current;
         if (!el) return;
         const lastEl = el.lastElementChild;
-        let rawHtml = el.innerHTML;
+        let rawHtml: string;
         if (lastEl && lastEl.hasAttribute(TRAILING_LINE_ATTR)) {
           if (isSyntheticTrailingEmpty(lastEl)) {
-            // 仅把未输入文字的哨兵末行剥离，不污染原存储正文也不触发无意义同步
-            const clone = el.cloneNode(true) as HTMLElement;
-            clone.lastElementChild?.remove();
-            rawHtml = clone.innerHTML;
+            // 仅把未输入文字的哨兵末行剥离，避免整树 cloneNode(true) + 二次 innerHTML
+            const fullHtml = el.innerHTML;
+            const sentinelHtml = lastEl.outerHTML;
+            if (!lastEl.nextSibling && fullHtml.endsWith(sentinelHtml)) {
+              rawHtml = fullHtml.slice(0, fullHtml.length - sentinelHtml.length);
+            } else {
+              const parts: string[] = [];
+              for (const child of Array.from(el.childNodes)) {
+                if (child === lastEl) continue;
+                if (child.nodeType === Node.ELEMENT_NODE) {
+                  parts.push((child as Element).outerHTML);
+                } else if (child.nodeType === Node.TEXT_NODE) {
+                  parts.push(
+                    (child.textContent ?? "")
+                      .replace(/&/g, "&amp;")
+                      .replace(/</g, "&lt;")
+                      .replace(/>/g, "&gt;"),
+                  );
+                }
+              }
+              rawHtml = parts.join("");
+            }
           } else {
-            // 用户已在末行开始打字，转正为真实内容行
+            // 用户已在末行开始打字，转正为真实内容行后再单次读取 innerHTML
             lastEl.removeAttribute(TRAILING_LINE_ATTR);
+            rawHtml = el.innerHTML;
           }
+        } else {
+          rawHtml = el.innerHTML;
         }
         let stored = toStoredHtml(rawHtml);
         if (/^(?:<p><br><\/p>|<div><br><\/div>|<br>)$/i.test(stored.trim())) {
@@ -626,8 +658,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         ensureTrailingEditableLine(el);
         mediaCountRef.current = el.querySelectorAll("img, audio").length;
         for (const img of Array.from(el.querySelectorAll("img"))) {
-          img.decoding = "sync";
-          img.loading = "eager";
+          img.decoding = "async";
+          img.loading = "lazy";
           img.style.opacity = "1";
           const pct = parseImageWidthPercent(img.getAttribute("width"));
           if (pct !== null) {
@@ -701,10 +733,15 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
 
     useEffect(() => {
       if (!selectedAudioOverlay) return;
+      let rafId = 0;
       const syncPosition = () => {
-        if (selectedMediaRef.current && selectedMediaRef.current.tagName === "AUDIO") {
-          positionToolbarForAudio(selectedMediaRef.current as HTMLAudioElement);
-        }
+        if (rafId) return;
+        rafId = requestAnimationFrame(() => {
+          rafId = 0;
+          if (selectedMediaRef.current && selectedMediaRef.current.tagName === "AUDIO") {
+            positionToolbarForAudio(selectedMediaRef.current as HTMLAudioElement);
+          }
+        });
       };
       const handleGlobalPointerDown = (event: globalThis.PointerEvent) => {
         const target = event.target as HTMLElement | null;
@@ -713,10 +750,11 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
         if (target.closest(".floral-rich-img-toolbar")) return;
         clearSelectedMedia();
       };
-      window.addEventListener("scroll", syncPosition, true);
-      window.addEventListener("resize", syncPosition);
+      window.addEventListener("scroll", syncPosition, { capture: true, passive: true });
+      window.addEventListener("resize", syncPosition, { passive: true });
       document.addEventListener("pointerdown", handleGlobalPointerDown);
       return () => {
+        if (rafId) cancelAnimationFrame(rafId);
         window.removeEventListener("scroll", syncPosition, true);
         window.removeEventListener("resize", syncPosition);
         document.removeEventListener("pointerdown", handleGlobalPointerDown);
@@ -775,8 +813,8 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
       const images = Array.from(el.querySelectorAll("img"));
       let cancelled = false;
       for (const img of images) {
-        img.decoding = "sync";
-        img.loading = "eager";
+        img.decoding = "async";
+        img.loading = "lazy";
         const pct = parseImageWidthPercent(img.getAttribute("width"));
         if (pct !== null) {
           img.style.width = `${pct}%`;
@@ -1282,5 +1320,5 @@ export const RichTextEditor = forwardRef<RichTextEditorHandle, RichTextEditorPro
           : null}
       </>
     );
-  },
+  }),
 );

@@ -1,16 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
-import {
-  bytesToDataUrl,
-  extensionFromSource,
-  getAttachment,
-} from "../imageEditor/api";
+import { extensionFromSource, getAttachment } from "../imageEditor/api";
 import { getPaperThemeMeta, type PaperThemeMeta } from "../settings/theme";
 import type { PaperThemeId } from "../settings/types";
-import {
-  saveNativePosterToGallery,
-  shareNativePosterImage,
-} from "../platform/floatingBubble";
+import { saveNativePosterToGallery, shareNativePosterImage } from "../platform/floatingBubble";
 import { getTagPigment } from "../tags/tagUtils";
 
 export interface PosterNoteInput {
@@ -71,8 +64,14 @@ export function normalizePosterOptions(raw?: Partial<PosterOptions> | null): Pos
       ? raw.watermarkDensity
       : "light";
   return {
-    footerText: typeof raw?.footerText === "string" ? raw.footerText.slice(0, 48) : DEFAULT_POSTER_OPTIONS.footerText,
-    sealText: typeof raw?.sealText === "string" ? raw.sealText.slice(0, 4) : DEFAULT_POSTER_OPTIONS.sealText,
+    footerText:
+      typeof raw?.footerText === "string"
+        ? raw.footerText.slice(0, 48)
+        : DEFAULT_POSTER_OPTIONS.footerText,
+    sealText:
+      typeof raw?.sealText === "string"
+        ? raw.sealText.slice(0, 4)
+        : DEFAULT_POSTER_OPTIONS.sealText,
     sealStyle,
     watermarkEnabled: Boolean(raw?.watermarkEnabled),
     watermarkText: typeof raw?.watermarkText === "string" ? raw.watermarkText.slice(0, 36) : "",
@@ -97,7 +96,10 @@ export function loadPosterOptions(): PosterOptions {
 
 export function savePosterOptions(options: PosterOptions): void {
   try {
-    localStorage.setItem(POSTER_OPTIONS_STORAGE_KEY, JSON.stringify(normalizePosterOptions(options)));
+    localStorage.setItem(
+      POSTER_OPTIONS_STORAGE_KEY,
+      JSON.stringify(normalizePosterOptions(options)),
+    );
   } catch {
     // 忽略受限环境下的持久化异常
   }
@@ -216,7 +218,9 @@ export function parsePosterBlocks(content: string, kind: "markdown" | "plain"): 
       continue;
     }
 
-    const htmlImg = trimmed.match(/<img\b[^>]*\b(?:data-floral-src|data-floral-image|src)=["']([^"']+)["'][^>]*>/i);
+    const htmlImg = trimmed.match(
+      /<img\b[^>]*\b(?:data-floral-src|data-floral-image|src)=["']([^"']+)["'][^>]*>/i,
+    );
     if (htmlImg) {
       blocks.push({ type: "image", src: htmlImg[1] });
       continue;
@@ -291,24 +295,32 @@ export function parsePosterBlocks(content: string, kind: "markdown" | "plain"): 
 }
 
 async function loadImageUntainted(src: string): Promise<HTMLImageElement | null> {
+  let objectUrl: string | null = null;
   try {
-    let dataUrl = src;
+    let imgSrc = src;
     if (!/^data:image\//i.test(src) && !/^https?:\/\//i.test(src)) {
       const bytes = await getAttachment(src);
       const ext = extensionFromSource(src);
-      dataUrl = bytesToDataUrl(
-        new Uint8Array(bytes),
-        `image/${ext === "jpg" ? "jpeg" : ext}`,
+      objectUrl = URL.createObjectURL(
+        new Blob([bytes.slice()], { type: `image/${ext === "jpg" ? "jpeg" : ext}` }),
       );
+      imgSrc = objectUrl;
     }
     return await new Promise<HTMLImageElement | null>((resolve) => {
       const img = new Image();
       img.crossOrigin = "anonymous";
-      img.onload = () => resolve(img);
-      img.onerror = () => resolve(null);
-      img.src = dataUrl;
+      img.onload = () => {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        resolve(img);
+      };
+      img.onerror = () => {
+        if (objectUrl) URL.revokeObjectURL(objectUrl);
+        resolve(null);
+      };
+      img.src = imgSrc;
     });
   } catch {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
     return null;
   }
 }
@@ -399,7 +411,14 @@ function drawXuanPaperTexture(
   ctx.clip();
 
   // 1. 顶部温润漫射天光（让整张宣纸自然呼吸、绝不灰脏）
-  const sheen = ctx.createRadialGradient(x + w * 0.5, y, 20, x + w * 0.5, y + h * 0.22, Math.max(w, 680));
+  const sheen = ctx.createRadialGradient(
+    x + w * 0.5,
+    y,
+    20,
+    x + w * 0.5,
+    y + h * 0.22,
+    Math.max(w, 680),
+  );
   if (isDark) {
     sheen.addColorStop(0, "rgba(255, 255, 255, 0.038)");
     sheen.addColorStop(1, "rgba(255, 255, 255, 0)");
@@ -520,7 +539,11 @@ export async function renderNotePoster(
   // 预加载文中所有图片（转为 untainted dataUrl，避免 canvas 污染）
   const loadedImages = new Map<string, HTMLImageElement>();
   const uniqueSrcs = Array.from(
-    new Set(blocks.filter((b): b is Extract<PosterBlock, { type: "image" }> => b.type === "image").map((b) => b.src)),
+    new Set(
+      blocks
+        .filter((b): b is Extract<PosterBlock, { type: "image" }> => b.type === "image")
+        .map((b) => b.src),
+    ),
   );
   await Promise.all(
     uniqueSrcs.map(async (src) => {
@@ -582,7 +605,15 @@ export async function renderNotePoster(
   }
 
   type LayoutItem =
-    | { kind: "heading"; level: number; lines: string[]; lineHeight: number; fontSize: number; y: number; h: number }
+    | {
+        kind: "heading";
+        level: number;
+        lines: string[];
+        lineHeight: number;
+        fontSize: number;
+        y: number;
+        h: number;
+      }
     | { kind: "paragraph"; lines: string[]; y: number; h: number }
     | { kind: "quote"; lines: string[]; y: number; h: number }
     | { kind: "list"; prefix: string; lines: string[]; checked?: boolean; y: number; h: number }

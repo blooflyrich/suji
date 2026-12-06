@@ -88,7 +88,9 @@ export const SettingsPanel = memo(function SettingsPanel({
   const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
   const [floatingEnabled, setFloatingEnabled] = useState(() => isFloatingBubbleEnabled());
-  const [floatingPermGranted, setFloatingPermGranted] = useState(() => hasFloatingBubblePermission());
+  const [floatingPermGranted, setFloatingPermGranted] = useState(() =>
+    hasFloatingBubblePermission(),
+  );
   const [quickShotState, setQuickShotState] = useState<QuickScreenshotState>(() =>
     getQuickScreenshotState(),
   );
@@ -278,10 +280,7 @@ export const SettingsPanel = memo(function SettingsPanel({
       <div className="flex-1 overflow-y-auto scrollbar-hidden px-3.5 py-3.5 space-y-3.5">
         {/* 一、外观与宣纸质感 */}
         <section className="floral-apple-card rounded-2xl p-3.5 space-y-3">
-          <SectionHeader
-            title="外观与宣纸质感"
-            subtitle="纸色、肌理与版心实时生效"
-          />
+          <SectionHeader title="外观与宣纸质感" subtitle="纸色、肌理与版心实时生效" />
 
           <div className="space-y-1.5">
             <label className="block text-[11px] font-body text-ink-faint">
@@ -334,8 +333,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                     key={palette.id}
                     type="button"
                     onClick={() => {
-                      const nextMode: ThemeOption =
-                        palette.dynamic ? config.theme : palette.mode;
+                      const nextMode: ThemeOption = palette.dynamic ? config.theme : palette.mode;
                       onChange({
                         ...config,
                         theme: nextMode,
@@ -379,319 +377,340 @@ export const SettingsPanel = memo(function SettingsPanel({
                 );
               })}
             </div>
-            {normalizePaperTheme(config.paperTheme) === "monet" && (() => {
-              const matchedPreset = monetIsManual
-                ? DESIGNER_MONET_PRESETS.find((p) => p.hex.toLowerCase() === monetSeedHex.toLowerCase())
-                : null;
-              const [seedR, seedG, seedB] = parseHexRgb(monetSeedHex);
-              const [seedH, seedS] = rgbToHsl(seedR, seedG, seedB);
-              const currentHue = Math.round(seedS < 3 ? 210 : seedH);
-              const currentChroma = Math.round(Math.min(68, Math.max(0, seedS)));
-              const resolvedMonetMode = resolvePaperThemeForMode(config.theme, "monet").resolvedMode;
+            {normalizePaperTheme(config.paperTheme) === "monet" &&
+              (() => {
+                const matchedPreset = monetIsManual
+                  ? DESIGNER_MONET_PRESETS.find(
+                      (p) => p.hex.toLowerCase() === monetSeedHex.toLowerCase(),
+                    )
+                  : null;
+                const [seedR, seedG, seedB] = parseHexRgb(monetSeedHex);
+                const [seedH, seedS] = rgbToHsl(seedR, seedG, seedB);
+                const currentHue = Math.round(seedS < 3 ? 210 : seedH);
+                const currentChroma = Math.round(Math.min(68, Math.max(0, seedS)));
+                const resolvedMonetMode = resolvePaperThemeForMode(
+                  config.theme,
+                  "monet",
+                ).resolvedMode;
 
-              const commitManualHex = (nextHex: string) => {
-                const clean = normalizeHexColor(nextHex);
-                if (!clean) return;
-                setManualMonetSeedHex(clean);
-                setMonetSeedHex(clean);
-                setMonetHexDraft(clean);
-                setMonetIsManual(true);
-                applyTheme(config.theme, "monet", currentPaperTexture);
-                window.dispatchEvent(new CustomEvent("suji-monet-changed", { detail: clean }));
-              };
+                const commitManualHex = (nextHex: string) => {
+                  const clean = normalizeHexColor(nextHex);
+                  if (!clean) return;
+                  setManualMonetSeedHex(clean);
+                  setMonetSeedHex(clean);
+                  setMonetHexDraft(clean);
+                  setMonetIsManual(true);
+                  applyTheme(config.theme, "monet", currentPaperTexture);
+                  window.dispatchEvent(new CustomEvent("suji-monet-changed", { detail: clean }));
+                };
 
-              const switchMonetMode = (targetMode: "light" | "dark") => {
-                onChange({
-                  ...config,
-                  theme: targetMode,
-                  paperTheme: "monet",
-                });
-                applyTheme(targetMode, "monet", currentPaperTexture);
-                watchSystemTheme(targetMode, "monet");
-              };
+                const switchMonetMode = (targetMode: "light" | "dark") => {
+                  onChange({
+                    ...config,
+                    theme: targetMode,
+                    paperTheme: "monet",
+                  });
+                  applyTheme(targetMode, "monet", currentPaperTexture);
+                  watchSystemTheme(targetMode, "monet");
+                };
 
-              return (
-                <div className="rounded-2xl bg-paper/55 px-3.5 py-3.5 space-y-3.5">
-                  {/* 顶栏：当前雅色预览珠 + 浅/深切换 + 壁纸联动 */}
-                  <div className="flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMonetHexDraft(monetSeedHex);
-                        setMonetStudioOpen((open) => !open);
-                      }}
-                      className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
-                      title="点击展开或收起自由调色台"
-                    >
-                      <span
-                        className="w-7 h-7 rounded-full shrink-0 relative transition-transform duration-150 group-active:scale-95"
-                        style={{
-                          background: `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.42) 0%, transparent 52%), ${monetSeedHex}`,
-                          boxShadow:
-                            "inset 0 1px 1.5px rgba(255,255,255,0.45), inset 0 -1.5px 3px rgba(0,0,0,0.22), 0 2px 6px rgba(0,0,0,0.12)",
-                        }}
-                      />
-                      <span className="flex flex-col min-w-0">
-                        <span className="flex items-center gap-1.5">
-                          <span className="text-[12px] font-display font-medium text-ink truncate">
-                            {matchedPreset
-                              ? matchedPreset.name
-                              : monetIsManual
-                                ? "自由调色"
-                                : capabilities.mobile
-                                  ? "壁纸取色"
-                                  : "系统强调色"}
-                          </span>
-                          <span className="text-[10px] font-mono uppercase text-ink-ghost">
-                            {monetSeedHex}
-                          </span>
-                        </span>
-                        <span className="text-[10px] font-body text-ink-faint leading-tight truncate">
-                          {resolvedMonetMode === "dark" ? "墨韵暗调" : "彩宣浅调"} · 莫奈随日夜明暗自适应
-                        </span>
-                      </span>
-                    </button>
-
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <div
-                        className="inline-flex items-center rounded-full p-0.5 bg-paper-warm/90"
-                        role="group"
-                        aria-label="莫奈浅深切换"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => switchMonetMode("light")}
-                          className={`px-2 h-6 rounded-full text-[10px] font-body transition-colors cursor-pointer ${
-                            resolvedMonetMode === "light"
-                              ? "bg-cloud text-ink font-medium shadow-2xs"
-                              : "text-ink-faint hover:text-ink-soft"
-                          }`}
-                        >
-                          浅
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => switchMonetMode("dark")}
-                          className={`px-2 h-6 rounded-full text-[10px] font-body transition-colors cursor-pointer ${
-                            resolvedMonetMode === "dark"
-                              ? "bg-cloud text-ink font-medium shadow-2xs"
-                              : "text-ink-faint hover:text-ink-soft"
-                          }`}
-                        >
-                          深
-                        </button>
-                      </div>
+                return (
+                  <div className="rounded-2xl bg-paper/55 px-3.5 py-3.5 space-y-3.5">
+                    {/* 顶栏：当前雅色预览珠 + 浅/深切换 + 壁纸联动 */}
+                    <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
-                        disabled={monetRefreshing}
-                        onClick={async () => {
-                          if (monetRefreshing) return;
-                          setMonetRefreshing(true);
-                          try {
-                            const nextHex = await refreshSystemMonetSeedHex(true);
-                            setMonetSeedHex(nextHex);
-                            setMonetHexDraft(nextHex);
-                            setMonetIsManual(false);
-                            applyTheme(config.theme, "monet", currentPaperTexture);
-                            window.dispatchEvent(new CustomEvent("suji-monet-changed", { detail: nextHex }));
-                            showToast(
-                              capabilities.mobile
-                                ? `已同步壁纸色 (${nextHex.toUpperCase()})`
-                                : `已同步系统强调色 (${nextHex.toUpperCase()})`,
-                              "info",
-                            );
-                          } finally {
-                            setMonetRefreshing(false);
-                          }
+                        onClick={() => {
+                          setMonetHexDraft(monetSeedHex);
+                          setMonetStudioOpen((open) => !open);
                         }}
-                        className="h-7 px-2.5 rounded-full bg-paper-warm/90 text-[10.5px] font-body text-ink-soft hover:text-bamboo transition-colors cursor-pointer disabled:opacity-50"
+                        className="flex items-center gap-2.5 min-w-0 text-left group cursor-pointer"
+                        title="点击展开或收起自由调色台"
                       >
-                        {monetRefreshing ? "读取…" : capabilities.mobile ? "壁纸" : "系统"}
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 画廊级无框 4×2 东方矿物雅色珠阵：大触控圆珠 + 完整二字雅名，告别拥挤方框与省略号 */}
-                  <div className="grid grid-cols-4 gap-y-3 gap-x-2 pt-0.5">
-                    {DESIGNER_MONET_PRESETS.map((preset) => {
-                      const activePreset =
-                        monetIsManual && monetSeedHex.toLowerCase() === preset.hex.toLowerCase();
-                      return (
-                        <button
-                          key={preset.id}
-                          type="button"
-                          onClick={() => commitManualHex(preset.hex)}
-                          title={`${preset.name} · ${preset.subtitle} (${preset.hex.toUpperCase()})`}
-                          className="flex flex-col items-center gap-1.5 py-0.5 cursor-pointer group"
-                        >
-                          <span
-                            className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform duration-150 group-active:scale-92 ${
-                              activePreset ? "scale-[1.06]" : "hover:scale-[1.05]"
-                            }`}
-                            style={{
-                              background: `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.42) 0%, transparent 54%), ${preset.hex}`,
-                              boxShadow: activePreset
-                                ? `0 0 0 2px var(--color-paper), 0 0 0 3.5px ${preset.hex}, inset 0 1px 1.5px rgba(255,255,255,0.42)`
-                                : "inset 0 1px 1.5px rgba(255,255,255,0.38), inset 0 -1.5px 3px rgba(0,0,0,0.22), 0 2px 5px rgba(0,0,0,0.1)",
-                            }}
-                          >
-                            {activePreset && (
-                              <svg
-                                width="12"
-                                height="12"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="#ffffff"
-                                strokeWidth="3"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                              >
-                                <polyline points="20 6 9 17 4 12" />
-                              </svg>
-                            )}
-                          </span>
-                          <span
-                            className={`text-[10.5px] font-body leading-none ${
-                              activePreset ? "text-ink font-medium" : "text-ink-faint group-hover:text-ink-soft"
-                            }`}
-                          >
-                            {preset.name}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-
-                  {/* 底部细调入口：原生自绘丝滑光谱条，彻底替代简陋系统色轮弹窗 */}
-                  <div className="pt-2 border-t border-paper-deep/25 space-y-2.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setMonetHexDraft(monetSeedHex);
-                        setMonetStudioOpen((open) => !open);
-                      }}
-                      className="w-full flex items-center justify-between text-[11px] font-body text-ink-faint hover:text-bamboo transition-colors cursor-pointer"
-                    >
-                      <span className="inline-flex items-center gap-1.5">
                         <span
-                          className="w-3 h-3 rounded-full shrink-0"
+                          className="w-7 h-7 rounded-full shrink-0 relative transition-transform duration-150 group-active:scale-95"
                           style={{
-                            background:
-                              "conic-gradient(from 0deg, #b56a54, #a68856, #668572, #547696, #7a6d9b, #a46877, #b56a54)",
+                            background: `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.42) 0%, transparent 52%), ${monetSeedHex}`,
+                            boxShadow:
+                              "inset 0 1px 1.5px rgba(255,255,255,0.45), inset 0 -1.5px 3px rgba(0,0,0,0.22), 0 2px 6px rgba(0,0,0,0.12)",
                           }}
                         />
-                        <span>自由调色 · 细调色相与浓淡</span>
-                      </span>
-                      <span className="text-[10px] text-ink-ghost">
-                        {monetStudioOpen ? "收起 ▴" : "展开 ▾"}
-                      </span>
-                    </button>
+                        <span className="flex flex-col min-w-0">
+                          <span className="flex items-center gap-1.5">
+                            <span className="text-[12px] font-display font-medium text-ink truncate">
+                              {matchedPreset
+                                ? matchedPreset.name
+                                : monetIsManual
+                                  ? "自由调色"
+                                  : capabilities.mobile
+                                    ? "壁纸取色"
+                                    : "系统强调色"}
+                            </span>
+                            <span className="text-[10px] font-mono uppercase text-ink-ghost">
+                              {monetSeedHex}
+                            </span>
+                          </span>
+                          <span className="text-[10px] font-body text-ink-faint leading-tight truncate">
+                            {resolvedMonetMode === "dark" ? "墨韵暗调" : "彩宣浅调"} ·
+                            莫奈随日夜明暗自适应
+                          </span>
+                        </span>
+                      </button>
 
-                    {monetStudioOpen && (
-                      <div className="space-y-3 pt-1" data-no-swipe-back="true">
-                        {/* 1. 东方低饱和连续色相光谱带 */}
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[10px] text-ink-ghost">
-                            <span>色相</span>
-                            <span className="font-mono tabular-nums">{currentHue}°</span>
-                          </div>
-                          <div className="relative h-6 flex items-center" data-no-swipe-back="true">
-                            <div
-                              className="w-full h-3 rounded-full"
-                              style={{
-                                background:
-                                  "linear-gradient(90deg, #a8645c 0%, #a88356 17%, #6d8c68 33%, #588a8c 50%, #5c739e 67%, #836a99 83%, #a8645c 100%)",
-                                boxShadow: "inset 0 1px 2px rgba(0,0,0,0.16)",
-                              }}
-                            />
-                            <input
-                              type="range"
-                              min={0}
-                              max={359}
-                              step={1}
-                              value={currentHue}
-                              data-no-swipe-back="true"
-                              aria-label="调整莫奈色相"
-                              onChange={(e) => {
-                                const h = Number(e.target.value);
-                                const nextS = Math.max(currentChroma, 24);
-                                commitManualHex(hslToHex(h, nextS, 48));
-                              }}
-                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                            />
-                            <span
-                              className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full border-2 border-white shadow-[0_2px_6px_rgba(0,0,0,0.28)]"
-                              style={{
-                                left: `${(currentHue / 359) * 100}%`,
-                                backgroundColor: hslToHex(currentHue, Math.max(currentChroma, 28), 48),
-                              }}
-                            />
-                          </div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <div
+                          className="inline-flex items-center rounded-full p-0.5 bg-paper-warm/90"
+                          role="group"
+                          aria-label="莫奈浅深切换"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => switchMonetMode("light")}
+                            className={`px-2 h-6 rounded-full text-[10px] font-body transition-colors cursor-pointer ${
+                              resolvedMonetMode === "light"
+                                ? "bg-cloud text-ink font-medium shadow-2xs"
+                                : "text-ink-faint hover:text-ink-soft"
+                            }`}
+                          >
+                            浅
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => switchMonetMode("dark")}
+                            className={`px-2 h-6 rounded-full text-[10px] font-body transition-colors cursor-pointer ${
+                              resolvedMonetMode === "dark"
+                                ? "bg-cloud text-ink font-medium shadow-2xs"
+                                : "text-ink-faint hover:text-ink-soft"
+                            }`}
+                          >
+                            深
+                          </button>
                         </div>
-
-                        {/* 2. 浓淡雅度条（0% 极简钛灰 → 68% 温润矿彩） */}
-                        <div className="space-y-1">
-                          <div className="flex items-center justify-between text-[10px] text-ink-ghost">
-                            <span>浓淡（极简钛灰 ↔ 矿物彩度）</span>
-                            <span className="font-mono tabular-nums">{currentChroma}%</span>
-                          </div>
-                          <div className="relative h-6 flex items-center" data-no-swipe-back="true">
-                            <div
-                              className="w-full h-3 rounded-full"
-                              style={{
-                                background: `linear-gradient(90deg, #6b6f75 0%, ${hslToHex(currentHue, 62, 48)} 100%)`,
-                                boxShadow: "inset 0 1px 2px rgba(0,0,0,0.16)",
-                              }}
-                            />
-                            <input
-                              type="range"
-                              min={0}
-                              max={68}
-                              step={1}
-                              value={currentChroma}
-                              data-no-swipe-back="true"
-                              aria-label="调整莫奈浓淡彩度"
-                              onChange={(e) => {
-                                const s = Number(e.target.value);
-                                commitManualHex(hslToHex(currentHue, s, s < 6 ? 39 : 48));
-                              }}
-                              className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
-                            />
-                            <span
-                              className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full border-2 border-white shadow-[0_2px_6px_rgba(0,0,0,0.28)]"
-                              style={{
-                                left: `${(currentChroma / 68) * 100}%`,
-                                backgroundColor: monetSeedHex,
-                              }}
-                            />
-                          </div>
-                        </div>
-
-                        {/* 3. 精确 Hex 色值微调 */}
-                        <div className="flex items-center justify-between gap-2 pt-0.5">
-                          <span className="text-[10px] text-ink-ghost">精确色值</span>
-                          <input
-                            type="text"
-                            value={monetHexDraft}
-                            maxLength={7}
-                            spellCheck={false}
-                            aria-label="输入十六进制色值"
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              setMonetHexDraft(raw);
-                              const valid = normalizeHexColor(raw);
-                              if (valid) commitManualHex(valid);
-                            }}
-                            onBlur={() => setMonetHexDraft(monetSeedHex)}
-                            className="w-24 h-7 px-2 rounded-lg border border-paper-deep/50 bg-paper-warm/70 text-right text-[11px] font-mono uppercase text-ink-soft focus:border-bamboo/60"
-                          />
-                        </div>
+                        <button
+                          type="button"
+                          disabled={monetRefreshing}
+                          onClick={async () => {
+                            if (monetRefreshing) return;
+                            setMonetRefreshing(true);
+                            try {
+                              const nextHex = await refreshSystemMonetSeedHex(true);
+                              setMonetSeedHex(nextHex);
+                              setMonetHexDraft(nextHex);
+                              setMonetIsManual(false);
+                              applyTheme(config.theme, "monet", currentPaperTexture);
+                              window.dispatchEvent(
+                                new CustomEvent("suji-monet-changed", { detail: nextHex }),
+                              );
+                              showToast(
+                                capabilities.mobile
+                                  ? `已同步壁纸色 (${nextHex.toUpperCase()})`
+                                  : `已同步系统强调色 (${nextHex.toUpperCase()})`,
+                                "info",
+                              );
+                            } finally {
+                              setMonetRefreshing(false);
+                            }
+                          }}
+                          className="h-7 px-2.5 rounded-full bg-paper-warm/90 text-[10.5px] font-body text-ink-soft hover:text-bamboo transition-colors cursor-pointer disabled:opacity-50"
+                        >
+                          {monetRefreshing ? "读取…" : capabilities.mobile ? "壁纸" : "系统"}
+                        </button>
                       </div>
-                    )}
+                    </div>
+
+                    {/* 画廊级无框 4×2 东方矿物雅色珠阵：大触控圆珠 + 完整二字雅名，告别拥挤方框与省略号 */}
+                    <div className="grid grid-cols-4 gap-y-3 gap-x-2 pt-0.5">
+                      {DESIGNER_MONET_PRESETS.map((preset) => {
+                        const activePreset =
+                          monetIsManual && monetSeedHex.toLowerCase() === preset.hex.toLowerCase();
+                        return (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            onClick={() => commitManualHex(preset.hex)}
+                            title={`${preset.name} · ${preset.subtitle} (${preset.hex.toUpperCase()})`}
+                            className="flex flex-col items-center gap-1.5 py-0.5 cursor-pointer group"
+                          >
+                            <span
+                              className={`w-8 h-8 rounded-full flex items-center justify-center transition-transform duration-150 group-active:scale-92 ${
+                                activePreset ? "scale-[1.06]" : "hover:scale-[1.05]"
+                              }`}
+                              style={{
+                                background: `radial-gradient(circle at 32% 28%, rgba(255,255,255,0.42) 0%, transparent 54%), ${preset.hex}`,
+                                boxShadow: activePreset
+                                  ? `0 0 0 2px var(--color-paper), 0 0 0 3.5px ${preset.hex}, inset 0 1px 1.5px rgba(255,255,255,0.42)`
+                                  : "inset 0 1px 1.5px rgba(255,255,255,0.38), inset 0 -1.5px 3px rgba(0,0,0,0.22), 0 2px 5px rgba(0,0,0,0.1)",
+                              }}
+                            >
+                              {activePreset && (
+                                <svg
+                                  width="12"
+                                  height="12"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="#ffffff"
+                                  strokeWidth="3"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                >
+                                  <polyline points="20 6 9 17 4 12" />
+                                </svg>
+                              )}
+                            </span>
+                            <span
+                              className={`text-[10.5px] font-body leading-none ${
+                                activePreset
+                                  ? "text-ink font-medium"
+                                  : "text-ink-faint group-hover:text-ink-soft"
+                              }`}
+                            >
+                              {preset.name}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* 底部细调入口：原生自绘丝滑光谱条，彻底替代简陋系统色轮弹窗 */}
+                    <div className="pt-2 border-t border-paper-deep/25 space-y-2.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMonetHexDraft(monetSeedHex);
+                          setMonetStudioOpen((open) => !open);
+                        }}
+                        className="w-full flex items-center justify-between text-[11px] font-body text-ink-faint hover:text-bamboo transition-colors cursor-pointer"
+                      >
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0"
+                            style={{
+                              background:
+                                "conic-gradient(from 0deg, #b56a54, #a68856, #668572, #547696, #7a6d9b, #a46877, #b56a54)",
+                            }}
+                          />
+                          <span>自由调色 · 细调色相与浓淡</span>
+                        </span>
+                        <span className="text-[10px] text-ink-ghost">
+                          {monetStudioOpen ? "收起 ▴" : "展开 ▾"}
+                        </span>
+                      </button>
+
+                      {monetStudioOpen && (
+                        <div className="space-y-3 pt-1" data-no-swipe-back="true">
+                          {/* 1. 东方低饱和连续色相光谱带 */}
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[10px] text-ink-ghost">
+                              <span>色相</span>
+                              <span className="font-mono tabular-nums">{currentHue}°</span>
+                            </div>
+                            <div
+                              className="relative h-6 flex items-center"
+                              data-no-swipe-back="true"
+                            >
+                              <div
+                                className="w-full h-3 rounded-full"
+                                style={{
+                                  background:
+                                    "linear-gradient(90deg, #a8645c 0%, #a88356 17%, #6d8c68 33%, #588a8c 50%, #5c739e 67%, #836a99 83%, #a8645c 100%)",
+                                  boxShadow: "inset 0 1px 2px rgba(0,0,0,0.16)",
+                                }}
+                              />
+                              <input
+                                type="range"
+                                min={0}
+                                max={359}
+                                step={1}
+                                value={currentHue}
+                                data-no-swipe-back="true"
+                                aria-label="调整莫奈色相"
+                                onChange={(e) => {
+                                  const h = Number(e.target.value);
+                                  const nextS = Math.max(currentChroma, 24);
+                                  commitManualHex(hslToHex(h, nextS, 48));
+                                }}
+                                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                              />
+                              <span
+                                className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full border-2 border-white shadow-[0_2px_6px_rgba(0,0,0,0.28)]"
+                                style={{
+                                  left: `${(currentHue / 359) * 100}%`,
+                                  backgroundColor: hslToHex(
+                                    currentHue,
+                                    Math.max(currentChroma, 28),
+                                    48,
+                                  ),
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          {/* 2. 浓淡雅度条（0% 极简钛灰 → 68% 温润矿彩） */}
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between text-[10px] text-ink-ghost">
+                              <span>浓淡（极简钛灰 ↔ 矿物彩度）</span>
+                              <span className="font-mono tabular-nums">{currentChroma}%</span>
+                            </div>
+                            <div
+                              className="relative h-6 flex items-center"
+                              data-no-swipe-back="true"
+                            >
+                              <div
+                                className="w-full h-3 rounded-full"
+                                style={{
+                                  background: `linear-gradient(90deg, #6b6f75 0%, ${hslToHex(currentHue, 62, 48)} 100%)`,
+                                  boxShadow: "inset 0 1px 2px rgba(0,0,0,0.16)",
+                                }}
+                              />
+                              <input
+                                type="range"
+                                min={0}
+                                max={68}
+                                step={1}
+                                value={currentChroma}
+                                data-no-swipe-back="true"
+                                aria-label="调整莫奈浓淡彩度"
+                                onChange={(e) => {
+                                  const s = Number(e.target.value);
+                                  commitManualHex(hslToHex(currentHue, s, s < 6 ? 39 : 48));
+                                }}
+                                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                              />
+                              <span
+                                className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-5 h-5 rounded-full border-2 border-white shadow-[0_2px_6px_rgba(0,0,0,0.28)]"
+                                style={{
+                                  left: `${(currentChroma / 68) * 100}%`,
+                                  backgroundColor: monetSeedHex,
+                                }}
+                              />
+                            </div>
+                          </div>
+
+                          {/* 3. 精确 Hex 色值微调 */}
+                          <div className="flex items-center justify-between gap-2 pt-0.5">
+                            <span className="text-[10px] text-ink-ghost">精确色值</span>
+                            <input
+                              type="text"
+                              value={monetHexDraft}
+                              maxLength={7}
+                              spellCheck={false}
+                              aria-label="输入十六进制色值"
+                              onChange={(e) => {
+                                const raw = e.target.value;
+                                setMonetHexDraft(raw);
+                                const valid = normalizeHexColor(raw);
+                                if (valid) commitManualHex(valid);
+                              }}
+                              onBlur={() => setMonetHexDraft(monetSeedHex)}
+                              className="w-24 h-7 px-2 rounded-lg border border-paper-deep/50 bg-paper-warm/70 text-right text-[11px] font-mono uppercase text-ink-soft focus:border-bamboo/60"
+                            />
+                          </div>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                </div>
-              );
-            })()}
+                );
+              })()}
           </div>
 
           <div className="space-y-1.5">
@@ -699,9 +718,7 @@ export const SettingsPanel = memo(function SettingsPanel({
               <label className="block text-[11px] font-body text-ink-faint">
                 {t("settings.paperTexture.label", { defaultValue: "宣纸肌理质感" })}
               </label>
-              <span className="text-[10px] font-body text-ink-ghost">
-                竹帘细纹 · 温润纸光
-              </span>
+              <span className="text-[10px] font-body text-ink-ghost">竹帘细纹 · 温润纸光</span>
             </div>
             <SlidingButtonGroup
               options={paperTextureOptions}
@@ -715,7 +732,9 @@ export const SettingsPanel = memo(function SettingsPanel({
 
           <div className="pt-1 border-t border-paper-deep/25 space-y-1">
             <ToggleRow
-              label={t("settings.liquidGlassCards.label", { defaultValue: "液态玻璃卡片（Liquid Glass）" })}
+              label={t("settings.liquidGlassCards.label", {
+                defaultValue: "液态玻璃卡片（Liquid Glass）",
+              })}
               checked={Boolean(config.liquidGlassCards)}
               onChange={(checked) => {
                 setConfigValue("liquidGlassCards", checked);
@@ -733,9 +752,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                 <label className="block text-[11px] font-body text-ink-faint">
                   {t("settings.readingWidth.label", { defaultValue: "正文阅读版心" })}
                 </label>
-                <span className="text-[10px] font-body text-ink-ghost">
-                  也可在底栏一键切换
-                </span>
+                <span className="text-[10px] font-body text-ink-ghost">也可在底栏一键切换</span>
               </div>
               <SlidingButtonGroup
                 options={[
@@ -904,19 +921,14 @@ export const SettingsPanel = memo(function SettingsPanel({
 
         {/* 二、写作与阅读 */}
         <section className="floral-apple-card rounded-2xl p-3.5 space-y-2.5">
-          <SectionHeader
-            title="写作与阅读"
-            subtitle="默认类型、字号与编辑体验"
-          />
+          <SectionHeader title="写作与阅读" subtitle="默认类型、字号与编辑体验" />
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
               <label className="block text-[11px] font-body text-ink-faint">
                 {t("settings.defaultNoteKind.label", { defaultValue: "默认新建笔记类型" })}
               </label>
-              <span className="text-[10px] font-body text-ink-ghost">
-                点「+ 新建」默认使用
-              </span>
+              <span className="text-[10px] font-body text-ink-ghost">点「+ 新建」默认使用</span>
             </div>
             <SlidingButtonGroup
               options={defaultNoteKindOptions}
@@ -984,10 +996,7 @@ export const SettingsPanel = memo(function SettingsPanel({
         {/* 三、桌面便签、磁贴与快捷键（仅 Windows 桌面端） */}
         {capabilities.desktopFeatures && (
           <section className="floral-apple-card rounded-2xl p-3.5 space-y-2.5">
-            <SectionHeader
-              title="桌面窗口、磁贴与快捷键"
-              subtitle="全局呼出、托盘驻留与置顶便签"
-            />
+            <SectionHeader title="桌面窗口、磁贴与快捷键" subtitle="全局呼出、托盘驻留与置顶便签" />
 
             <div className="space-y-2">
               <div className="space-y-1">
@@ -1113,7 +1122,9 @@ export const SettingsPanel = memo(function SettingsPanel({
                       onChange={(checked) => setConfigValue("noteSurfaceAutoSave", checked)}
                     />
                     <ToggleRow
-                      label={t("settings.autoSave.externalFile", { defaultValue: "外部文件自动保存" })}
+                      label={t("settings.autoSave.externalFile", {
+                        defaultValue: "外部文件自动保存",
+                      })}
                       checked={config.externalFileAutoSave}
                       onChange={(checked) => setConfigValue("externalFileAutoSave", checked)}
                     />
@@ -1123,12 +1134,16 @@ export const SettingsPanel = memo(function SettingsPanel({
                       onChange={(checked) => setConfigValue("rememberSurfaceSize", checked)}
                     />
                     <ToggleRow
-                      label={t("settings.tileRenderMarkdown", { defaultValue: "磁贴渲染 Markdown" })}
+                      label={t("settings.tileRenderMarkdown", {
+                        defaultValue: "磁贴渲染 Markdown",
+                      })}
                       checked={config.tileRenderMarkdown}
                       onChange={(checked) => setConfigValue("tileRenderMarkdown", checked)}
                     />
                     <ToggleRow
-                      label={t("settings.tileDoubleClickToEdit", { defaultValue: "双击磁贴进入编辑" })}
+                      label={t("settings.tileDoubleClickToEdit", {
+                        defaultValue: "双击磁贴进入编辑",
+                      })}
                       checked={config.tileDoubleClickToEdit ?? false}
                       onChange={(checked) => setConfigValue("tileDoubleClickToEdit", checked)}
                     />
@@ -1152,10 +1167,7 @@ export const SettingsPanel = memo(function SettingsPanel({
         {/* 四、悬浮速记（仅 Android 移动端） */}
         {capabilities.mobile && isFloatingBubbleSupported() && (
           <section className="floral-apple-card rounded-2xl p-3.5 space-y-2.5">
-            <SectionHeader
-              title="悬浮速记与快捷截屏"
-              subtitle="随记随开，免弹窗截屏插图"
-            />
+            <SectionHeader title="悬浮速记与快捷截屏" subtitle="随记随开，免弹窗截屏插图" />
             <ToggleRow
               label="速记悬浮球（随记随开随走）"
               checked={floatingEnabled}
@@ -1286,10 +1298,7 @@ export const SettingsPanel = memo(function SettingsPanel({
 
         {/* 六、同步、备份与存储 */}
         <section className="floral-apple-card rounded-2xl p-3.5 space-y-3">
-          <SectionHeader
-            title="同步、备份与存储"
-            subtitle="纯本地文件管理 · 局域网端到端加密"
-          />
+          <SectionHeader title="同步、备份与存储" subtitle="纯本地文件管理 · 局域网端到端加密" />
 
           <SyncSettingsSection active={active} />
 
@@ -1346,7 +1355,7 @@ export const SettingsPanel = memo(function SettingsPanel({
           )}
 
           {capabilities.inAppUpdates && (
-            <UpdateSettingsSection mode="settingsOnly" hideDownloadSource />
+            <UpdateSettingsSection mode="settingsOnly" hideDownloadSource active={active} />
           )}
         </section>
 
@@ -1429,7 +1438,9 @@ interface RangeRowProps {
 function RangeRow({ label, value, min, max, step, format, onChange }: RangeRowProps) {
   return (
     <div className="flex items-center gap-2.5 h-9 rounded-lg px-2.5 bg-paper/65 border border-paper-deep/30">
-      <span className="shrink-0 min-w-[44px] text-[11px] text-ink-faint whitespace-nowrap">{label}</span>
+      <span className="shrink-0 min-w-[44px] text-[11px] text-ink-faint whitespace-nowrap">
+        {label}
+      </span>
       <input
         type="range"
         min={min}

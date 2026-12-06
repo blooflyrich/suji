@@ -55,7 +55,7 @@ async function loadImageBlob(source: CopyImageSource): Promise<Blob | null> {
   }
   if (raw && isLocalAttachmentRef(raw)) {
     const bytes = await getAttachment(raw);
-    return new Blob([new Uint8Array(bytes)], { type: guessMimeFromRef(raw) });
+    return new Blob([bytes.slice()], { type: guessMimeFromRef(raw) });
   }
   return null;
 }

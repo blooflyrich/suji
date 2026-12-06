@@ -1,15 +1,17 @@
 import { memo, useEffect, useState } from "react";
+import type { AudioRecorderMeterSnapshot } from "../features/media/useAudioRecorder";
 
 interface RecordingPillProps {
   visible: boolean;
-  elapsedMs: number;
-  levels: number[];
+  subscribeMeter: (listener: (snapshot: AudioRecorderMeterSnapshot) => void) => () => void;
   /** 当前录音场景提示："quick_new" 表示主页原地速记新笔记，"append_note" 表示插入当前笔记 */
   mode: "quick_new" | "append_note";
   isMobile?: boolean;
   onCancel: () => void;
   onFinish: () => void;
 }
+
+const DEFAULT_LEVELS = Array.from({ length: 12 }, () => 0.18);
 
 function formatTimer(ms: number): string {
   const totalSec = Math.floor(Math.max(0, ms) / 1000);
@@ -25,20 +27,28 @@ function formatTimer(ms: number): string {
  */
 export const RecordingPill = memo(function RecordingPill({
   visible,
-  elapsedMs,
-  levels,
+  subscribeMeter,
   mode,
   isMobile = false,
   onCancel,
   onFinish,
 }: RecordingPillProps) {
   const [confirmDiscard, setConfirmDiscard] = useState(false);
+  const [meter, setMeter] = useState<AudioRecorderMeterSnapshot>({
+    elapsedMs: 0,
+    levels: DEFAULT_LEVELS,
+  });
 
   useEffect(() => {
     if (!visible) {
       setConfirmDiscard(false);
+      setMeter({ elapsedMs: 0, levels: DEFAULT_LEVELS });
+      return;
     }
-  }, [visible]);
+    return subscribeMeter((next) => {
+      setMeter(next);
+    });
+  }, [subscribeMeter, visible]);
 
   useEffect(() => {
     if (!confirmDiscard) return;
@@ -47,6 +57,8 @@ export const RecordingPill = memo(function RecordingPill({
   }, [confirmDiscard]);
 
   if (!visible) return null;
+
+  const { elapsedMs, levels } = meter;
 
   const handleCancelClick = () => {
     if (elapsedMs >= 3000 && !confirmDiscard) {
@@ -63,9 +75,7 @@ export const RecordingPill = memo(function RecordingPill({
       aria-live="polite"
       className="fixed inset-x-0 z-[92] flex justify-center px-3.5 pointer-events-none"
       style={{
-        bottom: isMobile
-          ? "calc(var(--floral-safe-bottom, 0px) + 18px)"
-          : "24px",
+        bottom: isMobile ? "calc(var(--floral-safe-bottom, 0px) + 18px)" : "24px",
       }}
     >
       <div className="floral-glass-pill pointer-events-auto w-full max-w-[430px] rounded-[24px] px-3.5 py-2.5 flex items-center justify-between gap-2.5 shadow-[0_14px_38px_rgba(24,42,30,0.20)] border border-bamboo/22 animate-in fade-in slide-in-from-bottom-3 duration-200">

@@ -56,10 +56,7 @@ export function preloadAboutVersion(): Promise<string> {
     .catch(() => "");
 }
 
-export const AboutPanel = memo(function AboutPanel({
-  onClose,
-  active = true,
-}: AboutPanelProps) {
+export const AboutPanel = memo(function AboutPanel({ onClose, active = true }: AboutPanelProps) {
   const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
   const [version, setVersion] = useState(cachedAppVersion);
@@ -179,7 +176,7 @@ export const AboutPanel = memo(function AboutPanel({
                     {t("about.productName", { defaultValue: "素记" })}
                   </h3>
                   {version && (
-                    <span className="px-1.5 py-[2px] rounded-md bg-bamboo/12 text-bamboo text-[10px] font-mono tabular-nums font-medium">
+                    <span className="inline-flex items-center leading-none px-1.5 py-[2.5px] rounded-md bg-bamboo/12 text-bamboo text-[10px] font-mono tabular-nums font-medium">
                       v{version}
                     </span>
                   )}
@@ -189,20 +186,21 @@ export const AboutPanel = memo(function AboutPanel({
                 </p>
               </div>
             </div>
-            <span className="px-2 py-0.5 rounded-full border border-paper-deep/60 bg-paper/70 text-[9.5px] font-mono text-ink-ghost shrink-0">
+            <span className="inline-flex items-center leading-none px-2 py-[3px] rounded-full border border-paper-deep/60 bg-paper/70 text-[9.5px] font-mono text-ink-ghost shrink-0">
               MIT
             </span>
           </div>
 
           <p className="text-[11.5px] leading-relaxed text-ink-soft font-body">
-            纯本地、无账号、无云端的 Windows &amp; Android 双端笔记与便签。数据完全保存在你的本地设备中，局域网内端到端加密同步。
+            纯本地、无账号、无云端的 Windows &amp; Android
+            双端笔记与便签。数据完全保存在你的本地设备中，局域网内端到端加密同步。
           </p>
 
           <div className="flex flex-wrap gap-1.5 pt-0.5">
             {FEATURE_PILLS.map((label) => (
               <span
                 key={label}
-                className="px-2 py-[3px] rounded-full bg-paper/85 border border-paper-deep/45 text-[10px] font-body text-ink-faint"
+                className="inline-flex items-center leading-none px-2 py-[3.5px] rounded-full bg-paper/85 border border-paper-deep/45 text-[10px] font-body text-ink-faint"
               >
                 {label}
               </span>
@@ -210,7 +208,7 @@ export const AboutPanel = memo(function AboutPanel({
           </div>
         </section>
 
-        {capabilities.inAppUpdates && <UpdateSettingsSection mode="checkOnly" />}
+        {capabilities.inAppUpdates && <UpdateSettingsSection mode="checkOnly" active={active} />}
 
         {/* 快捷链接与交流群卡片 */}
         <section className="rounded-2xl border border-paper-deep/40 bg-paper-warm/35 divide-y divide-paper-deep/25 overflow-hidden">
@@ -224,7 +222,7 @@ export const AboutPanel = memo(function AboutPanel({
                 <span className="text-[12px] font-body text-ink-soft group-hover:text-bamboo transition-colors">
                   用户交流群
                 </span>
-                <span className="px-1.5 py-[1px] rounded bg-bamboo/12 text-bamboo text-[9.5px] font-mono">
+                <span className="inline-flex items-center leading-none px-1.5 py-[2px] rounded bg-bamboo/12 text-bamboo text-[9.5px] font-mono">
                   QQ 群
                 </span>
               </div>
@@ -233,7 +231,7 @@ export const AboutPanel = memo(function AboutPanel({
               </div>
             </div>
             <span
-              className={`px-2 py-0.5 rounded-full text-[10.5px] font-body border shrink-0 transition-colors ${
+              className={`inline-flex items-center leading-none px-2 py-[3.5px] rounded-full text-[10.5px] font-body border shrink-0 transition-colors ${
                 groupCopied
                   ? "border-bamboo/55 bg-bamboo-mist text-bamboo font-medium"
                   : "border-paper-deep/55 bg-paper/75 text-ink-faint group-hover:text-bamboo group-hover:border-bamboo/45"
@@ -303,7 +301,7 @@ export const AboutPanel = memo(function AboutPanel({
             {STACK_PILLS.map((tech) => (
               <span
                 key={tech}
-                className="px-2 py-0.5 rounded-md bg-paper/80 border border-paper-deep/45 text-[10px] font-mono text-ink-faint"
+                className="inline-flex items-center leading-none px-2 py-[3px] rounded-md bg-paper/80 border border-paper-deep/45 text-[10px] font-mono text-ink-faint"
               >
                 {tech}
               </span>
@@ -359,9 +357,11 @@ export const AboutPanel = memo(function AboutPanel({
         <div ref={tipContainerRef} className="flex-1 overflow-hidden min-w-0 flex items-center">
           <span
             ref={tipInnerRef}
-            className={`text-[10px] text-ink-ghost font-body whitespace-nowrap inline-block ${tipScrollable ? "animate-tip-marquee" : ""}`}
+            className={`text-[10px] text-ink-ghost font-body whitespace-nowrap inline-block ${active && tipScrollable ? "animate-tip-marquee" : ""}`}
             style={
-              tipScrollable ? { ["--tip-scroll-offset" as string]: tipScrollOffset } : undefined
+              active && tipScrollable
+                ? { ["--tip-scroll-offset" as string]: tipScrollOffset }
+                : undefined
             }
           >
             {tipText}

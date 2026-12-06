@@ -131,14 +131,21 @@ export function InlineImageResizeOverlay({
 
   useEffect(() => {
     if (!imageEl) return;
-    const onScrollOrResize = () => syncGeom();
-    window.addEventListener("scroll", onScrollOrResize, true);
-    window.addEventListener("resize", onScrollOrResize);
+    let rafId = 0;
+    const onScrollOrResize = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        syncGeom();
+      });
+    };
+    window.addEventListener("scroll", onScrollOrResize, { capture: true, passive: true });
+    window.addEventListener("resize", onScrollOrResize, { passive: true });
 
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== "undefined") {
       ro = new ResizeObserver(() => {
-        if (!draggingRef.current) syncGeom();
+        if (!draggingRef.current) onScrollOrResize();
       });
       ro.observe(imageEl);
       if (containerEl) ro.observe(containerEl);
@@ -175,6 +182,7 @@ export function InlineImageResizeOverlay({
     document.addEventListener("pointerdown", onGlobalPointerDown, true);
     document.addEventListener("keydown", onKeyDown);
     return () => {
+      if (rafId) cancelAnimationFrame(rafId);
       window.removeEventListener("scroll", onScrollOrResize, true);
       window.removeEventListener("resize", onScrollOrResize);
       ro?.disconnect();

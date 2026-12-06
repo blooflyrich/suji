@@ -211,13 +211,14 @@ export async function measureBlockOffsets(
 
   const offsets: number[] = [];
   try {
+    // 常规文档（≤64 块）单批同步读完即刻卸载镜像 div；超长文档按批检查 AbortSignal 并让渡，
+    // 末批完成后不再多余让渡（避免镜像 div 多挂一个宏任务）
     for (let index = 0; index < markers.length; index++) {
-      const marker = markers[index];
       if (signal?.aborted) break;
-      offsets.push(Math.max(0, marker.offsetTop - paddingTop));
+      offsets.push(Math.max(0, markers[index].offsetTop - paddingTop));
       if (signal?.aborted) break;
 
-      if ((index + 1) % MARKER_MEASURE_YIELD_INTERVAL === 0) {
+      if ((index + 1) % MARKER_MEASURE_YIELD_INTERVAL === 0 && index + 1 < markers.length) {
         await yieldToPendingWork();
       }
     }

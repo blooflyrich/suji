@@ -11,13 +11,18 @@ export interface RecordedAudio {
 const WAVE_BAR_COUNT = 12;
 const IDLE_LEVELS = Array.from({ length: WAVE_BAR_COUNT }, () => 0.18);
 
+export interface AudioRecorderMeterSnapshot {
+  elapsedMs: number;
+  levels: number[];
+}
+
 export interface AudioRecorderState {
   isRecording: boolean;
-  /** 已录音毫秒数（用于灵动条实时计时与 >3s 防误触确认） */
-  elapsedMs: number;
-  /** 12 柱实时麦克风声波高度 [0.15 .. 1.0] */
-  levels: number[];
   error: string | null;
+  /** 读取当前录音实时已录毫秒数（无状态订阅开销，供返回键防误触守卫使用） */
+  getElapsedMs: () => number;
+  /** 订阅实时计时与 12 柱声波（仅由 RecordingPill 内部消费，避免宿主大组件 18Hz 重渲染） */
+  subscribeMeter: (listener: (snapshot: AudioRecorderMeterSnapshot) => void) => () => void;
   /** 开始录音。失败时设置 error 并返回 false（不抛异常，方便调用方直接 toast）。 */
   start: () => Promise<boolean>;
   /** 停止并返回录音字节；返回 null 表示没有有效录音。 */
@@ -35,8 +40,6 @@ export interface AudioRecorderState {
  */
 export function useAudioRecorder(): AudioRecorderState {
   const [isRecording, setIsRecording] = useState(false);
-  const [elapsedMs, setElapsedMs] = useState(0);
-  const [levels, setLevels] = useState<number[]>(IDLE_LEVELS);
   const [error, setError] = useState<string | null>(null);
 
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -44,11 +47,36 @@ export function useAudioRecorder(): AudioRecorderState {
   const chunksRef = useRef<Blob[]>([]);
   const formatRef = useRef<{ mimeType: string; extension: string } | null>(null);
   const startedAtRef = useRef<number>(0);
+  const latestElapsedMsRef = useRef<number>(0);
+  const latestLevelsRef = useRef<number[]>(IDLE_LEVELS);
+  const meterListenersRef = useRef<Set<(snapshot: AudioRecorderMeterSnapshot) => void>>(new Set());
 
   const audioCtxRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const meterTimerRef = useRef<number | null>(null);
   const clockTimerRef = useRef<number | null>(null);
+
+  const notifyMeterListeners = useCallback(() => {
+    if (meterListenersRef.current.size === 0) return;
+    const snap: AudioRecorderMeterSnapshot = {
+      elapsedMs: latestElapsedMsRef.current,
+      levels: latestLevelsRef.current,
+    };
+    for (const listener of meterListenersRef.current) {
+      listener(snap);
+    }
+  }, []);
+
+  const subscribeMeter = useCallback((listener: (snapshot: AudioRecorderMeterSnapshot) => void) => {
+    meterListenersRef.current.add(listener);
+    listener({
+      elapsedMs: latestElapsedMsRef.current,
+      levels: latestLevelsRef.current,
+    });
+    return () => {
+      meterListenersRef.current.delete(listener);
+    };
+  }, []);
 
   const stopTimersAndAudioCtx = useCallback(() => {
     if (meterTimerRef.current !== null) {
@@ -75,10 +103,11 @@ export function useAudioRecorder(): AudioRecorderState {
     chunksRef.current = [];
     formatRef.current = null;
     startedAtRef.current = 0;
+    latestElapsedMsRef.current = 0;
+    latestLevelsRef.current = IDLE_LEVELS;
     setIsRecording(false);
-    setElapsedMs(0);
-    setLevels(IDLE_LEVELS);
-  }, [stopTimersAndAudioCtx]);
+    notifyMeterListeners();
+  }, [notifyMeterListeners, stopTimersAndAudioCtx]);
 
   useEffect(() => () => release(), [release]);
 
@@ -107,15 +136,10 @@ export function useAudioRecorder(): AudioRecorderState {
       };
       recorder.start();
       startedAtRef.current = performance.now();
-      setElapsedMs(0);
+      latestElapsedMsRef.current = 0;
+      latestLevelsRef.current = IDLE_LEVELS;
       setIsRecording(true);
-
-      // 实时计时器（每 200ms 刷新）
-      clockTimerRef.current = window.setInterval(() => {
-        if (startedAtRef.current > 0) {
-          setElapsedMs(Math.max(0, performance.now() - startedAtRef.current));
-        }
-      }, 200);
+      notifyMeterListeners();
 
       // Web Audio AnalyserNode 实时声波柱（不可用时自动退回柔和呼吸波形，不阻断录音）
       try {
@@ -140,10 +164,13 @@ export function useAudioRecorder(): AudioRecorderState {
       let phase = 0;
       meterTimerRef.current = window.setInterval(() => {
         phase += 0.35;
+        if (startedAtRef.current > 0) {
+          latestElapsedMsRef.current = Math.max(0, performance.now() - startedAtRef.current);
+        }
         const analyser = analyserRef.current;
         if (analyser) {
           analyser.getByteFrequencyData(freqBuf);
-          const next = Array.from({ length: WAVE_BAR_COUNT }, (_, idx) => {
+          latestLevelsRef.current = Array.from({ length: WAVE_BAR_COUNT }, (_, idx) => {
             // 取人声频段（低中频 bin 1..28）映射到 12 柱
             const binIdx = Math.min(freqBuf.length - 1, 1 + idx * 2);
             const raw = (freqBuf[binIdx] ?? 0) / 255;
@@ -151,15 +178,13 @@ export function useAudioRecorder(): AudioRecorderState {
             const floor = 0.16 + 0.08 * Math.sin(phase + idx * 0.7);
             return Math.max(floor, boosted);
           });
-          setLevels(next);
         } else {
-          setLevels(
-            Array.from(
-              { length: WAVE_BAR_COUNT },
-              (_, idx) => 0.24 + 0.26 * Math.abs(Math.sin(phase + idx * 0.55)),
-            ),
+          latestLevelsRef.current = Array.from(
+            { length: WAVE_BAR_COUNT },
+            (_, idx) => 0.24 + 0.26 * Math.abs(Math.sin(phase + idx * 0.55)),
           );
         }
+        notifyMeterListeners();
       }, 75);
 
       return true;
@@ -169,7 +194,7 @@ export function useAudioRecorder(): AudioRecorderState {
       setError(`无法开始录音：${detail}。请检查麦克风权限，或改用「插入录音文件」`);
       return false;
     }
-  }, [release]);
+  }, [notifyMeterListeners, release]);
 
   const stop = useCallback((): Promise<RecordedAudio | null> => {
     const recorder = recorderRef.current;
@@ -178,7 +203,8 @@ export function useAudioRecorder(): AudioRecorderState {
       return Promise.resolve(null);
     }
     const extension = formatRef.current?.extension ?? "webm";
-    const recordedMs = startedAtRef.current > 0 ? Math.max(0, performance.now() - startedAtRef.current) : 0;
+    const recordedMs =
+      startedAtRef.current > 0 ? Math.max(0, performance.now() - startedAtRef.current) : 0;
     return new Promise((resolve) => {
       recorder.onstop = async () => {
         const blob = new Blob(chunksRef.current, {
@@ -206,5 +232,10 @@ export function useAudioRecorder(): AudioRecorderState {
     });
   }, [release]);
 
-  return { isRecording, elapsedMs, levels, error, start, stop, cancel: release };
+  const getElapsedMs = useCallback(
+    () => (startedAtRef.current > 0 ? Math.max(0, performance.now() - startedAtRef.current) : 0),
+    [],
+  );
+
+  return { isRecording, error, getElapsedMs, subscribeMeter, start, stop, cancel: release };
 }

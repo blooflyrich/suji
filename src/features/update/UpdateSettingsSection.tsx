@@ -60,6 +60,8 @@ interface UpdateSettingsSectionProps {
   mode?: "full" | "checkOnly" | "settingsOnly";
   /** 隐藏面向原上游的下载源（GitHub / Mirror酱）与 CDK 配置，仅保留简洁更新开关。 */
   hideDownloadSource?: boolean;
+  /** 面板是否可见：非激活（离屏预热）态暂停拉取更新状态与挂载 6 个 IPC 事件监听。 */
+  active?: boolean;
 }
 
 type IntervalOption = string;
@@ -69,6 +71,7 @@ export function UpdateSettingsSection({
   initialStatus,
   mode = "full",
   hideDownloadSource = false,
+  active = true,
 }: UpdateSettingsSectionProps) {
   const { t } = useTranslation();
   const [settings, setSettings] = useState<UpdateSettings | null>(initialSettings ?? null);
@@ -135,7 +138,7 @@ export function UpdateSettingsSection({
   }, [settings?.checkIntervalHours, t]);
 
   useEffect(() => {
-    if (initialSettings && initialStatus) return;
+    if (!active || (initialSettings && initialStatus)) return;
     let alive = true;
 
     getUpdateStatus()
@@ -160,10 +163,11 @@ export function UpdateSettingsSection({
     return () => {
       alive = false;
     };
-  }, [initialSettings, initialStatus, t]);
+  }, [active, initialSettings, initialStatus, t]);
 
   useEffect(() => {
-    let active = true;
+    if (!active) return;
+    let mounted = true;
 
     const bindEvents = async () => {
       const unlistenFns: UnlistenFn[] = [];
@@ -176,14 +180,14 @@ export function UpdateSettingsSection({
       try {
         unlistenFns.push(
           await listen<UpdateState>("update://checking", (event) => {
-            if (!active) return;
+            if (!mounted) return;
             setStatus((current) => mergeStatusPayload(current, event.payload));
           }),
         );
 
         unlistenFns.push(
           await listen<UpdateState>("update://checked", (event) => {
-            if (!active) return;
+            if (!mounted) return;
             latestChannelRef.current = event.payload.channel;
             setStatus((current) => mergeStatusPayload(current, event.payload));
             const nextNotice = getUpdateCheckCompletionNotice(event.payload, translateRef.current);
@@ -195,7 +199,7 @@ export function UpdateSettingsSection({
 
         unlistenFns.push(
           await listen<UpdateDownloadProgress>("update://download-progress", (event) => {
-            if (!active) return;
+            if (!mounted) return;
             setDownloadProgress(event.payload);
             setStatus((current) =>
               deriveDownloadProgressState(current, event.payload, latestChannelRef.current),
@@ -205,7 +209,7 @@ export function UpdateSettingsSection({
 
         unlistenFns.push(
           await listen<UpdateState>("update://download-finished", (event) => {
-            if (!active) return;
+            if (!mounted) return;
             latestChannelRef.current = event.payload.channel;
             setDownloadProgress(null);
             setStatus((current) => mergeStatusPayload(current, event.payload));
@@ -214,7 +218,7 @@ export function UpdateSettingsSection({
 
         unlistenFns.push(
           await listen<UpdateState>("update://install-finished", (event) => {
-            if (!active) return;
+            if (!mounted) return;
             latestChannelRef.current = event.payload.channel;
             setStatus((current) => mergeStatusPayload(current, event.payload));
           }),
@@ -222,7 +226,7 @@ export function UpdateSettingsSection({
 
         unlistenFns.push(
           await listen<UpdateErrorPayload>("update://error", (event) => {
-            if (!active) return;
+            if (!mounted) return;
             const t = translateRef.current;
             const errorText = getUpdateErrorMessage(event.payload, t);
             setNotice({ tone: "error", text: errorText });
@@ -239,7 +243,7 @@ export function UpdateSettingsSection({
             // mirrors the MainWindow.tsx error-listener refetch behavior.
             void getUpdateStatus()
               .then((loaded) => {
-                if (!active) return;
+                if (!mounted) return;
                 setStatus(loaded);
               })
               .catch((err) =>
@@ -250,7 +254,7 @@ export function UpdateSettingsSection({
 
         unlistenFns.push(
           await listen<UpdateErrorPayload>("update://auto-check-error", (event) => {
-            if (!active) return;
+            if (!mounted) return;
             setNotice({
               tone: "error",
               text: getUpdateErrorMessage(event.payload, translateRef.current),
@@ -269,14 +273,14 @@ export function UpdateSettingsSection({
     const promise = bindEvents();
 
     return () => {
-      active = false;
+      mounted = false;
       void promise
         .then((dispose) => dispose())
         .catch((error) => {
           console.error("failed to dispose update settings event listeners", error);
         });
     };
-  }, []);
+  }, [active]);
 
   const currentVersion = status?.currentVersion ?? "--";
   const storeManaged = status?.installKind === "windowsMsix";

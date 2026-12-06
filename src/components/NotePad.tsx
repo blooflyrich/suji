@@ -148,6 +148,9 @@ export function NotePad({
   const contentRef = useRef<HTMLTextAreaElement>(null);
   const tileDragIntentRef = useRef<{ x: number; y: number } | null>(null);
   const windowLabelRef = useRef("");
+  const surfaceModeRef = useRef<NoteSurfaceMode>(surfaceMode);
+  surfaceModeRef.current = surfaceMode;
+  const currentNoteUpdatedAtRef = useRef<string | null>(null);
   const statusRef = useRef<NotePadStatus>("empty");
   const editingNoteIdRef = useRef<string | null>(editingNoteId);
   editingNoteIdRef.current = editingNoteId;
@@ -190,8 +193,8 @@ export function NotePad({
   statusRef.current = status;
 
   const refreshNotes = useCallback(async () => {
-    // 池中休眠的窗口不拉取笔记列表，激活时会统一刷新
-    if (dormantRef.current) return [] as NoteMetadata[];
+    // 池中休眠或桌面便签贴片（tile）态不拉取全库笔记列表
+    if (dormantRef.current || surfaceModeRef.current === "tile") return [] as NoteMetadata[];
     const loadedNotes = await listNotes();
     setNotes(loadedNotes);
     return loadedNotes;
@@ -199,6 +202,7 @@ export function NotePad({
 
   const applyNote = useCallback((note: Note) => {
     setEditingNoteId(note.id);
+    currentNoteUpdatedAtRef.current = note.updatedAt;
     setTitle(note.title);
     setContent(note.content);
     setMode("new");
@@ -239,32 +243,61 @@ export function NotePad({
   }, [applyNote, initialNoteId, refreshNotes]);
 
   useEffect(() => {
-    const unlisten = listen("notes-changed", () => {
+    const unlisten = listen<{
+      sourceWindow?: string;
+      noteId?: string;
+      updatedAt?: string;
+    } | null>("notes-changed", (event) => {
+      if (dormantRef.current) return;
+      const payload = event.payload;
+      // 跳过本窗口刚刚触发的保存回声
+      if (
+        payload?.sourceWindow &&
+        windowLabelRef.current &&
+        payload.sourceWindow === windowLabelRef.current
+      ) {
+        return;
+      }
+
+      const currentId = editingNoteIdRef.current;
+      const syncCurrentNote = (knownUpdatedAt?: string) => {
+        if (!currentId || statusRef.current === "dirty") return;
+        if (knownUpdatedAt && currentNoteUpdatedAtRef.current === knownUpdatedAt) return;
+        if (
+          knownUpdatedAt &&
+          lastLocalSaveRef.current?.id === currentId &&
+          lastLocalSaveRef.current.updatedAt === knownUpdatedAt
+        ) {
+          return;
+        }
+        void getNote(currentId)
+          .then((note) => {
+            if (editingNoteIdRef.current !== currentId || statusRef.current === "dirty") return;
+            currentNoteUpdatedAtRef.current = note.updatedAt;
+            if (note.title === titleValueRef.current && note.content === contentValueRef.current) {
+              return;
+            }
+            titleValueRef.current = note.title;
+            contentValueRef.current = note.content;
+            setTitle(note.title);
+            setContent(note.content);
+          })
+          .catch(() => undefined);
+      };
+
+      // tile 态不展示笔记列表，跳过全量 listNotes()，仅在当前笔记确实更新时拉取正文
+      if (surfaceModeRef.current === "tile") {
+        if (payload?.noteId && currentId && payload.noteId !== currentId) return;
+        syncCurrentNote(payload?.updatedAt);
+        return;
+      }
+
       void refreshNotes()
         .then((loaded) => {
-          const currentId = editingNoteIdRef.current;
-          if (!currentId || dormantRef.current || statusRef.current === "dirty") return;
+          if (!currentId || statusRef.current === "dirty") return;
           const currentMeta = loaded.find((item) => item.id === currentId);
           if (!currentMeta) return;
-          const isOwnEcho =
-            lastLocalSaveRef.current?.id === currentId &&
-            lastLocalSaveRef.current.updatedAt === currentMeta.updatedAt;
-          if (isOwnEcho) return;
-          void getNote(currentId)
-            .then((note) => {
-              if (editingNoteIdRef.current !== currentId || statusRef.current === "dirty") return;
-              if (
-                note.title === titleValueRef.current &&
-                note.content === contentValueRef.current
-              ) {
-                return;
-              }
-              titleValueRef.current = note.title;
-              contentValueRef.current = note.content;
-              setTitle(note.title);
-              setContent(note.content);
-            })
-            .catch(() => undefined);
+          syncCurrentNote(currentMeta.updatedAt);
         })
         .catch(() => undefined);
     });
@@ -745,6 +778,13 @@ export function NotePad({
     setStatus("empty");
   };
 
+  const handleTileContentChange = useCallback((nextContent: string) => {
+    contentValueRef.current = nextContent;
+    setContent(nextContent);
+    statusRef.current = "dirty";
+    setStatus("dirty");
+  }, []);
+
   const isTile = surfaceMode === "tile";
   const tileTitle = title.trim();
   const enterClass = hasEnteredOnce.current ? "" : "animate-window-enter";
@@ -758,12 +798,7 @@ export function NotePad({
         <Tile
           title={tileTitle || undefined}
           content={content}
-          onContentChange={(nextContent) => {
-            contentValueRef.current = nextContent;
-            setContent(nextContent);
-            statusRef.current = "dirty";
-            setStatus("dirty");
-          }}
+          onContentChange={handleTileContentChange}
           color={tileColor}
           fontSize={surfaceFontSize}
           renderMarkdown={tileRenderMarkdown}
