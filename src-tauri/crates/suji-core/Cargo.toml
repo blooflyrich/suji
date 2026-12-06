@@ -1,6 +1,6 @@
 [package]
 name = "suji-core"
-version = "4.0.1"
+version = "4.0.2"
 description = "Shared pure-Rust storage, merge, backup, and encrypted LAN P2P sync core for Suji"
 authors = ["Suji Contributors"]
 edition = "2021"
