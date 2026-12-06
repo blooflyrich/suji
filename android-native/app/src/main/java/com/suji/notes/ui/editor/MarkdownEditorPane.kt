@@ -175,13 +175,44 @@ internal fun MarkdownPreviewBody(
     val highlightAlpha = remember { Animatable(0f) }
 
     val latestMarkdown by rememberUpdatedState(markdown)
+    val latestRenderHtml by rememberUpdatedState(renderHtml)
     val latestMutate by rememberUpdatedState(onMutateMarkdown)
     val onToggleTask = remember {
-        { ordinal: Int -> latestMutate(SujiMarkdownParser.toggleTaskCheckbox(latestMarkdown, ordinal)) }
+        { ordinal: Int ->
+            val curMd = latestMarkdown
+            val nextMd = SujiMarkdownParser.toggleTaskCheckbox(curMd, ordinal)
+            if (nextMd != curMd) {
+                val curParsed = parsedState
+                if (curParsed != null && curParsed.markdown == curMd) {
+                    val patched = MarkdownMathAndMutations.patchTaskBlockChecked(curParsed.blocks, ordinal)
+                    if (patched !== curParsed.blocks) {
+                        parsedState = curParsed.copy(markdown = nextMd, blocks = patched)
+                    }
+                }
+                latestMutate(nextMd)
+            }
+        }
     }
     val onCommitImageWidth = remember {
         { src: String, occ: Int, nextPct: Int? ->
-            latestMutate(SujiMarkdownParser.updateImageWidth(latestMarkdown, src, occ, nextPct))
+            val curMd = latestMarkdown
+            val nextMd = SujiMarkdownParser.updateImageWidth(curMd, src, occ, nextPct)
+            if (nextMd != curMd) {
+                val curParsed = parsedState
+                if (curParsed != null) {
+                    val patched = MarkdownMathAndMutations.patchImageBlockWidth(curParsed.blocks, src, occ, nextPct)
+                    if (patched !== curParsed.blocks) {
+                        val nextEffHtml = shouldRenderHtmlMarkdown(nextMd, latestRenderHtml)
+                        // effectiveHtml 与 markdown 基线一致时直接命中当前 parsedState 免整篇重解析；否则先乐观更新宽度防松手闪烁，再由 LaunchedEffect 补全解析
+                        parsedState = if (curParsed.markdown == curMd && nextEffHtml == curParsed.effectiveHtml) {
+                            PreparsedMarkdownBlocks(nextMd, nextEffHtml, patched)
+                        } else {
+                            curParsed.copy(blocks = patched)
+                        }
+                    }
+                }
+                latestMutate(nextMd)
+            }
         }
     }
 

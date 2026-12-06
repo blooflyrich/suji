@@ -9,6 +9,7 @@ import com.suji.notes.ui.editor.InlineFormat
 import com.suji.notes.ui.editor.InlineSpan
 import com.suji.notes.ui.editor.LatexBitmapCache
 import com.suji.notes.ui.editor.MarkdownEditHelpers
+import com.suji.notes.ui.editor.MarkdownMathAndMutations
 import com.suji.notes.ui.editor.MdBlock
 import com.suji.notes.ui.editor.MdInline
 import com.suji.notes.ui.editor.PlainBlock
@@ -158,6 +159,38 @@ class StageP2EditorPerfTests {
 
         val resized = SujiMarkdownParser.updateImageWidth("![alt](images/n1/a%20b.png)", "images/n1/a b.png", 0, 60)
         assertTrue(resized.contains("width=\"60%\""))
+    }
+
+    @Test
+    fun optimisticPreviewBlockPatchUpdatesImageWidthAndTaskWithoutTouchingSiblings() {
+        val md = """
+            # 标题
+
+            ![](images/n1/a%20b.png)
+
+            - [ ] 待办项
+              ![](images/n1/nested.png)
+
+            > ![](images/n1/quoted.png)
+        """.trimIndent()
+        val blocks = SujiMarkdownParser.parse(md)
+        val patchedTop = MarkdownMathAndMutations.patchImageBlockWidth(blocks, "images/n1/a b.png", 0, 52)
+        assertEquals(52, (patchedTop[1] as MdBlock.ImageBlock).widthPercent)
+        assertSame(blocks[0], patchedTop[0])
+        assertSame(blocks[2], patchedTop[2])
+        assertSame(blocks[3], patchedTop[3])
+
+        val patchedNested = MarkdownMathAndMutations.patchImageBlockWidth(patchedTop, "images/n1/nested.png", 0, 40)
+        val listEntry = patchedNested[2] as MdBlock.ListEntry
+        assertEquals(40, (listEntry.mediaBlocks.single() as MdBlock.ImageBlock).widthPercent)
+        assertSame(patchedTop[1], patchedNested[1])
+
+        val patchedReset = MarkdownMathAndMutations.patchImageBlockWidth(patchedTop, "images/n1/a%20b.png", 0, null)
+        assertNull((patchedReset[1] as MdBlock.ImageBlock).widthPercent)
+
+        val patchedTask = MarkdownMathAndMutations.patchTaskBlockChecked(blocks, 0)
+        assertTrue((patchedTask[2] as MdBlock.ListEntry).checked)
+        assertSame(blocks[0], patchedTask[0])
     }
 
     @Test

@@ -29,6 +29,7 @@ import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
@@ -64,6 +65,7 @@ import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.delay
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -120,6 +122,9 @@ internal fun computeStickyHandleY(
 private const val MAX_DECODE_WIDTH_PX = 1600
 private const val MAX_DECODE_HEIGHT_PX = 4096
 
+/** 缩放松手/点步进后的短暂乐观锁值，避免上游异步解析完成前 1~2 帧回弹旧宽度导致闪烁。 */
+private data class PendingWidthCommit(val targetPct: Int?)
+
 /**
  * 笔记内可缩放图片块（画廊默认比例 + 反色高对比度悬浮操作条 + 超长图可视视口吸顶/吸底跟随）。
  */
@@ -162,14 +167,32 @@ fun ResizableNoteImageBlock(
     val cacheKey = remember(model, src) { (model as? File)?.absolutePath ?: src }
     var intrinsicAspect by remember(cacheKey) { mutableStateOf(EditorImageAspectCache.get(cacheKey)) }
     var loadFailed by remember(cacheKey) { mutableStateOf(false) }
-    var draggingPct by remember(src, widthPercent) { mutableStateOf<Int?>(null) }
+    var draggingPct by remember(src) { mutableStateOf<Int?>(null) }
+    var pendingCommit by remember(src, widthPercent) { mutableStateOf<PendingWidthCommit?>(null) }
     val imageCoordsRef = remember(src) { mutableStateOf<LayoutCoordinates?>(null) }
     val latestCommit by rememberUpdatedState(onCommitWidth)
+
+    LaunchedEffect(pendingCommit) {
+        if (pendingCommit != null) {
+            delay(300L)
+            pendingCommit = null
+        }
+    }
 
     val containerDp = (containerWidthDp ?: (LocalConfiguration.current.screenWidthDp - 40f)).coerceAtLeast(160f)
     val containerPx = with(density) { containerDp.dp.toPx().coerceAtLeast(120f) }
     val adaptivePct = (computeEditorialAdaptiveFraction(intrinsicAspect, containerDp) * 100f).roundToInt().coerceIn(20, 100)
-    val effectivePct = draggingPct ?: widthPercent?.coerceIn(20, 100) ?: adaptivePct
+    val pc = pendingCommit
+    val committedOrUpstreamPct = if (pc != null) pc.targetPct else widthPercent
+    val effectivePct = draggingPct ?: committedOrUpstreamPct?.coerceIn(20, 100) ?: adaptivePct
+    val latestUpstreamWidth by rememberUpdatedState(widthPercent)
+    val commitWithGuard: (Int?) -> Unit = { nextPct ->
+        val normalized = nextPct?.coerceIn(20, 100)
+        if (normalized != latestUpstreamWidth) {
+            pendingCommit = PendingWidthCommit(normalized)
+            latestCommit(normalized)
+        }
+    }
     val fraction = (effectivePct / 100f).coerceIn(0.20f, 1f)
     val frameShape = RoundedCornerShape(14.dp)
     val toolbarHeightPx = with(density) { 40.dp.toPx() }
@@ -242,11 +265,11 @@ fun ResizableNoteImageBlock(
             ) {
                 ImageResizeToolbar(
                     activePct = effectivePct,
-                    isAdaptive = widthPercent == null && draggingPct == null,
+                    isAdaptive = committedOrUpstreamPct == null && draggingPct == null,
                     onStep = { delta ->
-                        latestCommit((((effectivePct + delta) / 5f).roundToInt() * 5).coerceIn(20, 100))
+                        commitWithGuard((((effectivePct + delta) / 5f).roundToInt() * 5).coerceIn(20, 100))
                     },
-                    onReset = { latestCommit(null) },
+                    onReset = { pendingCommit = null; latestCommit(null) },
                     onPreview = onPreviewFullscreen,
                     onAnnotate = onAnnotate,
                     onDelete = onDelete
@@ -282,7 +305,7 @@ fun ResizableNoteImageBlock(
                     effectivePct = effectivePct,
                     draggingPct = draggingPct,
                     onDraggingPctChange = { draggingPct = it },
-                    onCommit = latestCommit
+                    onCommit = commitWithGuard
                 )
             }
         }
@@ -344,8 +367,8 @@ private fun ImageResizeDragHandle(
                         },
                         onDragEnd = {
                             val finalPct = latestPctState
-                            onDragChange(null)
                             if (finalPct != null) onCommitState(finalPct)
+                            onDragChange(null)
                         },
                         onDragCancel = { onDragChange(null) }
                     ) { change, dragAmount ->

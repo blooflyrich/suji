@@ -233,4 +233,79 @@ internal object MarkdownMathAndMutations {
         }
         return markdown
     }
+
+    /** 同步原地更新预览块树中指定图片块的 `widthPercent`（未命中分支严格保留原引用），消除异步重解析导致的松手回弹闪烁。 */
+    fun patchImageBlockWidth(
+        blocks: List<MdBlock>,
+        targetSrc: String,
+        occurrence: Int,
+        widthPercent: Int?
+    ): List<MdBlock> {
+        val normTarget = normalizeMediaSrcKey(targetSrc)
+        val clamped = widthPercent?.coerceIn(20, 100)
+        var changed = false
+        fun mapList(list: List<MdBlock>): List<MdBlock> {
+            var out: MutableList<MdBlock>? = null
+            for (i in list.indices) {
+                val b = list[i]
+                val next: MdBlock = when (b) {
+                    is MdBlock.ImageBlock -> {
+                        if (b.occurrenceIndex == occurrence && normalizeMediaSrcKey(b.src) == normTarget) {
+                            if (b.widthPercent == clamped) b else { changed = true; b.copy(widthPercent = clamped) }
+                        } else b
+                    }
+                    is MdBlock.QuoteBlock -> {
+                        val kids = mapList(b.children)
+                        if (kids === b.children) b else b.copy(children = kids)
+                    }
+                    is MdBlock.ListEntry -> {
+                        val media = mapList(b.mediaBlocks)
+                        val kids = mapList(b.children)
+                        if (media === b.mediaBlocks && kids === b.children) b
+                        else b.copy(mediaBlocks = media, children = kids)
+                    }
+                    else -> b
+                }
+                if (next !== b && out == null) {
+                    out = ArrayList<MdBlock>(list.size).apply { addAll(list.subList(0, i)) }
+                }
+                out?.add(next)
+            }
+            return out ?: list
+        }
+        val mapped = mapList(blocks)
+        return if (changed) mapped else blocks
+    }
+
+    /** 同步原地翻转预览块树中指定 `taskOrdinal` 的勾选态（未命中分支保留原引用），实现 0 帧即时反馈。 */
+    fun patchTaskBlockChecked(blocks: List<MdBlock>, taskOrdinal: Int): List<MdBlock> {
+        var changed = false
+        fun mapList(list: List<MdBlock>): List<MdBlock> {
+            var out: MutableList<MdBlock>? = null
+            for (i in list.indices) {
+                val b = list[i]
+                val next: MdBlock = when (b) {
+                    is MdBlock.QuoteBlock -> {
+                        val kids = mapList(b.children)
+                        if (kids === b.children) b else b.copy(children = kids)
+                    }
+                    is MdBlock.ListEntry -> {
+                        val kids = mapList(b.children)
+                        if (b.isTask && b.taskOrdinal == taskOrdinal) {
+                            changed = true
+                            b.copy(checked = !b.checked, children = kids)
+                        } else if (kids === b.children) b else b.copy(children = kids)
+                    }
+                    else -> b
+                }
+                if (next !== b && out == null) {
+                    out = ArrayList<MdBlock>(list.size).apply { addAll(list.subList(0, i)) }
+                }
+                out?.add(next)
+            }
+            return out ?: list
+        }
+        val mapped = mapList(blocks)
+        return if (changed) mapped else blocks
+    }
 }
