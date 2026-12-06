@@ -194,6 +194,37 @@ object MarkdownEditHelpers {
         return count
     }
 
+    /** PlainNote 零序列化、零正则有效字数统计：直接遍历标题与各文本块字符。 */
+    fun countPlainBlockWords(title: String, blocks: List<PlainBlock>): Int {
+        var count = 0
+        for (ch in title) if (!ch.isWhitespace()) count++
+        for (block in blocks) {
+            if (block is PlainBlock.Text) {
+                for (ch in block.text) if (!ch.isWhitespace()) count++
+            }
+        }
+        return count
+    }
+
+    /** PlainNote 零序列化空白草稿判定。 */
+    fun isPlainBlocksEffectivelyEmpty(
+        title: String,
+        blocks: List<PlainBlock>,
+        tags: List<String>,
+        pinned: Boolean,
+        privacy: String
+    ): Boolean {
+        if (title.isNotBlank() || tags.isNotEmpty() || pinned || privacy.isNotBlank()) return false
+        for (block in blocks) {
+            when (block) {
+                is PlainBlock.Image, is PlainBlock.Audio -> return false
+                is PlainBlock.Text -> if (block.text.isNotBlank()) return false
+                is PlainBlock.Divider -> Unit
+            }
+        }
+        return true
+    }
+
     /** 1:1 v3.2.2 空白草稿判定：无标题、无正文文字、无图片/录音、无印签、未置顶、无隐私标记。 */
     fun isEffectivelyEmpty(
         title: String,

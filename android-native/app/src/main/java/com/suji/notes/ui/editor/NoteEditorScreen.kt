@@ -49,7 +49,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * 素记 v4 正式双引擎笔记编辑页（Markdown 源码/实时预览 + 增强版 PlainNote 块编辑器）：
- * 双层兄弟 Haze、110ms 防抖与退页同步冲刷、空白草稿静默清理、左滑锁定首帧瞬收浮层。
+ * 双层兄弟 Haze、450ms 防抖与退页同步冲刷、空白草稿静默清理、左滑锁定首帧瞬收浮层。
  */
 @Composable
 fun NoteEditorScreen(
@@ -78,7 +78,7 @@ fun NoteEditorScreen(
         val initialMeta = if (route.noteId.isNotBlank()) allNotes.firstOrNull { it.id == route.noteId } else null
         EditorSessionController(
             route, initialMeta, session.config.defaultViewMode, session.freshDraftNoteId, vm.repo, vm.viewModelScope,
-            vm::bindMaterializedDraftId, vm::scheduleReloadNotes, vm::requestSetNotePrivacy, vm::showToast
+            vm::bindMaterializedDraftId, vm::scheduleReloadNotes, vm::patchSavedNote, vm::requestSetNotePrivacy, vm::showToast
         )
     }
     var slashUsage by remember(route.sessionKey, controller.isPlain) { mutableStateOf<Map<String, SlashUsageEntry>>(emptyMap()) }
@@ -367,7 +367,7 @@ private fun EditorChromeHeader(
         EditorMetaHeader(
             title = controller.title,
             updatedAt = controller.updatedAt,
-            wordCount = controller.wordCount,
+            readWordCount = { controller.wordCount },
             category = controller.category,
             pinned = controller.pinned,
             privacy = controller.privacy,

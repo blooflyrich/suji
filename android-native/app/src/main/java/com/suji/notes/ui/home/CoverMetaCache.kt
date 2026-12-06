@@ -24,10 +24,13 @@ object CoverMetaCache {
     private const val LEADING_TEXT_CHAR_LIMIT = 30
     private const val HEAD_SCAN_BYTES = 3072
 
+    private data class LeadingCoverEntry(val updatedAt: String, val isLeading: Boolean)
+
     private val firstImageRe = Regex(
         """!\[[^\]]*]\([^)]+\)|<img\b[^>]*>""",
         RegexOption.IGNORE_CASE
     )
+    private val blockBreakRe = Regex("""</?(?:div|p|br|li|h[1-6])\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val htmlTagRe = Regex("""<[^>]+>""")
     private val mdDecorRe = Regex("""^[#>*\-+\s`]+""")
 
@@ -43,8 +46,8 @@ object CoverMetaCache {
             size > MAX_ENTRIES
     }
 
-    private val leadingCoverMap = object : LinkedHashMap<String, Boolean>(128, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+    private val leadingCoverMap = object : LinkedHashMap<String, LeadingCoverEntry>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, LeadingCoverEntry>?): Boolean =
             size > MAX_ENTRIES * 2
     }
 
@@ -76,7 +79,7 @@ object CoverMetaCache {
         val prefix = rawContent.substring(0, match.range.first)
         val cleanTitle = noteTitle.trim()
         val lines = prefix
-            .replace(Regex("""</?(?:div|p|br|li|h[1-6])\b[^>]*>""", RegexOption.IGNORE_CASE), "\n")
+            .replace(blockBreakRe, "\n")
             .replace(htmlTagRe, " ")
             .replace("&nbsp;", " ")
             .replace("&lt;", "<")
@@ -102,8 +105,8 @@ object CoverMetaCache {
         val notesRoot = File(dataDirPath, "notes")
         for (note in notes) {
             if (note.isMasked || note.coverImage.isNullOrBlank()) continue
-            val cacheKey = "${note.id}:${note.updatedAt}"
-            if (synchronized(lock) { leadingCoverMap.containsKey(cacheKey) }) continue
+            val hit = synchronized(lock) { leadingCoverMap[note.id]?.updatedAt == note.updatedAt }
+            if (hit) continue
             val file = resolveNoteBodyFile(notesRoot, note)
             val isLeading = if (file != null && file.exists()) {
                 val head = runCatching {
@@ -117,14 +120,19 @@ object CoverMetaCache {
             } else {
                 fallbackLeadingHeuristic(note)
             }
-            synchronized(lock) { leadingCoverMap[cacheKey] = isLeading }
+            synchronized(lock) { leadingCoverMap[note.id] = LeadingCoverEntry(note.updatedAt, isLeading) }
         }
+    }
+
+    fun putLeadingCoverFlag(noteId: String, updatedAt: String, isLeading: Boolean) {
+        if (noteId.isBlank()) return
+        synchronized(lock) { leadingCoverMap[noteId] = LeadingCoverEntry(updatedAt, isLeading) }
     }
 
     fun isCoverAtLeadingPosition(note: NoteMetadata): Boolean {
         if (note.isMasked || note.coverImage.isNullOrBlank()) return false
-        val cacheKey = "${note.id}:${note.updatedAt}"
-        synchronized(lock) { leadingCoverMap[cacheKey] }?.let { return it }
+        val entry = synchronized(lock) { leadingCoverMap[note.id] }
+        if (entry != null && entry.updatedAt == note.updatedAt) return entry.isLeading
         return fallbackLeadingHeuristic(note)
     }
 

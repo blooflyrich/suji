@@ -39,6 +39,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,8 +52,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
+import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.math.roundToInt
 
@@ -93,11 +101,12 @@ fun CodeBlockCard(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            val fontFamily = LocalSujiFontFamily.current
             Text(
                 text = language.ifBlank { "code" },
-                fontSize = 10.5.sp,
-                fontFamily = FontFamily.Monospace,
-                color = colors.inkFaint
+                style = sujiTightTextStyle(FontFamily.Monospace, 10.5.sp, 12.sp, colors.inkFaint),
+                maxLines = 1,
+                softWrap = false
             )
             Row(
                 modifier = Modifier
@@ -120,8 +129,7 @@ fun CodeBlockCard(
                 )
                 Text(
                     text = if (copied) sujiString(R.string.tr_markdown_copied) else sujiString(R.string.tr_markdown_copy),
-                    fontSize = 10.5.sp,
-                    color = if (copied) colors.accent else colors.inkSoft,
+                    style = sujiTightTextStyle(fontFamily, 10.5.sp, 12.sp, if (copied) colors.accent else colors.inkSoft),
                     maxLines = 1,
                     softWrap = false
                 )
@@ -144,6 +152,29 @@ fun CodeBlockCard(
     }
 }
 
+internal object AudioDurationCache {
+    private const val MAX_ENTRIES = 128
+    private val lock = Any()
+    private val map = object : LinkedHashMap<String, Int>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Int>?): Boolean = size > MAX_ENTRIES
+    }
+
+    fun get(path: String): Int? = synchronized(lock) { map[path] }
+    fun put(path: String, durationMs: Int) {
+        if (durationMs > 0) synchronized(lock) { map[path] = durationMs }
+    }
+}
+
+private val audioReleaseIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+private fun releasePlayerAsync(mp: MediaPlayer?) {
+    if (mp == null) return
+    audioReleaseIoScope.launch {
+        runCatching { if (mp.isPlaying) mp.stop() }
+        runCatching { mp.release() }
+    }
+}
+
 internal object EditorAudioCoordinator {
     var activeStop: (() -> Unit)? = null
     fun claim(stopCurrent: () -> Unit) {
@@ -160,7 +191,7 @@ internal object EditorAudioCoordinator {
 }
 
 /**
- * 极简清透宣纸语音条（支持后台预读真实时长、播放/暂停、防误滑返进度拖拽、多条音频互斥暂停）。
+ * 极简清透宣纸语音条（支持后台预读与 LRU 缓存时长、`prepareAsync` 异步准备、IO 线程释放防主线程卡顿）。
  */
 @Composable
 fun InlineAudioCard(
@@ -170,46 +201,67 @@ fun InlineAudioCard(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
+    val scope = rememberCoroutineScope()
     val file = remember(src) { resolveMediaFile(src) }
+    val path = file.absolutePath
     var playing by remember(src) { mutableStateOf(false) }
-    var durationMs by remember(src) { mutableIntStateOf(0) }
+    var preparing by remember(src) { mutableStateOf(false) }
+    var durationMs by remember(src) { mutableIntStateOf(AudioDurationCache.get(path) ?: 0) }
     var positionMs by remember(src) { mutableIntStateOf(0) }
     val playerHolder = remember(src) { arrayOfNulls<MediaPlayer>(1) }
+    val disposedFlag = remember(src) { BooleanArray(1) }
 
     fun stopAndRelease() {
         playing = false
-        runCatching { playerHolder[0]?.stop() }
-        runCatching { playerHolder[0]?.release() }
+        preparing = false
+        val old = playerHolder[0]
         playerHolder[0] = null
+        releasePlayerAsync(old)
         positionMs = 0
     }
 
     val stopCallback = remember(src) { { stopAndRelease() } }
     DisposableEffect(src) {
+        disposedFlag[0] = false
         onDispose {
+            disposedFlag[0] = true
             EditorAudioCoordinator.release(stopCallback)
             stopAndRelease()
         }
     }
 
-    LaunchedEffect(file.absolutePath) {
-        if (durationMs > 0 || !file.isFile) return@LaunchedEffect
+    LaunchedEffect(path) {
+        if (durationMs > 0) return@LaunchedEffect
+        AudioDurationCache.get(path)?.let { cached ->
+            durationMs = cached
+            return@LaunchedEffect
+        }
         val probed = probeAudioDurationMs(file)
-        if (probed > 0 && durationMs <= 0) durationMs = probed
+        if (probed > 0) {
+            AudioDurationCache.put(path, probed)
+            if (durationMs <= 0) durationMs = probed
+        }
     }
 
     LaunchedEffect(playing) {
         while (playing) {
             val mp = playerHolder[0]
-            if (mp != null && mp.isPlaying) {
-                positionMs = mp.currentPosition
-                if (durationMs <= 0) durationMs = mp.duration.coerceAtLeast(0)
+            if (mp != null && runCatching { mp.isPlaying }.getOrDefault(false)) {
+                positionMs = runCatching { mp.currentPosition }.getOrDefault(positionMs)
+                if (durationMs <= 0) {
+                    val d = runCatching { mp.duration }.getOrDefault(0).coerceAtLeast(0)
+                    if (d > 0) { durationMs = d; AudioDurationCache.put(path, d) }
+                }
             }
             delay(180L)
         }
     }
 
     fun togglePlay() {
+        if (preparing) {
+            stopAndRelease()
+            return
+        }
         val current = playerHolder[0]
         if (playing && current != null) {
             runCatching { current.pause() }
@@ -221,22 +273,41 @@ fun InlineAudioCard(
             runCatching { current.start(); playing = true }
             return
         }
-        if (!file.exists()) return
+        preparing = true
         EditorAudioCoordinator.claim(stopCallback)
-        runCatching {
-            val mp = MediaPlayer().apply {
-                setDataSource(file.absolutePath)
-                prepare()
-                setOnCompletionListener {
-                    playing = false
-                    positionMs = 0
-                    runCatching { seekTo(0) }
-                }
+        scope.launch {
+            val exists = withContext(Dispatchers.IO) { file.isFile }
+            if (!exists || disposedFlag[0] || !preparing) {
+                preparing = false
+                return@launch
             }
-            playerHolder[0] = mp
-            durationMs = mp.duration.coerceAtLeast(0)
-            mp.start()
-            playing = true
+            val created = runCatching {
+                MediaPlayer().also { mp ->
+                    playerHolder[0] = mp
+                    mp.setDataSource(path)
+                    mp.setOnPreparedListener { ready ->
+                        if (disposedFlag[0] || playerHolder[0] !== ready) {
+                            releasePlayerAsync(ready)
+                            return@setOnPreparedListener
+                        }
+                        preparing = false
+                        val d = runCatching { ready.duration }.getOrDefault(0).coerceAtLeast(0)
+                        if (d > 0) { durationMs = d; AudioDurationCache.put(path, d) }
+                        runCatching { ready.start(); playing = true }.onFailure { stopAndRelease() }
+                    }
+                    mp.setOnCompletionListener {
+                        playing = false
+                        positionMs = 0
+                        runCatching { it.seekTo(0) }
+                    }
+                    mp.setOnErrorListener { failed, _, _ ->
+                        if (playerHolder[0] === failed) stopAndRelease() else releasePlayerAsync(failed)
+                        true
+                    }
+                    mp.prepareAsync()
+                }
+            }.getOrNull()
+            if (created == null) stopAndRelease()
         }
     }
 
@@ -295,9 +366,7 @@ fun InlineAudioCard(
         }
         Text(
             text = "${formatAudioMs(positionMs)}/${formatAudioMs(durationMs)}",
-            fontFamily = FontFamily.Monospace,
-            fontSize = 10.sp,
-            color = colors.inkFaint,
+            style = sujiTightTextStyle(FontFamily.Monospace, 10.sp, 11.sp, colors.inkFaint),
             maxLines = 1,
             softWrap = false
         )
@@ -308,7 +377,8 @@ fun InlineAudioCard(
 }
 
 private suspend fun probeAudioDurationMs(file: File): Int =
-    kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    withContext(Dispatchers.IO) {
+        if (!file.isFile) return@withContext 0
         runCatching {
             val mmr = MediaMetadataRetriever()
             try {

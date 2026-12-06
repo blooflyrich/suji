@@ -12,6 +12,7 @@ import com.suji.notes.FloatingBubbleService
 import com.suji.notes.FloatingBubbleStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
 
@@ -57,12 +58,29 @@ object EditorMediaIo {
     suspend fun readImageStreamBytes(stream: InputStream, fallbackMime: String = ""): Pair<String, ByteArray>? =
         withContext(Dispatchers.IO) {
             runCatching {
-                val bytes = stream.use { it.readBytes() }
-                if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return@runCatching null
+                val bytes = stream.use { readStreamBounded(it, MAX_IMAGE_BYTES) } ?: return@runCatching null
+                if (bytes.isEmpty()) return@runCatching null
                 val ext = sniffImageExtension(bytes, fallbackMime) ?: return@runCatching null
                 ext to bytes
             }.getOrNull()
         }
+
+    /** 上限截断读取（超过 `maxBytes` 立即终止，避免超大文件整包读入触发 OOM）。 */
+    internal fun readStreamBounded(stream: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream(minOf(maxBytes, 64 * 1024).coerceAtLeast(256))
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val limit = minOf(buf.size, maxBytes + 1 - total)
+            if (limit <= 0) return null
+            val read = stream.read(buf, 0, limit)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
 
     suspend fun readClipboardImageBytes(context: Context): Pair<String, ByteArray>? =
         withContext(Dispatchers.IO) {
@@ -145,6 +163,7 @@ object EditorImageAspectCache {
 
     private const val MAX_ENTRIES = 256
     private const val MAX_PREWARM_PER_NOTE = 32
+    internal const val PRIORITY_PREWARM_COUNT = 6
     private val MD_IMG_RE = Regex("""!\[[^\]]*]\(\s*(?:<([^>]+)>|([^)\s]+))""")
     private val HTML_IMG_TAG_RE = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val HTML_IMG_SRC_RE = Regex("""(?:data-floral-src|src)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
@@ -163,23 +182,53 @@ object EditorImageAspectCache {
 
     internal fun extractLocalImageRefs(content: String): List<String> {
         if (content.isBlank()) return emptyList()
+        val hasMdImg = content.contains("![")
+        val hasHtmlImg = content.contains("<img", ignoreCase = true)
+        if (!hasMdImg && !hasHtmlImg) return emptyList()
         val seen = LinkedHashSet<String>()
         fun accept(raw: String) {
             val s = raw.trim()
             if (s.isEmpty() || s.startsWith("http://", true) || s.startsWith("https://", true) || s.startsWith("data:", true)) return
             if (seen.size < MAX_PREWARM_PER_NOTE) seen.add(s)
         }
-        MD_IMG_RE.findAll(content).forEach { m ->
-            accept(m.groupValues[1].ifEmpty { m.groupValues[2] })
+        if (hasMdImg) {
+            MD_IMG_RE.findAll(content).forEach { m ->
+                accept(m.groupValues[1].ifEmpty { m.groupValues[2] })
+            }
         }
-        HTML_IMG_TAG_RE.findAll(content).forEach { tag ->
-            HTML_IMG_SRC_RE.find(tag.value)?.let { m -> accept(m.groupValues[1]) }
+        if (hasHtmlImg) {
+            HTML_IMG_TAG_RE.findAll(content).forEach { tag ->
+                HTML_IMG_SRC_RE.find(tag.value)?.let { m -> accept(m.groupValues[1]) }
+            }
         }
         return seen.toList()
     }
 
     suspend fun prewarmFromContent(content: String, resolveMediaFile: (String) -> File) {
+        withContext(Dispatchers.IO) {
+            val refs = extractLocalImageRefs(content)
+            for (ref in refs) {
+                warmFileSync(resolveMediaFile(ref))
+            }
+        }
+    }
+
+    /** 在 IO 线程提取本地图片引用并优先预热前 `priorityCount` 张首屏图，返回余下待后台预热的引用。 */
+    suspend fun prewarmPriorityAndReturnRemaining(
+        content: String,
+        resolveMediaFile: (String) -> File,
+        priorityCount: Int = PRIORITY_PREWARM_COUNT
+    ): List<String> = withContext(Dispatchers.IO) {
         val refs = extractLocalImageRefs(content)
+        if (refs.isEmpty()) return@withContext emptyList()
+        val headCount = minOf(priorityCount.coerceAtLeast(0), refs.size)
+        for (i in 0 until headCount) {
+            warmFileSync(resolveMediaFile(refs[i]))
+        }
+        if (headCount < refs.size) refs.subList(headCount, refs.size) else emptyList()
+    }
+
+    suspend fun prewarmRefs(refs: List<String>, resolveMediaFile: (String) -> File) {
         if (refs.isEmpty()) return
         withContext(Dispatchers.IO) {
             for (ref in refs) {

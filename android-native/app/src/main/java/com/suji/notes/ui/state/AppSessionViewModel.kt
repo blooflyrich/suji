@@ -9,6 +9,7 @@ import com.suji.notes.SujiApplication
 import com.suji.notes.core.AppConfig
 import com.suji.notes.core.CoreEvent
 import com.suji.notes.core.FontChoice
+import com.suji.notes.core.Note
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.QuickNoteDrainResult
 import com.suji.notes.core.QuickNoteIngestor
@@ -16,6 +17,7 @@ import com.suji.notes.core.SujiBridge
 import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.ui.design.SujiBackgroundSpec
+import com.suji.notes.ui.editor.PlainBlock
 import com.suji.notes.ui.home.CoverMetaCache
 import com.suji.notes.ui.theme.MonetEngine
 import kotlinx.coroutines.Dispatchers
@@ -78,26 +80,9 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         onPersistLayout = repo::setListLayoutMode
     )
 
-    val sync = SyncStateHolder(
-        scope = viewModelScope,
-        repo = repo,
-        onToast = ::showToast
-    )
-
-    val noteActions = NoteActionsHandler(
-        scope = viewModelScope,
-        repo = repo,
-        onReloadNotes = ::scheduleReloadNotes,
-        onToast = ::showToast
-    )
-
-    val appearance = AppearanceController(
-        app = application,
-        scope = viewModelScope,
-        repo = repo,
-        sessionFlow = _session,
-        persistConfig = ::persistConfig
-    )
+    val sync = SyncStateHolder(scope = viewModelScope, repo = repo, onToast = ::showToast)
+    val noteActions = NoteActionsHandler(scope = viewModelScope, repo = repo, onReloadNotes = ::scheduleReloadNotes, onToast = ::showToast)
+    val appearance = AppearanceController(app = application, scope = viewModelScope, repo = repo, sessionFlow = _session, persistConfig = ::persistConfig)
 
     val media = MediaOverlayStateHolder(
         scope = viewModelScope,
@@ -216,43 +201,62 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
             delay(80L)
             val notes = repo.listNotes().getOrDefault(_allNotes.value)
             val categories = repo.listCategories().getOrDefault(_session.value.categories)
-            homeFilter.updatePinnedTags(repo.getPinnedTags(false).getOrDefault(homeFilter.currentPinnedTags(false)), repo.getPinnedTags(true).getOrDefault(homeFilter.currentPinnedTags(true)))
+            homeFilter.updatePinnedTags(
+                repo.getPinnedTags(false).getOrDefault(homeFilter.currentPinnedTags(false)),
+                repo.getPinnedTags(true).getOrDefault(homeFilter.currentPinnedTags(true))
+            )
             withContext(Dispatchers.IO) { CoverMetaCache.warmLeadingCoverFlags(notes, repo.dataDirPath) }
             _allNotes.value = notes
-            _session.update { it.copy(categories = categories, noteCountTotal = notes.size) }
+            _session.update { s ->
+                if (s.categories == categories && s.noteCountTotal == notes.size) s
+                else s.copy(categories = categories, noteCountTotal = notes.size)
+            }
+        }
+    }
+
+    /** 常规编辑器自动保存后原地 patch 单条元数据，跳过 4 次全库 JNI 重拉。 */
+    fun patchSavedNote(updated: Note, plainBlocks: List<PlainBlock>? = null) {
+        val curList = _allNotes.value
+        val idx = curList.indexOfFirst { it.id == updated.id }
+        if (idx < 0 || curList[idx].category != updated.category) { scheduleReloadNotes(); return }
+        val existing = curList[idx]
+        viewModelScope.launch {
+            val (patched, isLeading) = withContext(Dispatchers.Default) {
+                patchMetadataFromSavedNote(existing, updated, plainBlocks)
+            }
+            if (isLeading != null) CoverMetaCache.putLeadingCoverFlag(updated.id, updated.updatedAt, isLeading)
+            _allNotes.update { list ->
+                val i = list.indexOfFirst { it.id == updated.id }
+                if (i < 0) return@update list
+                val cur = list[i]
+                if (cur.updatedAt.isNotEmpty() && cur.updatedAt != existing.updatedAt && updated.updatedAt < cur.updatedAt) list
+                else list.toMutableList().apply { this[i] = patched }
+            }
         }
     }
 
     fun onQuickNoteDrained(result: QuickNoteDrainResult) {
         if (result.didIngest) scheduleReloadNotes()
         if (result.openNewDraft) {
-            if (_session.value.isReady) createNewNote()
-            else QuickNoteIngestor.stashPendingOpen(result)
+            if (_session.value.isReady) createNewNote() else QuickNoteIngestor.stashPendingOpen(result)
             return
         }
         val targetId = result.openNoteId
         if (!targetId.isNullOrBlank()) {
-            if (_session.value.isReady) {
-                openNote(targetId, isFreshDraft = result.isFreshDraft)
-            } else {
-                QuickNoteIngestor.stashPendingOpen(result)
-            }
+            if (_session.value.isReady) openNote(targetId, isFreshDraft = result.isFreshDraft)
+            else QuickNoteIngestor.stashPendingOpen(result)
         }
     }
 
     fun handleShortcutAction(action: String) {
-        if (!_session.value.isReady) {
-            pendingShortcutAction = action
-            return
-        }
+        if (!_session.value.isReady) { pendingShortcutAction = action; return }
         executeShortcutAction(action)
     }
 
-    private fun executeShortcutAction(action: String) {
-        when (action) {
-            ACTION_QUICK_NEW_NOTE -> createNewNote()
-            ACTION_QUICK_VOICE -> requestQuickVoice()
-        }
+    private fun executeShortcutAction(action: String) = when (action) {
+        ACTION_QUICK_NEW_NOTE -> createNewNote()
+        ACTION_QUICK_VOICE -> requestQuickVoice()
+        else -> Unit
     }
 
     fun requestQuickVoice() = media.startStandaloneVoice()
@@ -291,9 +295,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         val rawCat = if (inVault) "" else (categoryOverride ?: homeFilter.query.value.selectedCategory)
         val cleanCat = if (rawCat == HomeFilterEngine.UNCATEGORIZED_KEY) "" else rawCat.trim()
         val nextKey = ++editorSessionSeq
-        _session.update {
-            it.copy(route = SujiRoute.Editor("", kind, cleanCat, inVault, nextKey), freshDraftNoteId = null)
-        }
+        _session.update { it.copy(route = SujiRoute.Editor("", kind, cleanCat, inVault, nextKey), freshDraftNoteId = null) }
     }
 
     /** 草稿首次落盘后原地绑定真实 noteId，保持同一 `sessionKey` 避免丢失输入法焦点。 */
@@ -305,9 +307,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         }
     }
 
-    fun navigateTo(route: SujiRoute) {
-        _session.update { it.copy(route = route) }
-    }
+    fun navigateTo(route: SujiRoute) { _session.update { it.copy(route = route) } }
 
     fun navigateHome(skipEmptyDraftDiscard: Boolean = false) {
         val current = _session.value
@@ -315,11 +315,8 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         val freshId = current.freshDraftNoteId
         _session.update { it.copy(route = SujiRoute.Home, freshDraftNoteId = null) }
         if (leavingEditorId.isNotEmpty() && leavingEditorId == freshId) {
-            // 若是外部入口产生的未改动空白草稿，先同步从内存列表移除，1ms 都不在首页闪现
             _allNotes.update { list -> list.filterNot { it.id == leavingEditorId && it.title.isBlank() && it.preview.isBlank() } }
-            if (!skipEmptyDraftDiscard) {
-                noteActions.discardFreshDraftIfEmpty(leavingEditorId)
-            }
+            if (!skipEmptyDraftDiscard) noteActions.discardFreshDraftIfEmpty(leavingEditorId)
         }
     }
 

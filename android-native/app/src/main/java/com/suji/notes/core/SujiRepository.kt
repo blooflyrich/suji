@@ -34,38 +34,14 @@ class SujiRepository(private val appContext: Context) {
     @Volatile
     private var initialized = false
 
-    val dataDirPath: String
-        get() = appContext.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }
+    val dataDirPath: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        appContext.applicationInfo?.dataDir?.takeIf { it.isNotBlank() }
             ?: appContext.filesDir.absolutePath
-
-    fun resolveMediaFile(relativePath: String): File {
-        var cleaned = relativePath.trim()
-            .replace('\\', '/')
-        // 兼容旧版 Tauri asset URL 或 file:// 路径
-        if (cleaned.startsWith("asset://localhost/", ignoreCase = true)) {
-            cleaned = cleaned.substringAfter("asset://localhost/")
-        } else if (cleaned.startsWith("http://asset.localhost/", ignoreCase = true)) {
-            cleaned = cleaned.substringAfter("http://asset.localhost/")
-        } else if (cleaned.startsWith("https://asset.localhost/", ignoreCase = true)) {
-            cleaned = cleaned.substringAfter("https://asset.localhost/")
-        } else if (cleaned.startsWith("file://", ignoreCase = true)) {
-            cleaned = cleaned.removePrefix("file://")
-        }
-        // URL 解码（处理空格 %20 与中文路径）
-        if (cleaned.contains('%')) {
-            cleaned = runCatching { java.net.URLDecoder.decode(cleaned, "UTF-8") }.getOrDefault(cleaned)
-        }
-        cleaned = cleaned.removePrefix("./").removePrefix("/")
-        val absCandidate = File("/$cleaned")
-        if (cleaned.startsWith(dataDirPath.removePrefix("/")) && absCandidate.exists()) {
-            return absCandidate
-        }
-        val direct = File(dataDirPath, cleaned)
-        if (direct.exists()) return direct
-        val altNotes = File(File(dataDirPath, "notes"), cleaned)
-        if (altNotes.exists()) return altNotes
-        return direct
     }
+
+    private val mediaResolver = MediaFileResolver(dataDirProvider = { dataDirPath })
+
+    fun resolveMediaFile(relativePath: String): File = mediaResolver.resolve(relativePath)
 
     fun ensureInitialized(): Result<Boolean> {
         if (initialized) return Result.success(true)
@@ -232,10 +208,19 @@ class SujiRepository(private val appContext: Context) {
         decodeEnvelope(SujiBridge.nativeNotesCreate(reqJson), Note.serializer())
     }
 
-    suspend fun updateNote(id: String, request: SaveNoteRequest): Result<Note> = withContext(Dispatchers.IO) {
+    suspend fun updateNote(
+        id: String,
+        request: SaveNoteRequest,
+        suppressBroadcast: Boolean = false
+    ): Result<Note> = withContext(Dispatchers.IO) {
         ensureInitialized()
         val reqJson = json.encodeToString(SaveNoteRequest.serializer(), request)
-        decodeEnvelope(SujiBridge.nativeNotesUpdate(id, reqJson), Note.serializer())
+        val raw = if (suppressBroadcast) {
+            SujiBridge.withLocalNotesChangedSuppressed { SujiBridge.nativeNotesUpdate(id, reqJson) }
+        } else {
+            SujiBridge.nativeNotesUpdate(id, reqJson)
+        }
+        decodeEnvelope(raw, Note.serializer())
     }
 
     suspend fun softDeleteNote(id: String): Result<Boolean> = withContext(Dispatchers.IO) {
@@ -262,17 +247,20 @@ class SujiRepository(private val appContext: Context) {
     suspend fun purgeNote(id: String): Result<Boolean> = withContext(Dispatchers.IO) {
         ensureInitialized()
         decodeEnvelope(SujiBridge.nativeNotesPurge(id), Boolean.serializer())
+            .onSuccess { mediaResolver.invalidateForNote(id) }
     }
 
     suspend fun purgeNotesBatch(ids: List<String>): Result<Int> = withContext(Dispatchers.IO) {
         ensureInitialized()
         val payload = json.encodeToString(ListSerializer(String.serializer()), ids)
         decodeEnvelope(SujiBridge.nativeNotesPurgeBatch(payload), Int.serializer())
+            .onSuccess { ids.forEach(mediaResolver::invalidateForNote) }
     }
 
     suspend fun emptyTrash(): Result<Int> = withContext(Dispatchers.IO) {
         ensureInitialized()
         decodeEnvelope(SujiBridge.nativeNotesTrashEmpty(), Int.serializer())
+            .onSuccess { mediaResolver.clear() }
     }
 
     suspend fun searchNotes(query: String): Result<List<NoteSearchHit>> = withContext(Dispatchers.IO) {
@@ -389,7 +377,13 @@ class SujiRepository(private val appContext: Context) {
             decodeEnvelope(
                 SujiBridge.nativeImagesCleanUnused(noteId, content),
                 ListSerializer(String.serializer())
-            ).map { it.size }
+            ).map { removed ->
+                if (removed.isNotEmpty()) {
+                    mediaResolver.invalidatePaths(removed)
+                    mediaResolver.invalidateForNote(noteId)
+                }
+                removed.size
+            }
         }
 
     suspend fun saveAudioBytes(noteId: String, extension: String, bytes: ByteArray): Result<String> =

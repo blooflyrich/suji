@@ -71,19 +71,40 @@ data class BlockMergeResult(
 )
 
 /**
- * 块级富文本 50 步撤销 / 重做历史栈。
+ * 块级富文本 50 步撤销 / 重做历史栈（支持同块连续打字 600ms 合批，对齐 MarkdownTextHistory）。
  */
 class PlainBlockHistory(private val maxSteps: Int = 50) {
     private val undoStack = ArrayDeque<List<PlainBlock>>()
     private val redoStack = ArrayDeque<List<PlainBlock>>()
+    private var lastPushMillis: Long = 0L
+    private var lastEditedBlockId: String? = null
 
     val canUndo: Boolean get() = undoStack.isNotEmpty()
     val canRedo: Boolean get() = redoStack.isNotEmpty()
 
-    fun pushSnapshot(blocks: List<PlainBlock>) {
-        if (undoStack.lastOrNull() == blocks) return
+    fun pushSnapshot(
+        blocks: List<PlainBlock>,
+        editedBlockId: String? = null,
+        forceSnapshot: Boolean = false,
+        lengthDelta: Int = 0,
+        nowMillis: Long = System.currentTimeMillis()
+    ) {
+        val shouldCoalesce = !forceSnapshot &&
+            editedBlockId != null &&
+            editedBlockId == lastEditedBlockId &&
+            kotlin.math.abs(lengthDelta) <= 3 &&
+            undoStack.isNotEmpty() &&
+            (nowMillis - lastPushMillis) < 600L
+        if (shouldCoalesce) {
+            redoStack.clear()
+            return
+        }
+        val top = undoStack.lastOrNull()
+        if (top === blocks || top == blocks) return
         if (undoStack.size >= maxSteps) undoStack.removeFirst()
         undoStack.addLast(blocks)
+        lastPushMillis = nowMillis
+        lastEditedBlockId = editedBlockId
         redoStack.clear()
     }
 
@@ -91,6 +112,8 @@ class PlainBlockHistory(private val maxSteps: Int = 50) {
         if (undoStack.isEmpty()) return null
         val prev = undoStack.removeLast()
         redoStack.addLast(current)
+        lastPushMillis = 0L
+        lastEditedBlockId = null
         return prev
     }
 
@@ -98,12 +121,16 @@ class PlainBlockHistory(private val maxSteps: Int = 50) {
         if (redoStack.isEmpty()) return null
         val next = redoStack.removeLast()
         undoStack.addLast(current)
+        lastPushMillis = 0L
+        lastEditedBlockId = null
         return next
     }
 
     fun clear() {
         undoStack.clear()
         redoStack.clear()
+        lastPushMillis = 0L
+        lastEditedBlockId = null
     }
 }
 

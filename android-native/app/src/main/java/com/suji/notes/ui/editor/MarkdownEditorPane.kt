@@ -6,187 +6,59 @@ import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.TextLayoutResult
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.theme.LocalSujiColors
-import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** 计算光标进入可见区所需的滚动目标：仅当光标越出当前可视视口（含呼吸边距）时返回新滚动像素。 */
-internal fun computeCursorVisibleScrollTarget(
-    cursorTop: Float,
-    cursorBottom: Float,
-    currentScroll: Float,
-    viewportHeight: Float,
-    maxScroll: Float,
-    comfortMargin: Float
-): Int? {
-    if (viewportHeight <= 0f) return null
-    val visibleBottom = currentScroll + viewportHeight
-    return when {
-        cursorBottom + comfortMargin > visibleBottom ->
-            (cursorBottom + comfortMargin - viewportHeight).roundToInt().coerceIn(0, maxScroll.roundToInt().coerceAtLeast(0))
-        cursorTop - comfortMargin < currentScroll ->
-            (cursorTop - comfortMargin).roundToInt().coerceIn(0, maxScroll.roundToInt().coerceAtLeast(0))
-        else -> null
-    }
-}
+private const val INITIAL_PREVIEW_BLOCKS = 24
+private const val FRAME_EXPAND_STEP = 16
 
 /**
- * Markdown 源码编辑器：
- * - 直接持有完整 `TextFieldValue` 保留中文输入法 `composition`；
- * - 左右严格对称 `20.dp`（`SujiTokens.EditorHorizontalPadding`）；
- * - 响应 `focusAtEndSignal` 预览切编辑时自动聚焦并滚到底部续写；
- * - 仅在 `composition == null` 时检测 `/` 斜杠快捷命令。
- */
-@Composable
-fun MarkdownSourcePane(
-    value: TextFieldValue,
-    fontSizeSp: Int,
-    focusRequester: FocusRequester,
-    focusAtEndSignal: Int,
-    scrollState: ScrollState,
-    onValueChange: (TextFieldValue) -> Unit,
-    onSlashTriggerChange: (SlashTrigger?) -> Unit,
-    onFocusChanged: (Boolean) -> Unit = {},
-    horizontalPadding: Dp = SujiTokens.EditorHorizontalPadding,
-    modifier: Modifier = Modifier
-) {
-    val colors = LocalSujiColors.current
-    val fontFamily = LocalSujiFontFamily.current
-    val density = LocalDensity.current
-    val viewportBounds = LocalEditorViewportBounds.current.value
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
-    val topPadPx = with(density) { 12.dp.toPx() }
-    val comfortMarginPx = with(density) { 32.dp.toPx() }
-    var isFocused by remember { mutableStateOf(false) }
-    var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
-    var pendingScrollToEnd by remember { mutableStateOf(false) }
-
-    LaunchedEffect(focusAtEndSignal) {
-        if (focusAtEndSignal > 0) {
-            pendingScrollToEnd = true
-            runCatching { focusRequester.requestFocus() }
-            runCatching { scrollState.animateScrollTo(scrollState.maxValue) }
-        }
-    }
-
-    // 软键盘升起或光标位于长文中下段时，按精确光标坐标实时将编辑行推至 IME 工具栏上方（含 32dp 呼吸留白）
-    LaunchedEffect(
-        imeBottomPx, viewportBounds?.height, scrollState.maxValue,
-        value.selection, value.text.length, isFocused, textLayout
-    ) {
-        if (imeBottomPx <= 0 || !isFocused) return@LaunchedEffect
-        if (pendingScrollToEnd) {
-            delay(50L)
-            runCatching { scrollState.animateScrollTo(scrollState.maxValue) }
-            pendingScrollToEnd = false
-            return@LaunchedEffect
-        }
-        val layout = textLayout ?: return@LaunchedEffect
-        val vpH = viewportBounds?.height ?: return@LaunchedEffect
-        val caret = value.selection.end.coerceIn(0, value.text.length)
-        val rect = runCatching { layout.getCursorRect(caret) }.getOrNull() ?: return@LaunchedEffect
-        val target = computeCursorVisibleScrollTarget(
-            cursorTop = topPadPx + rect.top,
-            cursorBottom = topPadPx + rect.bottom,
-            currentScroll = scrollState.value.toFloat(),
-            viewportHeight = vpH,
-            maxScroll = scrollState.maxValue.toFloat(),
-            comfortMargin = comfortMarginPx
-        )
-        if (target != null && target != scrollState.value) {
-            scrollState.scrollTo(target)
-        }
-    }
-
-    val textStyle = TextStyle(
-        fontFamily = fontFamily,
-        fontSize = fontSizeSp.sp,
-        lineHeight = (fontSizeSp * 1.85f).sp,
-        color = colors.inkSoft
-    )
-
-    BasicTextField(
-        value = value,
-        onValueChange = { next ->
-            onValueChange(next)
-            val trigger = if (next.composition == null && next.selection.collapsed) {
-                SlashCommandEngine.detectTrigger(next.text, next.selection.start)
-            } else {
-                null
-            }
-            onSlashTriggerChange(trigger)
-        },
-        onTextLayout = { textLayout = it },
-        textStyle = textStyle,
-        cursorBrush = SolidColor(colors.accent),
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = 240.dp)
-            .padding(horizontal = horizontalPadding)
-            .padding(top = 12.dp, bottom = 44.dp)
-            .focusRequester(focusRequester)
-            .onFocusChanged { isFocused = it.isFocused; onFocusChanged(it.isFocused) },
-        decorationBox = { inner ->
-            Box(modifier = Modifier.fillMaxWidth()) {
-                if (value.text.isEmpty()) {
-                    Text(
-                        text = "${sujiString(R.string.tr_main_editor_content_placeholder)}（键入 / 可快捷插入）",
-                        style = textStyle.copy(color = colors.inkGhost.copy(alpha = 0.55f))
-                    )
-                }
-                inner()
-            }
-        }
-    )
-}
-
-/**
- * Markdown 实时预览正文（支持 JLaTeXMath 块/行内公式、代码块常驻复制、图片拖拽百分比缩放、嵌套待办勾选与语音条）。
+ * Markdown 实时预览正文（支持 JLaTeXMath 块/行内公式、代码块常驻复制、图片拖拽百分比缩放、嵌套待办勾选与语音条）：
+ * - 切预览/勾待办/调图宽走 `Dispatchers.Default` 异步解析并保留旧块防闪烁；
+ * - 超 24 块首开后按 `withFrameNanos` 分帧追加（+16 块/帧），已展开的长文更新时保持展开不丢滚动位；
+ * - `RenderMdBlock` 不再直传整篇 `markdown` 字符串，单块改动不击穿其他块跳过优化。
  */
 @Composable
 internal fun MarkdownPreviewBody(
@@ -211,44 +83,120 @@ internal fun MarkdownPreviewBody(
     val density = LocalDensity.current
     val viewportBoundsState = LocalEditorViewportBounds.current
     val topPadPx = with(density) { 12.dp.toPx().roundToInt() }
+    val hPadPx = with(density) { (horizontalPadding * 2f).toPx() }
+    val fallbackWidthDp = (LocalConfiguration.current.screenWidthDp - horizontalPadding.value * 2f).coerceIn(160f, 700f)
+    var contentWidthDp by remember(horizontalPadding) { mutableFloatStateOf(fallbackWidthDp) }
+
     val effectiveHtml = remember(markdown, renderHtml) { shouldRenderHtmlMarkdown(markdown, renderHtml) }
-    val blocks = remember(markdown, effectiveHtml, preparsedBlocks) {
-        if (preparsedBlocks != null && preparsedBlocks.markdown == markdown && preparsedBlocks.effectiveHtml == effectiveHtml) {
-            preparsedBlocks.blocks
-        } else {
-            SujiMarkdownParser.parse(markdown, renderHtml = effectiveHtml)
-        }
+    val matchedPreparsed = if (
+        preparsedBlocks != null &&
+        preparsedBlocks.markdown == markdown &&
+        preparsedBlocks.effectiveHtml == effectiveHtml
+    ) preparsedBlocks else null
+
+    var parsedState by remember {
+        mutableStateOf(
+            when {
+                matchedPreparsed != null -> matchedPreparsed
+                markdown.isBlank() -> PreparsedMarkdownBlocks(markdown, effectiveHtml, emptyList())
+                preparsedBlocks != null -> preparsedBlocks
+                else -> null
+            }
+        )
+    }
+    if (matchedPreparsed != null && parsedState !== matchedPreparsed) {
+        parsedState = matchedPreparsed
     }
 
-    // 超长笔记首开先渲染前 24 块（约 2~3 屏），避开进场动画首帧卡顿；有光标定位或用户开滚立即全量展开
-    var initialBatchDone by remember {
-        mutableStateOf(blocks.size <= 24 || previewFocusRequest != null || scrollState.value > 0)
-    }
-    LaunchedEffect(Unit) {
-        if (!initialBatchDone) {
-            delay(165L)
-            initialBatchDone = true
+    LaunchedEffect(markdown, effectiveHtml, matchedPreparsed) {
+        if (matchedPreparsed != null) {
+            parsedState = matchedPreparsed
+            return@LaunchedEffect
         }
-    }
-    LaunchedEffect(scrollState, initialBatchDone) {
-        if (!initialBatchDone) {
-            snapshotFlow { scrollState.isScrollInProgress || scrollState.value > 0 }
-                .collect { moved -> if (moved) initialBatchDone = true }
+        if (markdown.isBlank()) {
+            parsedState = PreparsedMarkdownBlocks(markdown, effectiveHtml, emptyList())
+            return@LaunchedEffect
         }
+        val cur = parsedState
+        if (cur != null && cur.markdown == markdown && cur.effectiveHtml == effectiveHtml) return@LaunchedEffect
+        val parsed = withContext(Dispatchers.Default) {
+            SujiMarkdownParser.parse(markdown, renderHtml = effectiveHtml)
+        }
+        parsedState = PreparsedMarkdownBlocks(markdown, effectiveHtml, parsed)
     }
-    val displayCount = if (initialBatchDone || previewFocusRequest != null) blocks.size else minOf(blocks.size, 24)
+
+    val isCurrentParseReady = markdown.isBlank() ||
+        (parsedState?.markdown == markdown && parsedState?.effectiveHtml == effectiveHtml)
+    val blocks = parsedState?.blocks ?: emptyList()
+
+    var hasEverExpandedAll by remember {
+        mutableStateOf(blocks.size <= INITIAL_PREVIEW_BLOCKS && isCurrentParseReady)
+    }
+    var visibleCount by remember {
+        mutableIntStateOf(
+            if (previewFocusRequest != null || scrollState.value > 0) blocks.size
+            else minOf(blocks.size, INITIAL_PREVIEW_BLOCKS)
+        )
+    }
+
+    LaunchedEffect(blocks.size, previewFocusRequest != null) {
+        val total = blocks.size
+        if (total == 0) {
+            visibleCount = 0
+            return@LaunchedEffect
+        }
+        if (previewFocusRequest != null || hasEverExpandedAll || total <= INITIAL_PREVIEW_BLOCKS) {
+            visibleCount = total
+            if (isCurrentParseReady) hasEverExpandedAll = true
+            return@LaunchedEffect
+        }
+        var current = visibleCount.coerceIn(INITIAL_PREVIEW_BLOCKS, total)
+        visibleCount = current
+        if (scrollState.value == 0 && !scrollState.isScrollInProgress) {
+            withTimeoutOrNull(165L) {
+                snapshotFlow { scrollState.isScrollInProgress || scrollState.value > 0 }.first { it }
+            }
+        }
+        while (current < total) {
+            withFrameNanos { }
+            current = minOf(total, current + FRAME_EXPAND_STEP)
+            visibleCount = current
+        }
+        hasEverExpandedAll = true
+    }
+
+    val displayCount = if (previewFocusRequest != null || hasEverExpandedAll) {
+        blocks.size
+    } else {
+        visibleCount.coerceIn(0, blocks.size)
+    }
     val blockRects = remember(blocks) { arrayOfNulls<IntRange>(blocks.size) }
     var highlightBlockIdx by remember { mutableIntStateOf(-1) }
     val highlightAlpha = remember { Animatable(0f) }
 
-    LaunchedEffect(previewFocusRequest?.signal) {
+    val latestMarkdown by rememberUpdatedState(markdown)
+    val latestMutate by rememberUpdatedState(onMutateMarkdown)
+    val onToggleTask = remember {
+        { ordinal: Int -> latestMutate(SujiMarkdownParser.toggleTaskCheckbox(latestMarkdown, ordinal)) }
+    }
+    val onCommitImageWidth = remember {
+        { src: String, occ: Int, nextPct: Int? ->
+            latestMutate(SujiMarkdownParser.updateImageWidth(latestMarkdown, src, occ, nextPct))
+        }
+    }
+
+    LaunchedEffect(previewFocusRequest?.signal, isCurrentParseReady) {
         val req = previewFocusRequest ?: return@LaunchedEffect
-        initialBatchDone = true
+        if (!isCurrentParseReady) return@LaunchedEffect
+        hasEverExpandedAll = true
+        visibleCount = blocks.size
         if (blocks.isEmpty()) {
             onConsumePreviewFocus(req.signal)
             return@LaunchedEffect
         }
-        val anchor = locatePreviewBlockForCursor(markdown, blocks, req.cursorOffset)
+        val anchor = withContext(Dispatchers.Default) {
+            locatePreviewBlockForCursor(markdown, blocks, req.cursorOffset)
+        }
         withFrameNanos { }
         fun computeTarget(): Int {
             val range = blockRects.getOrNull(anchor.blockIndex)
@@ -282,17 +230,23 @@ internal fun MarkdownPreviewBody(
     Column(
         modifier = modifier
             .fillMaxWidth()
+            .onSizeChanged { sz ->
+                val innerPx = (sz.width - hPadPx).coerceAtLeast(0f)
+                if (innerPx > 0f) contentWidthDp = with(density) { innerPx.toDp().value.coerceAtLeast(160f) }
+            }
             .padding(horizontal = horizontalPadding)
             .padding(top = 12.dp, bottom = 104.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (blocks.isEmpty()) {
-            Text(
-                text = sujiString(R.string.tr_markdown_empty_hint),
-                fontSize = fontSizeSp.sp,
-                color = colors.inkGhost.copy(alpha = 0.7f),
-                modifier = Modifier.padding(top = 16.dp)
-            )
+            if (isCurrentParseReady) {
+                Text(
+                    text = sujiString(R.string.tr_markdown_empty_hint),
+                    fontSize = fontSizeSp.sp,
+                    color = colors.inkGhost.copy(alpha = 0.7f),
+                    modifier = Modifier.padding(top = 16.dp)
+                )
+            }
             return@Column
         }
 
@@ -331,8 +285,18 @@ internal fun MarkdownPreviewBody(
                     .then(glowMod)
             ) {
                 RenderMdBlock(
-                    block, markdown, fontSizeSp, dimCompletedMedia, selectedImageKey, dockHaze,
-                    resolveMediaFile, onSelectImageKey, onMutateMarkdown, onPreviewImageFullscreen, onAnnotateImage
+                    block = block,
+                    fontSizeSp = fontSizeSp,
+                    containerWidthDp = contentWidthDp,
+                    dimMedia = dimCompletedMedia,
+                    selectedImageKey = selectedImageKey,
+                    dockHaze = dockHaze,
+                    resolveMediaFile = resolveMediaFile,
+                    onSelectImageKey = onSelectImageKey,
+                    onToggleTask = onToggleTask,
+                    onCommitImageWidth = onCommitImageWidth,
+                    onPreviewImageFullscreen = onPreviewImageFullscreen,
+                    onAnnotateImage = onAnnotateImage
                 )
             }
         }
@@ -342,14 +306,15 @@ internal fun MarkdownPreviewBody(
 @Composable
 private fun RenderMdBlock(
     block: MdBlock,
-    markdown: String,
     fontSizeSp: Int,
+    containerWidthDp: Float,
     dimMedia: Boolean = false,
     selectedImageKey: String?,
     dockHaze: HazeState,
     resolveMediaFile: (String) -> File,
     onSelectImageKey: (String?) -> Unit,
-    onMutateMarkdown: (String) -> Unit,
+    onToggleTask: (Int) -> Unit,
+    onCommitImageWidth: (String, Int, Int?) -> Unit,
     onPreviewImageFullscreen: (String) -> Unit,
     onAnnotateImage: (String) -> Unit
 ) {
@@ -357,10 +322,7 @@ private fun RenderMdBlock(
     when (block) {
         is MdBlock.HeadingBlock -> {
             val scale = when (block.level) {
-                1 -> 1.48f
-                2 -> 1.28f
-                3 -> 1.14f
-                else -> 1.04f
+                1 -> 1.48f; 2 -> 1.28f; 3 -> 1.14f; else -> 1.04f
             }
             MarkdownRichInlineText(
                 inlines = block.inlines,
@@ -388,8 +350,9 @@ private fun RenderMdBlock(
         is MdBlock.QuoteBlock -> {
             MarkdownQuoteBlockView(block = block, bodySp = fontSizeSp, renderChildBlock = { child ->
                 RenderMdBlock(
-                    child, markdown, fontSizeSp, false, selectedImageKey, dockHaze,
-                    resolveMediaFile, onSelectImageKey, onMutateMarkdown, onPreviewImageFullscreen, onAnnotateImage
+                    child, fontSizeSp, (containerWidthDp - 13f).coerceAtLeast(160f), false,
+                    selectedImageKey, dockHaze, resolveMediaFile, onSelectImageKey,
+                    onToggleTask, onCommitImageWidth, onPreviewImageFullscreen, onAnnotateImage
                 )
             })
         }
@@ -397,13 +360,12 @@ private fun RenderMdBlock(
             MarkdownListEntryView(
                 entry = block,
                 bodySp = fontSizeSp,
-                onToggleTask = { ordinal ->
-                    onMutateMarkdown(SujiMarkdownParser.toggleTaskCheckbox(markdown, ordinal))
-                },
+                onToggleTask = onToggleTask,
                 renderChildBlock = { child, childDim ->
                     RenderMdBlock(
-                        child, markdown, fontSizeSp, dimMedia || childDim, selectedImageKey, dockHaze,
-                        resolveMediaFile, onSelectImageKey, onMutateMarkdown, onPreviewImageFullscreen, onAnnotateImage
+                        child, fontSizeSp, (containerWidthDp - 24f).coerceAtLeast(160f), dimMedia || childDim,
+                        selectedImageKey, dockHaze, resolveMediaFile, onSelectImageKey,
+                        onToggleTask, onCommitImageWidth, onPreviewImageFullscreen, onAnnotateImage
                     )
                 }
             )
@@ -416,12 +378,11 @@ private fun RenderMdBlock(
                 widthPercent = block.widthPercent,
                 selected = selectedImageKey == key,
                 dimmed = dimMedia,
+                containerWidthDp = containerWidthDp,
                 dockHaze = dockHaze,
                 resolveMediaFile = resolveMediaFile,
                 onSelectToggle = { onSelectImageKey(if (selectedImageKey == key) null else key) },
-                onCommitWidth = { nextPct ->
-                    onMutateMarkdown(SujiMarkdownParser.updateImageWidth(markdown, block.src, block.occurrenceIndex, nextPct))
-                },
+                onCommitWidth = { nextPct -> onCommitImageWidth(block.src, block.occurrenceIndex, nextPct) },
                 onPreviewFullscreen = { onSelectImageKey(null); onPreviewImageFullscreen(block.src) },
                 onAnnotate = { onSelectImageKey(null); onAnnotateImage(block.src) }
             )
@@ -433,15 +394,11 @@ private fun RenderMdBlock(
                 modifier = if (dimMedia) Modifier.alpha(0.55f) else Modifier
             )
         }
-        is MdBlock.TableData -> {
-            MarkdownTableBlockView(table = block, bodySp = fontSizeSp)
-        }
-        MdBlock.HorizontalRule -> {
-            HorizontalDivider(
-                color = colors.paperDeep.copy(alpha = 0.75f),
-                thickness = 0.9.dp,
-                modifier = Modifier.padding(vertical = 8.dp)
-            )
-        }
+        is MdBlock.TableData -> MarkdownTableBlockView(table = block, bodySp = fontSizeSp)
+        MdBlock.HorizontalRule -> HorizontalDivider(
+            color = colors.paperDeep.copy(alpha = 0.75f),
+            thickness = 0.9.dp,
+            modifier = Modifier.padding(vertical = 8.dp)
+        )
     }
 }

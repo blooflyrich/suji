@@ -13,6 +13,15 @@ object PlainHtmlCodec {
     private val BLOCKED_PAIRED = listOf(
         "script", "style", "iframe", "object", "embed", "form", "button", "template", "svg", "math", "video"
     )
+    private val BLOCKED_TAG_REGEXES: List<Pair<Regex, Regex>> = BLOCKED_PAIRED.map { tag ->
+        Regex("<$tag\\b[^>]*>[\\s\\S]*?</$tag\\s*>", RegexOption.IGNORE_CASE) to
+            Regex("</?$tag\\b[^>]*>", RegexOption.IGNORE_CASE)
+    }
+    private val LOOSE_CONTAINER_TAG_RE = Regex(
+        "</?(?:ul|ol|tbody|thead|table|tr|td|th)\\b[^>]*>",
+        RegexOption.IGNORE_CASE
+    )
+    private val SOURCE_TAG_RE = Regex("<source\\b([^>]*)>", RegexOption.IGNORE_CASE)
     private val IMG_TAG_RE = Regex("<img\\b([^>]*)/?>", RegexOption.IGNORE_CASE)
     private val AUDIO_TAG_RE = Regex("<audio\\b([^>]*)>(?:[\\s\\S]*?</audio>)?", RegexOption.IGNORE_CASE)
     private val ATTR_RE = Regex("""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
@@ -37,10 +46,10 @@ object PlainHtmlCodec {
     }
 
     fun sanitizeHtml(raw: String): String {
+        if (!raw.contains('<')) return raw
         var out = raw
-        for (tag in BLOCKED_PAIRED) {
-            out = out.replace(Regex("<$tag\\b[^>]*>[\\s\\S]*?</$tag\\s*>", RegexOption.IGNORE_CASE), "")
-            out = out.replace(Regex("</?$tag\\b[^>]*>", RegexOption.IGNORE_CASE), "")
+        for ((pairedRe, singleRe) in BLOCKED_TAG_REGEXES) {
+            out = out.replace(pairedRe, "").replace(singleRe, "")
         }
         return out
     }
@@ -147,9 +156,7 @@ object PlainHtmlCodec {
     }
 
     private fun appendLooseHtml(fragment: String, out: MutableList<PlainBlock>) {
-        val stripped = fragment
-            .replace(Regex("</?(?:ul|ol|tbody|thead|table|tr|td|th)\\b[^>]*>", RegexOption.IGNORE_CASE), "")
-            .trim()
+        val stripped = fragment.replace(LOOSE_CONTAINER_TAG_RE, "").trim()
         if (stripped.isEmpty()) return
         val (text, spans) = parseInlineHtml(stripped)
         if (text.isNotBlank()) {
@@ -174,7 +181,7 @@ object PlainHtmlCodec {
         val attrs = parseAttrs(m.groupValues[1])
         var src = (attrs["data-floral-src"] ?: attrs["src"])?.trim().orEmpty()
         if (src.isEmpty()) {
-            val sourceMatch = Regex("<source\\b([^>]*)>", RegexOption.IGNORE_CASE).find(tag)
+            val sourceMatch = SOURCE_TAG_RE.find(tag)
             if (sourceMatch != null) {
                 val sa = parseAttrs(sourceMatch.groupValues[1])
                 src = (sa["data-floral-src"] ?: sa["src"])?.trim().orEmpty()
@@ -328,7 +335,9 @@ object PlainHtmlCodec {
             } else null
         }
         if (validSpans.isEmpty()) {
-            return escapeHtml(text).replace("\n", "<br>")
+            val sb = StringBuilder(text.length)
+            PlainHtmlTextUtils.appendEscaped(sb, text, 0, text.length, escapeQuotes = false, breakNewlines = true)
+            return sb.toString()
         }
 
         val cuts = sortedSetOf(0, text.length)
@@ -353,7 +362,7 @@ object PlainHtmlCodec {
                     sb.append("<${tagFor(sp.format)}>")
                 }
             }
-            sb.append(escapeHtml(text.substring(a, b)).replace("\n", "<br>"))
+            PlainHtmlTextUtils.appendEscaped(sb, text, a, b, escapeQuotes = false, breakNewlines = true)
             for (sp in active.asReversed()) {
                 sb.append("</${tagFor(sp.format)}>")
             }
@@ -370,52 +379,18 @@ object PlainHtmlCodec {
         InlineFormat.LINK -> "a"
     }
 
-    fun escapeHtml(s: String): String = s
-        .replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
+    fun escapeHtml(s: String): String = PlainHtmlTextUtils.escapeHtml(s)
 
-    fun escapeAttr(s: String): String = escapeHtml(s).replace("\"", "&quot;")
+    fun escapeAttr(s: String): String = PlainHtmlTextUtils.escapeAttr(s)
 
-    fun decodeEntities(s: String): String = s
-        .replace("&nbsp;", " ")
-        .replace("&quot;", "\"")
-        .replace("&#39;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&amp;", "&")
+    fun decodeEntities(s: String): String = PlainHtmlTextUtils.decodeEntities(s)
 
-    /** 文本编辑后自动维护行内样式区间偏移，防止光标编辑造成样式错位（同步保留 `linkUrl`）。 */
+    /** 文本编辑后自动维护行内样式区间偏移，防止光标编辑造成样式错位（同步保留 `linkUrl`，无变化返回原列表）。 */
     fun adjustSpansForTextChange(
         oldText: String,
         newText: String,
         spans: List<InlineSpan>
-    ): List<InlineSpan> {
-        if (spans.isEmpty() || oldText == newText) return spans
-        var prefix = 0
-        val minLen = minOf(oldText.length, newText.length)
-        while (prefix < minLen && oldText[prefix] == newText[prefix]) prefix++
-        var oldSuffix = oldText.length
-        var newSuffix = newText.length
-        while (oldSuffix > prefix && newSuffix > prefix && oldText[oldSuffix - 1] == newText[newSuffix - 1]) {
-            oldSuffix--
-            newSuffix--
-        }
-        val delta = newText.length - oldText.length
-        return spans.mapNotNull { span ->
-            val s = when {
-                span.start <= prefix -> span.start
-                span.start >= oldSuffix -> (span.start + delta).coerceIn(0, newText.length)
-                else -> prefix
-            }
-            val e = when {
-                span.end <= prefix -> span.end
-                span.end >= oldSuffix -> (span.end + delta).coerceIn(0, newText.length)
-                else -> newSuffix
-            }
-            if (e > s) span.copy(start = s, end = e) else null
-        }
-    }
+    ): List<InlineSpan> = PlainHtmlTextUtils.adjustSpansForTextChange(oldText, newText, spans)
 
     fun toggleSpanFormat(
         spans: List<InlineSpan>,

@@ -6,17 +6,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -28,16 +23,22 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
+import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 
@@ -75,7 +77,7 @@ import com.suji.notes.ui.theme.LocalSujiFontFamily
 @Composable
 internal fun PlainTextBlockRow(
     block: PlainBlock.Text,
-    value: TextFieldValue,
+    valueState: State<TextFieldValue>,
     fontSizeSp: Int,
     orderedIndex: Int,
     isOnlyEmptyBlock: Boolean,
@@ -89,21 +91,30 @@ internal fun PlainTextBlockRow(
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
     val density = LocalDensity.current
-    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val value = valueState.value
+    val imeInsets = WindowInsets.ime
     val comfortMarginPx = with(density) { 32.dp.toPx() }
     val bringIntoView = remember { BringIntoViewRequester() }
     var textLayout by remember { mutableStateOf<TextLayoutResult?>(null) }
 
-    LaunchedEffect(isFocused, imeBottomPx, value.selection, textLayout) {
-        if (isFocused && imeBottomPx > 0) {
-            val rect = textLayout?.let { layout ->
-                runCatching { layout.getCursorRect(value.selection.end.coerceIn(0, value.text.length)) }.getOrNull()
+    // 仅当前获焦块收集单一 snapshotFlow，避免未聚焦块与组合期 120Hz 读取 IME 高度（铁律 #7/#24）
+    if (isFocused) {
+        LaunchedEffect(imeInsets, density, comfortMarginPx, valueState) {
+            snapshotFlow {
+                val v = valueState.value
+                Triple(imeInsets.getBottom(density), v.selection, textLayout)
+            }.collect { (imePx, sel, layout) ->
+                if (imePx <= 0) return@collect
+                val len = valueState.value.text.length
+                val rect = layout?.let { l ->
+                    runCatching { l.getCursorRect(sel.end.coerceIn(0, len)) }.getOrNull()
+                }
+                val padded = rect?.copy(
+                    top = (rect.top - comfortMarginPx).coerceAtLeast(0f),
+                    bottom = rect.bottom + comfortMarginPx
+                )
+                runCatching { bringIntoView.bringIntoView(padded) }
             }
-            val padded = rect?.copy(
-                top = (rect.top - comfortMarginPx).coerceAtLeast(0f),
-                bottom = rect.bottom + comfortMarginPx
-            )
-            runCatching { bringIntoView.bringIntoView(padded) }
         }
     }
 
@@ -131,12 +142,28 @@ internal fun PlainTextBlockRow(
         }?.linkUrl
     }
 
+    val quoteBarMod = if (block.kind == TextBlockKind.QUOTE) {
+        val barColor = colors.accent.copy(alpha = 0.58f)
+        Modifier
+            .drawBehind {
+                val barW = 3.dp.toPx()
+                val r = 2.dp.toPx()
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset.Zero,
+                    size = Size(barW, size.height),
+                    cornerRadius = CornerRadius(r, r)
+                )
+            }
+            .padding(start = 13.dp)
+    } else Modifier
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(if (block.kind == TextBlockKind.QUOTE) Modifier.height(IntrinsicSize.Min) else Modifier)
-                .padding(vertical = if (block.kind == TextBlockKind.H1 || block.kind == TextBlockKind.H2) 4.dp else 1.5.dp),
+                .padding(vertical = if (block.kind == TextBlockKind.H1 || block.kind == TextBlockKind.H2) 4.dp else 1.5.dp)
+                .then(quoteBarMod),
             verticalAlignment = Alignment.Top
         ) {
             PlainBlockLeadingDecoration(kind = block.kind, orderedIndex = orderedIndex, style = style)
@@ -178,16 +205,6 @@ internal fun PlainTextBlockRow(
 private fun PlainBlockLeadingDecoration(kind: TextBlockKind, orderedIndex: Int, style: TextStyle) {
     val colors = LocalSujiColors.current
     when (kind) {
-        TextBlockKind.QUOTE -> {
-            Box(
-                modifier = Modifier
-                    .width(3.dp)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(2.dp))
-                    .background(colors.accent.copy(alpha = 0.58f))
-            )
-            Spacer(Modifier.width(10.dp))
-        }
         TextBlockKind.BULLET -> {
             Text(
                 text = "•",
@@ -209,6 +226,7 @@ private fun PlainBlockLeadingDecoration(kind: TextBlockKind, orderedIndex: Int, 
 @Composable
 private fun ActivePlainLinkChip(url: String) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     val uriHandler = LocalUriHandler.current
     Row(
         modifier = Modifier
@@ -217,15 +235,14 @@ private fun ActivePlainLinkChip(url: String) {
             .background(colors.accentMist.copy(alpha = 0.72f))
             .border(0.6.dp, colors.accent.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
             .clickable { runCatching { uriHandler.openUri(url) } }
-            .padding(horizontal = 8.dp, vertical = 4.dp),
+            .padding(horizontal = 8.dp, vertical = 3.5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         Icon(Icons.AutoMirrored.Rounded.OpenInNew, null, tint = colors.accent, modifier = Modifier.size(12.dp))
         Text(
             text = url,
-            fontSize = 11.sp,
-            color = colors.accent,
+            style = sujiTightTextStyle(fontFamily, 11.sp, 12.sp, colors.accent),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 220.dp)

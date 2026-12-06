@@ -31,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -53,6 +54,8 @@ import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -63,6 +66,7 @@ import dev.chrisbanes.haze.hazeEffect
  * - 仅在弹出软键盘编辑时浮现于键盘正上方（日常阅读零杂栏）；
  * - 录音与插图前置至高频黄金位，右侧固定「完成」竹青胶囊一键收键保存。
  */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun EditorImeFormatToolbar(
     isPlain: Boolean,
@@ -79,25 +83,29 @@ fun EditorImeFormatToolbar(
     modifier: Modifier = Modifier
 ) {
     val density = LocalDensity.current
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
     if (!imeVisible) return
 
     val colors = LocalSujiColors.current
     val barBg = if (colors.isDark) colors.paperWarm.copy(alpha = 0.86f) else colors.cloud.copy(alpha = 0.88f)
+    val hazeStyle = remember(colors.paper, barBg) {
+        HazeStyle(
+            backgroundColor = colors.paper,
+            tint = HazeTint(barBg),
+            blurRadius = 18.dp,
+            noiseFactor = 0f
+        )
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.ime)
-            .hazeEffect(
-                state = dockHaze,
-                style = HazeStyle(
-                    backgroundColor = colors.paper,
-                    tint = HazeTint(barBg),
-                    blurRadius = 18.dp,
-                    noiseFactor = 0.01f
-                )
-            )
+            .hazeEffect(state = dockHaze) {
+                style = hazeStyle
+                inputScale = HazeInputScale.Fixed(0.45f)
+            }
     ) {
         HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.45f), thickness = 0.6.dp)
         Row(
@@ -219,13 +227,19 @@ private fun ImeTextKey(
             .padding(horizontal = 8.dp),
         contentAlignment = Alignment.Center
     ) {
+        val fontFamily = LocalSujiFontFamily.current
         Text(
             text = label,
-            fontSize = 12.5.sp,
-            fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium,
-            fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
-            textDecoration = decor,
-            color = colors.inkSoft,
+            style = sujiTightTextStyle(
+                fontFamily = fontFamily,
+                fontSize = 12.5.sp,
+                lineHeight = 14.sp,
+                color = colors.inkSoft,
+                fontWeight = if (bold) FontWeight.Bold else FontWeight.Medium
+            ).copy(
+                fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal,
+                textDecoration = decor
+            ),
             maxLines = 1,
             softWrap = false
         )

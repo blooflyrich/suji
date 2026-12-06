@@ -19,11 +19,27 @@ object SujiBridge {
 
     private val _events = MutableSharedFlow<CoreEvent>(extraBufferCapacity = 64)
     val events: SharedFlow<CoreEvent> = _events.asSharedFlow()
+    private val suppressNotesChangedOnThread = ThreadLocal<Boolean>()
+
+    /** 仅屏蔽当前 JNI 调用线程同步回抛的 `notes-changed` 回声，绝不影响 Tokio 后台同步线程的远端事件。 */
+    internal inline fun <T> withLocalNotesChangedSuppressed(block: () -> T): T {
+        val prev = suppressNotesChangedOnThread.get()
+        suppressNotesChangedOnThread.set(true)
+        return try {
+            block()
+        } finally {
+            if (prev == true) suppressNotesChangedOnThread.set(true)
+            else suppressNotesChangedOnThread.remove()
+        }
+    }
 
     val eventCallback: CoreEventCallback = object : CoreEventCallback {
         override fun onCoreEvent(event: String, payload: String) {
             val parsed = when (event) {
-                "notes-changed" -> CoreEvent.NotesChanged
+                "notes-changed" -> {
+                    if (suppressNotesChangedOnThread.get() == true) return
+                    CoreEvent.NotesChanged
+                }
                 "sync-started" -> CoreEvent.SyncStarted
                 "sync-progress" -> CoreEvent.SyncProgress(payload)
                 "sync-peers-changed" -> CoreEvent.SyncPeersChanged

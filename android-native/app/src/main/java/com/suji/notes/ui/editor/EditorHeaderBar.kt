@@ -70,7 +70,7 @@ import dev.chrisbanes.haze.HazeState
 fun EditorMetaHeader(
     title: String,
     updatedAt: String,
-    wordCount: Int,
+    readWordCount: () -> Int,
     category: String,
     pinned: Boolean,
     privacy: String,
@@ -154,15 +154,10 @@ fun EditorMetaHeader(
                     maxLines = 1,
                     softWrap = false
                 )
-                Text("·", fontSize = 10.sp, color = colors.inkGhost.copy(alpha = 0.5f))
-                Text(
-                    text = sujiString(R.string.tr_common_word_count, wordCount),
-                    style = sujiTightTextStyle(FontFamily.Monospace, 10.5.sp, 14.sp, colors.inkGhost),
-                    maxLines = 1,
-                    softWrap = false
-                )
+                Text("·", style = sujiTightTextStyle(fontFamily, 10.sp, 12.sp, colors.inkGhost.copy(alpha = 0.5f)))
+                EditorWordCountText(readWordCount = readWordCount, color = colors.inkGhost)
                 if (category.isNotBlank()) {
-                    Text("·", fontSize = 10.sp, color = colors.inkGhost.copy(alpha = 0.5f))
+                    Text("·", style = sujiTightTextStyle(fontFamily, 10.sp, 12.sp, colors.inkGhost.copy(alpha = 0.5f)))
                     Text(
                         text = category.substringAfterLast('/'),
                         style = sujiTightTextStyle(fontFamily, 10.5.sp, 14.sp, colors.inkFaint),
@@ -213,6 +208,16 @@ fun EditorMetaHeader(
                 .padding(horizontal = hPad)
         )
     }
+}
+
+@Composable
+private fun EditorWordCountText(readWordCount: () -> Int, color: Color) {
+    Text(
+        text = sujiString(R.string.tr_common_word_count, readWordCount()),
+        style = sujiTightTextStyle(FontFamily.Monospace, 10.5.sp, 14.sp, color),
+        maxLines = 1,
+        softWrap = false
+    )
 }
 
 @Composable
@@ -320,8 +325,9 @@ fun EditorPrivacyBottomSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("隐私保护方式", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = colors.inkSoft)
-                        Text("跨端同步生效", fontSize = 10.5.sp, color = colors.inkGhost)
+                        val fontFamily = LocalSujiFontFamily.current
+                        Text("隐私保护方式", style = sujiTightTextStyle(fontFamily, 12.5.sp, 15.sp, colors.inkSoft, FontWeight.SemiBold))
+                        Text("跨端同步生效", style = sujiTightTextStyle(fontFamily, 10.5.sp, 12.sp, colors.inkGhost))
                     }
                     PrivacyOptionCard("公开显示", "常规笔记，列表与搜索正常展示", currentPrivacy == "") {
                         onDismiss(); if (currentPrivacy != "") onSelectPrivacy("")

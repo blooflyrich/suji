@@ -7,15 +7,11 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -32,11 +28,18 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
@@ -61,8 +64,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
+import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * 将 `List<MdInline>` 渲染为原生 `AnnotatedString` + 行内 JLaTeXMath 公式（零 WebView、原生可点超链接）。
@@ -82,7 +88,45 @@ fun MarkdownRichInlineText(
     val fontFamily = LocalSujiFontFamily.current
     val density = LocalDensity.current
 
-    val (annotated, inlineMap) = remember(inlines, colors, fontSize, color, forceStrike) {
+    val hasInlineMath = remember(inlines) { inlines.any { it is MdInline.InlineMath } }
+    val mathTextSizePx = with(density) { fontSize.toPx() * 1.06f }
+    val inkArgb = colors.ink.toArgb()
+    val cachedInlineMath = remember(inlines, mathTextSizePx, inkArgb, hasInlineMath) {
+        if (!hasInlineMath) emptyMap()
+        else buildMap<String, ImageBitmap> {
+            for (item in inlines) {
+                if (item is MdInline.InlineMath && item.latex !in this) {
+                    LatexBitmapCache.getCached(item.latex, mathTextSizePx, inkArgb, centered = false)
+                        ?.let { put(item.latex, it) }
+                }
+            }
+        }
+    }
+    val inlineMathBitmaps by produceState(
+        initialValue = cachedInlineMath,
+        inlines, mathTextSizePx, inkArgb, hasInlineMath, cachedInlineMath
+    ) {
+        value = cachedInlineMath
+        if (!hasInlineMath) return@produceState
+        val missing = inlines.asSequence()
+            .filterIsInstance<MdInline.InlineMath>()
+            .map { it.latex }
+            .distinct()
+            .filter { it !in cachedInlineMath }
+            .toList()
+        if (missing.isEmpty()) return@produceState
+        val rendered = withContext(Dispatchers.Default) {
+            buildMap<String, ImageBitmap> {
+                for (tex in missing) {
+                    LatexBitmapCache.renderSync(tex, mathTextSizePx, inkArgb, centered = false)
+                        ?.let { put(tex, it) }
+                }
+            }
+        }
+        if (rendered.isNotEmpty()) value = cachedInlineMath + rendered
+    }
+
+    val (annotated, inlineMap) = remember(inlines, colors, fontSize, color, forceStrike, inlineMathBitmaps) {
         val map = LinkedHashMap<String, InlineTextContent>()
         var mathIdx = 0
         val text = buildAnnotatedString {
@@ -90,13 +134,7 @@ fun MarkdownRichInlineText(
                 when (item) {
                     is MdInline.InlineMath -> {
                         val id = "im_${mathIdx++}"
-                        val textSizePx = with(density) { fontSize.toPx() * 1.06f }
-                        val bmp = LatexBitmapCache.renderAndroidBitmapSync(
-                            latex = item.latex,
-                            textSizePx = textSizePx,
-                            colorArgb = colors.ink.toArgb(),
-                            centered = false
-                        )
+                        val bmp = inlineMathBitmaps[item.latex]
                         val wSp = if (bmp != null) with(density) { (bmp.width.toDp().value + 4f).sp } else (item.latex.length * fontSize.value * 0.65f).sp
                         val hSp = if (bmp != null) with(density) { (bmp.height.toDp().value + 2f).sp } else (fontSize.value * 1.35f).sp
                         map[id] = InlineTextContent(
@@ -110,7 +148,8 @@ fun MarkdownRichInlineText(
                                 latex = item.latex,
                                 color = colors.ink,
                                 fontSize = fontSize,
-                                isDisplayBlock = false
+                                isDisplayBlock = false,
+                                preloadedBitmap = bmp
                             )
                         }
                         appendInlineContent(id, "$${item.latex}$")
@@ -201,30 +240,32 @@ fun MarkdownQuoteBlockView(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                 Icon(icon, null, tint = accent, modifier = Modifier.size(14.dp))
-                Text(title, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = accent)
+                Text(title, style = sujiTightTextStyle(LocalSujiFontFamily.current, 12.sp, 13.sp, accent, FontWeight.SemiBold))
             }
             block.children.forEach { renderChildBlock(it) }
         }
         return
     }
 
-    Row(
+    val barColor = colors.accent.copy(alpha = 0.58f)
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .height(IntrinsicSize.Min)
             .padding(vertical = 5.dp)
+            .drawBehind {
+                val barW = 3.dp.toPx()
+                val r = 2.dp.toPx()
+                drawRoundRect(
+                    color = barColor,
+                    topLeft = Offset.Zero,
+                    size = Size(barW, size.height),
+                    cornerRadius = CornerRadius(r, r)
+                )
+            }
+            .padding(start = 13.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Box(
-            modifier = Modifier
-                .width(3.dp)
-                .fillMaxHeight()
-                .clip(RoundedCornerShape(2.dp))
-                .background(colors.accent.copy(alpha = 0.58f))
-        )
-        Spacer(Modifier.width(10.dp))
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            block.children.forEach { renderChildBlock(it) }
-        }
+        block.children.forEach { renderChildBlock(it) }
     }
 }
 

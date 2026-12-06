@@ -31,7 +31,6 @@ import org.commonmark.node.StrongEmphasis
 import org.commonmark.node.Text
 import org.commonmark.node.ThematicBreak
 import org.commonmark.parser.Parser
-import java.net.URLDecoder
 import kotlin.math.roundToInt
 
 enum class TableAlign { LEFT, CENTER, RIGHT }
@@ -113,10 +112,15 @@ object SujiMarkdownParser {
         "<img\\b([^>]*)/?>|<audio\\b[^>]*>(?:[\\s\\S]*?</audio>)?",
         RegexOption.IGNORE_CASE
     )
-    private val ATTR_RE = Regex("""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*(?:=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
     private val STYLE_WIDTH_RE = Regex("""width\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*%""", RegexOption.IGNORE_CASE)
     private val INLINE_MATH_TOKEN_RE = Regex("""SUJIINLINEMATHTOKEN(\d+)END""")
     private val BARE_URL_RE = Regex("""https?://[^\s<>()\[\]"']+""")
+    private val ALERT_PREFIX_RE = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*""", RegexOption.IGNORE_CASE)
+    private val HTML_BR_RE = Regex("<br\\s*/?>", RegexOption.IGNORE_CASE)
+    private val HTML_TAG_STRIP_RE = Regex("<[^>]+>")
+    private val SLUG_STRIP_RE = Regex("""[^\p{L}\p{N}\s-]""")
+    private val SLUG_WS_RE = Regex("""\s+""")
+    private const val URL_TRAILING_PUNCT = ".,;:!?)]。，；！？"
 
     fun parse(markdown: String, renderHtml: Boolean = true): List<MdBlock> {
         if (markdown.isBlank()) return emptyList()
@@ -124,8 +128,8 @@ object SujiMarkdownParser {
         // 1. 先提取块级 $$...$$ 与行内 $...$（避开围栏代码与反引号行内代码），彻底保护 LaTeX 不受 CommonMark 转义/斜体破坏
         val mathBlocks = mutableMapOf<String, String>()
         val inlineMaths = mutableMapOf<Int, String>()
-        val afterBlocks = extractDisplayMathBlocks(markdown, mathBlocks)
-        val preprocessed = extractInlineMathTokens(afterBlocks, inlineMaths)
+        val afterBlocks = MarkdownMathAndMutations.extractDisplayMathBlocks(markdown, mathBlocks)
+        val preprocessed = MarkdownMathAndMutations.extractInlineMathTokens(afterBlocks, inlineMaths)
 
         val doc = parser.parse(preprocessed)
         val out = mutableListOf<MdBlock>()
@@ -133,7 +137,7 @@ object SujiMarkdownParser {
         var taskCounter = 0
 
         fun nextImgOcc(src: String): Int {
-            val key = normalizeMediaSrcKey(src)
+            val key = MarkdownMathAndMutations.normalizeMediaSrcKey(src)
             val c = imgCounts[key] ?: 0
             imgCounts[key] = c + 1
             return c
@@ -150,6 +154,10 @@ object SujiMarkdownParser {
             target: MutableList<MdInline>
         ) {
             if (text.isEmpty()) return
+            if (inlineMaths.isEmpty()) {
+                emitAutoLinkedText(text, bold, italic, strike, underline, highlight, link, target)
+                return
+            }
             var cursor = 0
             for (m in INLINE_MATH_TOKEN_RE.findAll(text)) {
                 if (m.range.first > cursor) {
@@ -477,8 +485,7 @@ object SujiMarkdownParser {
                     val firstPara = children.firstOrNull() as? MdBlock.ParagraphBlock
                     val firstRun = firstPara?.inlines?.firstOrNull() as? MdInline.TextRun
                     if (firstRun != null) {
-                        val m = Regex("""^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)]\s*""", RegexOption.IGNORE_CASE)
-                            .find(firstRun.text)
+                        val m = ALERT_PREFIX_RE.find(firstRun.text)
                         if (m != null) {
                             alertType = m.groupValues[1].uppercase()
                             val stripped = firstRun.text.removeRange(m.range).trimStart()
@@ -599,7 +606,7 @@ object SujiMarkdownParser {
             }
             var url = m.value
             val trimmedSuffix = StringBuilder()
-            while (url.isNotEmpty() && url.last() in charArrayOf('.', ',', ';', ':', '!', '?', ')', ']', '。', '，', '；', '！', '？')) {
+            while (url.isNotEmpty() && URL_TRAILING_PUNCT.indexOf(url.last()) >= 0) {
                 trimmedSuffix.insert(0, url.last())
                 url = url.dropLast(1)
             }
@@ -648,8 +655,8 @@ object SujiMarkdownParser {
     }
 
     private fun stripHtmlTags(raw: String): String =
-        raw.replace(Regex("<br\\s*/?>", RegexOption.IGNORE_CASE), "\n")
-            .replace(Regex("<[^>]+>"), "")
+        raw.replace(HTML_BR_RE, "\n")
+            .replace(HTML_TAG_STRIP_RE, "")
             .replace("&nbsp;", " ")
             .replace("&amp;", "&")
             .replace("&lt;", "<")
@@ -657,153 +664,6 @@ object SujiMarkdownParser {
             .replace("&quot;", "\"")
             .replace("&#39;", "'")
             .trim()
-
-    private fun extractDisplayMathBlocks(markdown: String, outMap: MutableMap<String, String>): String {
-        val lines = markdown.split("\n")
-        val sb = StringBuilder()
-        var inFence: Char? = null
-        var inMath = false
-        val mathBuf = StringBuilder()
-        var idx = 0
-
-        for (i in lines.indices) {
-            val line = lines[i]
-            val trimmed = line.trim()
-            if (!inMath) {
-                val fence = Regex("^\\s*(```+|~~~+)").find(line)
-                if (fence != null) {
-                    val ch = fence.groupValues[1][0]
-                    inFence = if (inFence == null) ch else if (inFence == ch) null else inFence
-                    sb.append(line).append('\n')
-                    continue
-                }
-            }
-            if (inFence != null) {
-                sb.append(line).append('\n')
-                continue
-            }
-
-            if (!inMath && trimmed.startsWith("$$") && trimmed.endsWith("$$") && trimmed.length > 4) {
-                val inner = trimmed.substring(2, trimmed.length - 2).trim()
-                val token = "SUJIMATHBLOCKTOKEN${idx++}END"
-                outMap[token] = inner
-                sb.append('\n').append(token).append("\n\n")
-                continue
-            }
-
-            if (trimmed == "$$") {
-                if (!inMath) {
-                    inMath = true
-                    mathBuf.clear()
-                } else {
-                    inMath = false
-                    val token = "SUJIMATHBLOCKTOKEN${idx++}END"
-                    outMap[token] = mathBuf.toString().trim()
-                    sb.append('\n').append(token).append("\n\n")
-                }
-                continue
-            }
-
-            if (inMath) {
-                if (mathBuf.isNotEmpty()) mathBuf.append('\n')
-                mathBuf.append(line)
-            } else {
-                sb.append(line).append('\n')
-            }
-        }
-
-        if (inMath && mathBuf.isNotEmpty()) {
-            sb.append("$$\n").append(mathBuf)
-        }
-        return sb.toString()
-    }
-
-    /**
-     * 在 CommonMark 解析前保护行内 `$...$` 数学公式，避免 `_` / `*` / `\{` 被拆成斜体或去转义；
-     * 严格跳过围栏代码块与反引号行内代码。
-     */
-    private fun extractInlineMathTokens(markdown: String, outMap: MutableMap<Int, String>): String {
-        if (!markdown.contains('$')) return markdown
-        val lines = markdown.split("\n")
-        val sb = StringBuilder(markdown.length)
-        var inFence: Char? = null
-        var nextId = 0
-
-        for (li in lines.indices) {
-            val line = lines[li]
-            val fence = Regex("^\\s*(```+|~~~+)").find(line)
-            if (fence != null) {
-                val ch = fence.groupValues[1][0]
-                inFence = if (inFence == null) ch else if (inFence == ch) null else inFence
-                sb.append(line)
-                if (li < lines.lastIndex) sb.append('\n')
-                continue
-            }
-            if (inFence != null || !line.contains('$')) {
-                sb.append(line)
-                if (li < lines.lastIndex) sb.append('\n')
-                continue
-            }
-
-            // 逐字符扫描：跳过 `code` 行内代码与转义 `\$`
-            var i = 0
-            val len = line.length
-            while (i < len) {
-                val ch = line[i]
-                if (ch == '`') {
-                    var tickCount = 0
-                    while (i + tickCount < len && line[i + tickCount] == '`') tickCount++
-                    val closeIdx = line.indexOf("`".repeat(tickCount), i + tickCount)
-                    if (closeIdx >= 0) {
-                        sb.append(line, i, closeIdx + tickCount)
-                        i = closeIdx + tickCount
-                    } else {
-                        sb.append(line, i, i + tickCount)
-                        i += tickCount
-                    }
-                    continue
-                }
-                if (ch == '\\' && i + 1 < len && line[i + 1] == '$') {
-                    sb.append(line, i, i + 2)
-                    i += 2
-                    continue
-                }
-                if (ch == '$' && (i + 1 >= len || line[i + 1] != '$')) {
-                    // 寻找同行闭合的未转义单 `$`
-                    var j = i + 1
-                    var found = -1
-                    while (j < len) {
-                        if (line[j] == '\\') {
-                            j += 2
-                            continue
-                        }
-                        if (line[j] == '$' && (j + 1 >= len || line[j + 1] != '$')) {
-                            found = j
-                            break
-                        }
-                        j++
-                    }
-                    if (found > i + 1) {
-                        val expr = line.substring(i + 1, found)
-                        // 避免误伤纯货币表达（如 `$100 and $200`：首尾不能全是空白且不能以空白开头+数字货币模式）
-                        val trimmedExpr = expr.trim()
-                        val looksLikePricePair = expr.first() == ' ' || expr.last() == ' '
-                        if (trimmedExpr.isNotEmpty() && !looksLikePricePair) {
-                            val id = nextId++
-                            outMap[id] = trimmedExpr
-                            sb.append("SUJIINLINEMATHTOKEN").append(id).append("END")
-                            i = found + 1
-                            continue
-                        }
-                    }
-                }
-                sb.append(ch)
-                i++
-            }
-            if (li < lines.lastIndex) sb.append('\n')
-        }
-        return sb.toString()
-    }
 
     private fun extractPlainRaw(node: Node): String {
         val sb = StringBuilder()
@@ -850,15 +710,7 @@ object SujiMarkdownParser {
         }
     }
 
-    private fun parseAttrs(raw: String): Map<String, String> {
-        val map = linkedMapOf<String, String>()
-        for (m in ATTR_RE.findAll(raw)) {
-            val k = m.groupValues[1].lowercase()
-            val v = m.groupValues[2].ifEmpty { m.groupValues[3].ifEmpty { m.groupValues[4] } }
-            map[k] = v
-        }
-        return map
-    }
+    private fun parseAttrs(raw: String): Map<String, String> = MarkdownMathAndMutations.parseAttrs(raw)
 
     private fun findTaskMarker(item: ListItem): TaskListItemMarker? {
         var c = item.firstChild
@@ -872,95 +724,16 @@ object SujiMarkdownParser {
         return null
     }
 
-    private fun normalizeMediaSrcKey(src: String): String {
-        val t = src.trim()
-        return if (t.contains('%')) runCatching { URLDecoder.decode(t, "UTF-8") }.getOrDefault(t) else t
-    }
-
     private fun slugifyHeading(raw: String): String =
         raw.trim().lowercase()
-            .replace(Regex("""[^\p{L}\p{N}\s-]"""), "")
-            .replace(Regex("""\s+"""), "-")
+            .replace(SLUG_STRIP_RE, "")
+            .replace(SLUG_WS_RE, "-")
 
     /** 1:1 复刻任务勾选切换：同时覆盖引用块 `> - [ ]` 与 `1) [ ]` 列表，消除序数错位。 */
-    fun toggleTaskCheckbox(markdown: String, taskOrdinal: Int): String {
-        val lines = markdown.split("\n").toMutableList()
-        var inFence: Char? = null
-        var seen = 0
-        val taskRe = Regex("""^(\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[)([ xX])(\]\s*)""")
-        for (i in lines.indices) {
-            val line = lines[i]
-            val fence = Regex("^\\s*(```+|~~~+)").find(line)
-            if (fence != null) {
-                val ch = fence.groupValues[1][0]
-                inFence = if (inFence == null) ch else if (inFence == ch) null else inFence
-                continue
-            }
-            if (inFence != null) continue
-            val m = taskRe.find(line) ?: continue
-            if (seen == taskOrdinal) {
-                val nextMark = if (m.groupValues[2].equals("x", ignoreCase = true)) " " else "x"
-                lines[i] = line.replaceRange(m.range, "${m.groupValues[1]}$nextMark${m.groupValues[3]}")
-                return lines.joinToString("\n")
-            }
-            seen++
-        }
-        return markdown
-    }
+    fun toggleTaskCheckbox(markdown: String, taskOrdinal: Int): String =
+        MarkdownMathAndMutations.toggleTaskCheckbox(markdown, taskOrdinal)
 
     /** 1:1 复刻 `imageResize.ts`：区分显式 `width="100%"` 与自适应 `null`（`![alt](src)`），并支持 URL 解码匹配。 */
-    fun updateImageWidth(markdown: String, targetSrc: String, occurrence: Int, widthPercent: Int?): String {
-        val lines = markdown.split("\n").toMutableList()
-        var inFence: Char? = null
-        var seen = 0
-        val normTarget = normalizeMediaSrcKey(targetSrc)
-        val tokenRe = Regex("""!\[([^\]]*)\]\((?:<([^>]+)>|([^)\s]+))(?:\s+"[^"]*")?\)|<img\b[^>]*>""", RegexOption.IGNORE_CASE)
-
-        for (i in lines.indices) {
-            val line = lines[i]
-            val fence = Regex("^\\s*(```+|~~~+)").find(line)
-            if (fence != null) {
-                val ch = fence.groupValues[1][0]
-                inFence = if (inFence == null) ch else if (inFence == ch) null else inFence
-                continue
-            }
-            if (inFence != null) continue
-
-            for (m in tokenRe.findAll(line)) {
-                val raw = m.value
-                val isMd = raw.startsWith("![")
-                val src = if (isMd) {
-                    m.groupValues[2].ifEmpty { m.groupValues[3] }
-                } else {
-                    val attrs = parseAttrs(raw.removePrefix("<img").removeSuffix("/>").removeSuffix(">"))
-                    attrs["data-floral-image"] ?: attrs["data-floral-src"] ?: attrs["src"] ?: ""
-                }
-                if (normalizeMediaSrcKey(src) == normTarget) {
-                    if (seen == occurrence) {
-                        val alt = if (isMd) m.groupValues[1] else {
-                            parseAttrs(raw)["alt"].orEmpty()
-                        }
-                        val replacement = if (widthPercent == null) {
-                            val effectiveSrc = src.ifBlank { targetSrc }
-                            val dest = if (effectiveSrc.any { it.isWhitespace() } || effectiveSrc.contains('(') || effectiveSrc.contains(')')) {
-                                "<$effectiveSrc>"
-                            } else {
-                                effectiveSrc
-                            }
-                            "![$alt]($dest)"
-                        } else {
-                            val pct = widthPercent.coerceIn(20, 100)
-                            val altAttr = if (alt.isNotBlank()) """ alt="${PlainHtmlCodec.escapeAttr(alt)}"""" else ""
-                            val safe = PlainHtmlCodec.escapeAttr(src.ifBlank { targetSrc })
-                            """<img src="$safe" data-floral-image="$safe"$altAttr width="$pct%" />"""
-                        }
-                        lines[i] = line.replaceRange(m.range, replacement)
-                        return lines.joinToString("\n")
-                    }
-                    seen++
-                }
-            }
-        }
-        return markdown
-    }
+    fun updateImageWidth(markdown: String, targetSrc: String, occurrence: Int, widthPercent: Int?): String =
+        MarkdownMathAndMutations.updateImageWidth(markdown, targetSrc, occurrence, widthPercent)
 }

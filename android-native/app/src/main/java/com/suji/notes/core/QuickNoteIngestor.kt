@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.io.File
 import java.text.SimpleDateFormat
@@ -67,7 +68,8 @@ object QuickNoteIngestor {
         }
     }
 
-    suspend fun drainBlocking(context: Context): QuickNoteDrainResult = drainMutex.withLock {
+    suspend fun drainBlocking(context: Context): QuickNoteDrainResult = withContext(Dispatchers.IO) {
+        drainMutex.withLock {
         val raw = FloatingBubbleStore.takePendingJson(context)
         if (raw.isBlank() || raw == "[]") return@withLock QuickNoteDrainResult()
 
@@ -236,6 +238,7 @@ object QuickNoteIngestor {
         } else {
             openResult
         }
+    }
     }
 
     private suspend fun backupAndCleanupOriginal(

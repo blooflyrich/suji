@@ -29,7 +29,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.design.SujiPill
+import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
 import dev.chrisbanes.haze.HazeState
 import org.json.JSONObject
 
@@ -232,15 +234,22 @@ fun SlashCommandPopup(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("快捷插入", fontSize = 10.sp, fontFamily = FontFamily.Monospace, color = colors.inkGhost)
+                val fontFamily = LocalSujiFontFamily.current
+                Text(
+                    text = "快捷插入",
+                    style = sujiTightTextStyle(FontFamily.Monospace, 10.sp, 11.sp, colors.inkGhost),
+                    maxLines = 1,
+                    softWrap = false
+                )
                 Text(
                     text = "收起",
-                    fontSize = 10.sp,
-                    color = colors.inkFaint,
+                    style = sujiTightTextStyle(fontFamily, 10.sp, 11.sp, colors.inkFaint),
+                    maxLines = 1,
+                    softWrap = false,
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
                         .clickable(onClick = onDismiss)
-                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                        .padding(horizontal = 5.dp, vertical = 2.dp)
                 )
             }
             Column(
@@ -285,9 +294,7 @@ private fun SlashCommandRow(
         ) {
             Text(
                 text = item.icon,
-                fontSize = 11.5.sp,
-                fontFamily = FontFamily.Monospace,
-                color = colors.accent,
+                style = sujiTightTextStyle(FontFamily.Monospace, 11.5.sp, 12.sp, colors.accent),
                 maxLines = 1,
                 softWrap = false
             )

@@ -198,7 +198,7 @@ fun NoteTagBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Text("#", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.accent)
+                    Text("#", style = sujiTightTextStyle(FontFamily.Monospace, 11.sp, 11.sp, colors.accent))
                     SujiSingleLineInput(
                         value = draft,
                         onValueChange = { value ->
@@ -250,7 +250,7 @@ fun NoteTagBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Text("+", fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, color = colors.inkGhost)
+                    Text("+", style = sujiTightTextStyle(FontFamily.Monospace, 11.5.sp, 11.5.sp, colors.inkGhost))
                     Text(
                         text = if (tags.isEmpty()) "添加印签" else "标签",
                         style = sujiTightTextStyle(fontFamily, 10.5.sp, 13.sp, colors.inkGhost),
@@ -399,9 +399,12 @@ private fun TagSuggestionRow(item: TagSuggestion, onPick: () -> Unit) {
         if (badge.isNotEmpty()) {
             Text(
                 text = badge,
-                fontSize = 10.sp,
-                fontFamily = FontFamily.Monospace,
-                color = if (item.isNew) colors.accent else colors.inkGhost
+                style = sujiTightTextStyle(
+                    FontFamily.Monospace, 10.sp, 11.sp,
+                    if (item.isNew) colors.accent else colors.inkGhost
+                ),
+                maxLines = 1,
+                softWrap = false
             )
         }
     }
