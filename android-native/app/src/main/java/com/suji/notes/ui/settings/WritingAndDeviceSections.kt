@@ -92,7 +92,10 @@ fun WritingSettingsSection(
                 valueRange = 8f..30f,
                 formattedValue = "${session.fontSizeSp}sp",
                 step = 1f,
-                onValueChange = { vm.appearance.setFontSizeSp(it.roundToInt()) }
+                onValueChange = {
+                    val next = it.roundToInt()
+                    if (next != session.fontSizeSp) vm.appearance.setFontSizeSp(next)
+                }
             )
 
             SettingsSliderRow(
@@ -101,7 +104,10 @@ fun WritingSettingsSection(
                 valueRange = 1f..8f,
                 formattedValue = "${session.config.tabIndentSize.coerceIn(1, 8)} 格",
                 step = 1f,
-                onValueChange = { vm.appearance.setTabIndentSize(it.roundToInt()) }
+                onValueChange = {
+                    val next = it.roundToInt()
+                    if (next != session.config.tabIndentSize) vm.appearance.setTabIndentSize(next)
+                }
             )
 
             SettingsToggleRow(

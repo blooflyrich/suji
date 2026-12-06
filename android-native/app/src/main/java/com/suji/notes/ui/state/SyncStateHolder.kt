@@ -24,8 +24,7 @@ data class SyncUiState(
     val activePairCode: String? = null,
     val lastResult: ParsedSyncResult? = null,
     val lastError: String? = null,
-    val lastAtMillis: Long = 0L,
-    val recentLogs: List<DiagEntry> = emptyList()
+    val lastAtMillis: Long = 0L
 )
 
 class SyncStateHolder(
@@ -35,6 +34,10 @@ class SyncStateHolder(
 ) {
     private val _state = MutableStateFlow(SyncUiState())
     val state: StateFlow<SyncUiState> = _state.asStateFlow()
+
+    /** 独立同步日志流，避免日志更新触发主页或根导航壳重组。 */
+    private val _recentLogs = MutableStateFlow<List<DiagEntry>>(emptyList())
+    val recentLogs: StateFlow<List<DiagEntry>> = _recentLogs.asStateFlow()
 
     fun refreshAll() {
         scope.launch {
@@ -48,10 +51,10 @@ class SyncStateHolder(
                     settings = settings ?: it.settings,
                     deviceId = devId,
                     deviceName = devName,
-                    trustedDevices = peers,
-                    recentLogs = logs
+                    trustedDevices = peers
                 )
             }
+            _recentLogs.value = logs
         }
     }
 
@@ -200,8 +203,7 @@ class SyncStateHolder(
 
     private fun refreshLogsOnly() {
         scope.launch {
-            val logs = repo.getSyncRecentLogs(50).getOrDefault(emptyList())
-            _state.update { it.copy(recentLogs = logs) }
+            _recentLogs.value = repo.getSyncRecentLogs(50).getOrDefault(emptyList())
         }
     }
 }

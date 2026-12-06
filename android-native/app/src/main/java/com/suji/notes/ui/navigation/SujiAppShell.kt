@@ -159,7 +159,8 @@ fun SujiAppShell(
                     syncState = syncState,
                     vaultState = publicVaultState,
                     actions = homeActions,
-                    dismissSignal = homeDismissSignal
+                    dismissSignal = homeDismissSignal,
+                    isHomeVisible = !hasSubpage && !vaultOpen
                 )
             }
 
@@ -416,6 +417,7 @@ private fun VaultHomeOverlay(
                     vaultState = vaultState,
                     actions = actions,
                     dismissSignal = vaultDismissSignal,
+                    isHomeVisible = !hasSubpage,
                     onTagDrawerOpenChange = { vaultTagDrawerOpen = it }
                 )
             }

@@ -6,11 +6,13 @@ import com.suji.notes.core.NoteSearchHit
 import com.suji.notes.ui.home.TagOrganizerEngine
 import com.suji.notes.ui.theme.normalizeTag
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 
@@ -45,6 +47,7 @@ data class HomeDerivedData(
  */
 object HomeFilterEngine {
     const val UNCATEGORIZED_KEY = "__uncategorized__"
+    private val WS_RE = Regex("""\s+""")
 
     fun collectNormalizedTagStats(list: List<NoteMetadata>): List<Pair<String, Int>> {
         val counts = LinkedHashMap<String, Pair<String, Int>>()
@@ -81,7 +84,7 @@ object HomeFilterEngine {
         val afterSearch = if (q.isEmpty()) {
             scopedNotes
         } else {
-            val terms = q.lowercase().split(Regex("""\s+""")).filter { it.isNotEmpty() }
+            val terms = q.lowercase().split(WS_RE).filter { it.isNotEmpty() }
             val hitIds = filter.searchHits.keys
             scopedNotes.filter { note ->
                 // 1:1 v3.2.2 防窥隐私防线：防窥笔记严禁经由 preview 或全文索引命中，仅匹配标题/标签/分类
@@ -139,6 +142,7 @@ object HomeFilterEngine {
         )
 
         val scopedTags = collectNormalizedTagStats(notesBeforeTag)
+        val allNotebookTags = if (notesBeforeTag === scopedNotes) scopedTags else collectNormalizedTagStats(scopedNotes)
         return HomeDerivedData(
             scopedNotes = scopedNotes,
             notesBeforeTagFilter = notesBeforeTag,
@@ -146,7 +150,7 @@ object HomeFilterEngine {
             scopedTags = scopedTags,
             ribbonTags = TagOrganizerEngine.orderTagsForRibbon(scopedTags, filter.selectedTags, pinnedTags),
             pinnedTags = pinnedTags,
-            allNotebookTags = collectNormalizedTagStats(scopedNotes)
+            allNotebookTags = allNotebookTags
         )
     }
 }
@@ -163,16 +167,6 @@ class HomeFilterStateHolder(
 
     private val _pinnedTagsPair = MutableStateFlow(emptyList<String>() to emptyList<String>())
 
-    val derived: StateFlow<HomeDerivedData> = combine(
-        allNotesFlow,
-        vaultStateFlow,
-        _query,
-        _pinnedTagsPair
-    ) { notes, (inVault, unlocked), filter, (publicPins, vaultPins) ->
-        val activePins = if (inVault && unlocked) vaultPins else publicPins
-        HomeFilterEngine.compute(notes, inVault, unlocked, filter, activePins)
-    }.stateIn(scope, SharingStarted.Eagerly, HomeDerivedData())
-
     /** 始终持有普通公开主页的独立派生缓存，确保暗匣左/右滑落锁时底层常驻主页完整可见、绝不空白。 */
     val publicDerived: StateFlow<HomeDerivedData> = combine(
         allNotesFlow,
@@ -182,7 +176,22 @@ class HomeFilterStateHolder(
     ) { notes, (inVault, unlocked), filter, (publicPins, _) ->
         val publicFilter = if (inVault && unlocked) HomeFilterQuery(listLayout = filter.listLayout) else filter
         HomeFilterEngine.compute(notes, inVaultView = false, vaultUnlocked = false, filter = publicFilter, pinnedTags = publicPins)
-    }.stateIn(scope, SharingStarted.Eagerly, HomeDerivedData())
+    }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, HomeDerivedData())
+
+    /** 非暗匣态直接复用 publicDerived，避免双倍主线程过滤排序。 */
+    val derived: StateFlow<HomeDerivedData> = combine(
+        allNotesFlow,
+        vaultStateFlow,
+        _query,
+        _pinnedTagsPair,
+        publicDerived
+    ) { notes, (inVault, unlocked), filter, (_, vaultPins), pub ->
+        if (inVault && unlocked) {
+            HomeFilterEngine.compute(notes, inVaultView = true, vaultUnlocked = true, filter = filter, pinnedTags = vaultPins)
+        } else {
+            pub
+        }
+    }.flowOn(Dispatchers.Default).stateIn(scope, SharingStarted.Eagerly, HomeDerivedData())
 
     fun updatePinnedTags(publicTags: List<String>, vaultTags: List<String>) {
         _pinnedTagsPair.value = publicTags to vaultTags

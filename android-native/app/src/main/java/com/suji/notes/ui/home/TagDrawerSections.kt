@@ -40,6 +40,7 @@ import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSegmentedBar
 import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
 
 @Composable
@@ -55,7 +56,7 @@ internal fun TagDrawerHeader(
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(sujiString(R.string.tr_tags_panel_title), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("$totalTagCount", fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.inkGhost, maxLines = 1, softWrap = false)
+            Text("$totalTagCount", style = sujiTightTextStyle(FontFamily.Monospace, 11.sp, 13.sp, colors.inkGhost), maxLines = 1, softWrap = false)
         }
         if (totalTagCount >= 2) {
             SujiPill(text = sujiString(R.string.tr_tags_multi_select), icon = Icons.Rounded.DoneAll, height = 26.dp, tinted = multiSelect, onClick = onToggleMultiSelect)
@@ -73,7 +74,7 @@ internal fun TagDrawerSelectedBar(selectedCount: Int, matchedNoteCount: Int, onC
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text(sujiString(R.string.tr_tags_selected_summary, selectedCount, matchedNoteCount), fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = colors.accent, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+        Text(sujiString(R.string.tr_tags_selected_summary, selectedCount, matchedNoteCount), style = sujiTightTextStyle(FontFamily.Monospace, 11.sp, 13.sp, colors.accent), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         if (selectedCount > 0) SujiPill(text = sujiString(R.string.tr_tags_clear_filter), height = 24.dp, onClick = onClear)
         SujiPill(text = sujiString(R.string.tr_tags_done), height = 24.dp, filled = true, onClick = onDone)
     }
@@ -170,8 +171,7 @@ internal fun TagDrawerBodyContent(
         if (manageMode) {
             Text(
                 text = sujiString(R.string.tr_tags_manage_hint),
-                fontSize = 11.sp,
-                color = colors.accent,
+                style = sujiTightTextStyle(LocalSujiFontFamily.current, 11.sp, 15.sp, colors.accent),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
@@ -298,8 +298,7 @@ private fun TagDrawerHierarchyContent(
         if (familyGroups.isEmpty()) {
             Text(
                 text = sujiString(R.string.tr_tags_hierarchy_empty_hint),
-                fontSize = 11.sp,
-                color = colors.accent,
+                style = sujiTightTextStyle(LocalSujiFontFamily.current, 11.sp, 15.sp, colors.accent),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(10.dp))
@@ -326,7 +325,7 @@ private fun TagDrawerHierarchyContent(
                         onClick = { onTapTag(group.root) },
                         onLongClick = { onLongPressTag(group.root) }
                     )
-                    Text("+${group.children.size}", fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = colors.inkGhost)
+                    Text("+${group.children.size}", style = sujiTightTextStyle(FontFamily.Monospace, 10.sp, 12.sp, colors.inkGhost), maxLines = 1, softWrap = false)
                 }
                 FlowRow(modifier = Modifier.fillMaxWidth().padding(start = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     group.children.forEach { (childTag, count) ->

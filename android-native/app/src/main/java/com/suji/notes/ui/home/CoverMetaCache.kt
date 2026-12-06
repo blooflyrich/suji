@@ -1,6 +1,7 @@
 package com.suji.notes.ui.home
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import androidx.compose.ui.graphics.Color
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.theme.MonetEngine
@@ -151,6 +152,30 @@ object CoverMetaCache {
         }
         val direct = File(notesRoot, note.fileName)
         return if (direct.exists()) direct else null
+    }
+
+    /** 对本地文件用高 `inSampleSize` 解码为极小位图采样主色，避免拷贝整张 `HARDWARE` 位图。 */
+    fun sampleFileDominantRgb(file: File, cacheKey: String): IntArray? {
+        getRawRgb(cacheKey)?.let { return it }
+        if (!file.isFile) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val maxDim = max(bounds.outWidth, bounds.outHeight)
+            if (maxDim <= 0) return null
+            var sample = 1
+            while (maxDim / (sample * 2) >= 32) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            val tiny = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return null
+            try {
+                sampleBitmapDominantRgb(tiny, cacheKey)
+            } finally {
+                tiny.recycle()
+            }
+        }.getOrNull()
     }
 
     /** 12×12 色度加权采样（后台线程调用），1:1 对齐 `sampleImageRawRgb`。 */

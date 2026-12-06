@@ -75,6 +75,7 @@ private val VOICE_WAVE_BARS = floatArrayOf(
 @Composable
 fun MaskedCardSeal(compact: Boolean = false) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     if (compact) {
         Row(
             modifier = Modifier
@@ -88,7 +89,7 @@ fun MaskedCardSeal(compact: Boolean = false) {
         ) {
             Icon(Icons.Rounded.Lock, null, tint = colors.accent, modifier = Modifier.size(11.dp))
             Spacer(Modifier.size(4.dp))
-            Text("私密内容已隐藏", fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = colors.accent)
+            Text("私密内容已隐藏", style = sujiTightTextStyle(fontFamily, 10.5.sp, 13.sp, colors.accent, FontWeight.Medium), maxLines = 1, softWrap = false)
         }
         return
     }
@@ -111,8 +112,8 @@ fun MaskedCardSeal(compact: Boolean = false) {
         ) {
             Icon(Icons.Rounded.Lock, null, tint = colors.accent, modifier = Modifier.size(11.dp))
         }
-        Text("私密内容已隐藏", fontSize = 10.5.sp, fontWeight = FontWeight.Medium, color = colors.accent)
-        Text("点开查看完整笔记", fontSize = 9.5.sp, color = colors.inkGhost)
+        Text("私密内容已隐藏", style = sujiTightTextStyle(fontFamily, 10.5.sp, 13.sp, colors.accent, FontWeight.Medium), maxLines = 1, softWrap = false)
+        Text("点开查看完整笔记", style = sujiTightTextStyle(fontFamily, 9.5.sp, 12.sp, colors.inkGhost), maxLines = 1, softWrap = false)
     }
 }
 

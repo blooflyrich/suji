@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,12 +36,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -50,6 +52,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -66,6 +69,7 @@ import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -109,10 +113,10 @@ fun TagDrawerSheet(
     val offsetAnim = remember { Animatable(2400f) }
     val renderY = remember { mutableFloatStateOf(2400f) }
     val animJobRef = remember { arrayOfNulls<Job>(1) }
-    val imeVisible by rememberUpdatedState(WindowInsets.ime.getBottom(density) > 0)
+    val imeOpenRef = remember { booleanArrayOf(false) }
 
     fun clearImeIfOpen() {
-        if (imeVisible) {
+        if (imeOpenRef[0]) {
             focusManager.clearFocus(force = true)
             keyboardController?.hide()
         }
@@ -123,7 +127,6 @@ fun TagDrawerSheet(
         onDismissState()
     }
 
-    LaunchedEffect(scrollState.isScrollInProgress) { if (scrollState.isScrollInProgress) clearImeIfOpen() }
     if (visible) BackHandler(onBack = ::requestClose)
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
@@ -167,6 +170,15 @@ fun TagDrawerSheet(
         }
 
         if (!mounted && !visible) return@BoxWithConstraints
+
+        val imeInsets = WindowInsets.ime
+        val imeVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
+        imeOpenRef[0] = imeVisible
+        LaunchedEffect(scrollState) {
+            snapshotFlow { scrollState.isScrollInProgress }
+                .distinctUntilChanged()
+                .collect { if (it) clearImeIfOpen() }
+        }
 
         val maxDim = if (colors.isDark) 0.40f else 0.20f
         Box(
@@ -280,45 +292,48 @@ private fun TagDrawerGlassBackdrop(dockHaze: HazeState, renderY: MutableFloatSta
     val rimBottom = if (colors.isDark) Color.White.copy(alpha = 0.06f) else colors.paperDeep.copy(alpha = 0.34f)
     val sheenTop = Color.White.copy(alpha = if (colors.isDark) 0.08f else 0.20f)
     val clipPath = remember { Path() }
+    val hazeStyle = remember(colors.paper, glassTint) {
+        HazeStyle(
+            backgroundColor = colors.paper,
+            tint = HazeTint(glassTint),
+            blurRadius = 20.dp,
+            noiseFactor = 0f
+        )
+    }
 
     Box(
-        modifier = modifier.drawWithContent {
-            val top = renderY.floatValue.coerceIn(0f, size.height)
-            if (top >= size.height - 1f) return@drawWithContent
+        modifier = modifier.drawWithCache {
             val r = 24.dp.toPx()
             val cr = CornerRadius(r, r)
-            clipPath.rewind()
-            clipPath.addRoundRect(
-                RoundRect(left = 0f, top = top, right = size.width, bottom = size.height + r, topLeftCornerRadius = cr, topRightCornerRadius = cr)
-            )
-            clipPath(clipPath) {
-                this@drawWithContent.drawContent()
-                val sheenH = ((size.height - top) * 0.22f).coerceAtMost(110.dp.toPx())
-                if (sheenH > 1f) {
-                    drawRect(
-                        brush = Brush.verticalGradient(0f to sheenTop, 1f to Color.Transparent, startY = top, endY = top + sheenH),
-                        topLeft = Offset(0f, top),
-                        size = Size(size.width, sheenH)
-                    )
+            val maxSheenH = 110.dp.toPx()
+            val sheenBrush = Brush.verticalGradient(0f to sheenTop, 1f to Color.Transparent, startY = 0f, endY = maxSheenH)
+            val rimBrush = Brush.verticalGradient(0f to rimTop, 1f to rimBottom, startY = 0f, endY = size.height.coerceAtLeast(1f))
+            val rimStroke = Stroke(width = 0.9.dp.toPx())
+            onDrawWithContent {
+                val top = renderY.floatValue.coerceIn(0f, size.height)
+                if (top >= size.height - 1f) return@onDrawWithContent
+                clipPath.rewind()
+                clipPath.addRoundRect(
+                    RoundRect(left = 0f, top = top, right = size.width, bottom = size.height + r, topLeftCornerRadius = cr, topRightCornerRadius = cr)
+                )
+                clipPath(clipPath) {
+                    this@onDrawWithContent.drawContent()
+                    val sheenH = ((size.height - top) * 0.22f).coerceAtMost(maxSheenH)
+                    if (sheenH > 1f) {
+                        translate(top = top) {
+                            drawRect(brush = sheenBrush, topLeft = Offset.Zero, size = Size(size.width, sheenH))
+                        }
+                    }
                 }
+                drawPath(path = clipPath, brush = rimBrush, style = rimStroke)
             }
-            drawPath(
-                path = clipPath,
-                brush = Brush.verticalGradient(0f to rimTop, 1f to rimBottom, startY = top, endY = size.height),
-                style = Stroke(width = 0.9.dp.toPx())
-            )
         }
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .hazeEffect(state = dockHaze) {
-                    style = HazeStyle(
-                        backgroundColor = colors.paper,
-                        tint = HazeTint(glassTint),
-                        blurRadius = 20.dp,
-                        noiseFactor = 0f
-                    )
+                    style = hazeStyle
                     inputScale = HazeInputScale.Fixed(0.35f)
                 }
         )

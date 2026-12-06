@@ -25,8 +25,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -240,15 +242,19 @@ internal fun SyncTriggerAndDebounceBlock(
         selected = presetSelected.ifBlank { "1500" },
         onSelect = { id -> id.toLongOrNull()?.let(syncHolder::setSyncDebounce) }
     )
+    var draftDebounceMs by remember(debounceMs) { mutableLongStateOf(debounceMs) }
     SettingsSliderRow(
         label = "精细防抖",
-        value = debounceMs.toFloat(),
+        value = draftDebounceMs.toFloat(),
         valueRange = 300f..15_000f,
-        formattedValue = "${(debounceMs / 100L) * 100L}ms",
+        formattedValue = "${(draftDebounceMs / 100L) * 100L}ms",
         step = 100f,
         onValueChange = { raw ->
             val snapped = ((raw / 100f).roundToInt() * 100L).coerceIn(300L, 15_000L)
-            syncHolder.setSyncDebounce(snapped)
+            if (snapped != draftDebounceMs) draftDebounceMs = snapped
+        },
+        onValueChangeFinished = {
+            if (draftDebounceMs != debounceMs) syncHolder.setSyncDebounce(draftDebounceMs)
         }
     )
 
@@ -277,13 +283,14 @@ internal fun SyncTriggerAndDebounceBlock(
  */
 @Composable
 internal fun SyncDiagnosticsBlock(
-    syncState: SyncUiState,
+    syncHolder: SyncStateHolder,
     repo: SujiRepository,
     onToast: (String) -> Unit
 ) {
     val context = LocalContext.current
     val colors = LocalSujiColors.current
     val scope = rememberCoroutineScope()
+    val recentLogs by syncHolder.recentLogs.collectAsState()
     var showLogs by remember { mutableStateOf(false) }
     var diagReport by remember { mutableStateOf<String?>(null) }
 
@@ -331,10 +338,10 @@ internal fun SyncDiagnosticsBlock(
                     .padding(9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                if (syncState.recentLogs.isEmpty()) {
+                if (recentLogs.isEmpty()) {
                     Text(sujiString(R.string.tr_sync_no_logs), fontSize = 10.5.sp, color = colors.inkGhost)
                 } else {
-                    syncState.recentLogs.takeLast(40).forEach { entry ->
+                    recentLogs.takeLast(40).forEach { entry ->
                         val lvlColor = when (entry.level) {
                             "error" -> colors.danger
                             "warn" -> Color(0xFFD9942A)

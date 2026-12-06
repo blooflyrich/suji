@@ -13,12 +13,12 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
@@ -78,8 +78,12 @@ fun PaperBackgroundLayer(
 ) {
     val colors = LocalSujiColors.current
     val bg = LocalSujiBackground.current
-    val bgFile = remember(bg.imagePath) {
-        bg.imagePath.trim().takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.exists() && it.length() > 0L }
+    val bgFileInfo by produceState<Pair<File, Long>?>(initialValue = null, bg.imagePath) {
+        val trimmed = bg.imagePath.trim()
+        value = if (trimmed.isEmpty()) null else withContext(Dispatchers.IO) {
+            val f = File(trimmed)
+            if (f.exists() && f.length() > 0L) f to f.lastModified() else null
+        }
     }
     val baseMod = modifier
         .fillMaxSize()
@@ -87,8 +91,9 @@ fun PaperBackgroundLayer(
         .let { if (bgHazeState != null) it.hazeSource(bgHazeState) else it }
 
     Box(modifier = baseMod.clipToBounds()) {
-        if (bgFile != null) {
-            CustomBackgroundImageLayer(file = bgFile, spec = bg)
+        if (bgFileInfo != null) {
+            val (file, lastMod) = bgFileInfo!!
+            CustomBackgroundImageLayer(file = file, lastModified = lastMod, spec = bg)
             val dimAlpha = bg.dim.coerceIn(0f, 1f)
             if (dimAlpha > 0.005f) {
                 Box(modifier = Modifier.fillMaxSize().background(colors.paper.copy(alpha = dimAlpha)))
@@ -97,7 +102,7 @@ fun PaperBackgroundLayer(
         PaperTextureOverlay(
             texture = colors.paperTexture,
             isDark = colors.isDark,
-            modifier = if (bgFile != null) Modifier.alpha(0.45f) else Modifier
+            alphaScale = if (bgFileInfo != null) 0.45f else 1f
         )
     }
 }
@@ -105,6 +110,7 @@ fun PaperBackgroundLayer(
 @Composable
 private fun CustomBackgroundImageLayer(
     file: File,
+    lastModified: Long,
     spec: SujiBackgroundSpec
 ) {
     val context = LocalContext.current
@@ -128,7 +134,7 @@ private fun CustomBackgroundImageLayer(
 
     if (spec.fit == "repeat") {
         var tiledBitmap by remember(file.absolutePath) { mutableStateOf<ImageBitmap?>(null) }
-        LaunchedEffect(file.absolutePath, file.lastModified()) {
+        LaunchedEffect(file.absolutePath, lastModified) {
             tiledBitmap = withContext(Dispatchers.IO) {
                 runCatching { decodeDownsampledForTile(file) }.getOrNull()
             }
@@ -145,7 +151,7 @@ private fun CustomBackgroundImageLayer(
         return
     }
 
-    val request = remember(file.absolutePath, file.lastModified()) {
+    val request = remember(context, file.absolutePath, lastModified) {
         ImageRequest.Builder(context)
             .data(file)
             .crossfade(false)
@@ -176,25 +182,27 @@ private fun decodeDownsampledForTile(file: File): ImageBitmap? {
 fun PaperTextureOverlay(
     texture: String,
     isDark: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    alphaScale: Float = 1f
 ) {
-    if (texture == "off") return
+    if (texture == "off" || alphaScale <= 0.005f) return
     val colors = LocalSujiColors.current
     val isRich = texture == "rich"
+    val scale = alphaScale.coerceIn(0f, 1f)
 
     val laidAlpha = when {
         isRich && isDark -> 0.055f
         isRich -> 0.48f
         isDark -> 0.028f
         else -> 0.28f
-    }
+    } * scale
     val laidColor = if (isDark) colors.ink.copy(alpha = laidAlpha) else colors.paperDeep.copy(alpha = laidAlpha)
-    val chainAlpha = if (isDark) 0.042f else 0.34f
+    val chainAlpha = (if (isDark) 0.042f else 0.34f) * scale
     val chainColor = if (isDark) colors.ink.copy(alpha = chainAlpha) else colors.paperDeep.copy(alpha = chainAlpha)
     val sheenColor = if (isDark) {
-        Color.White.copy(alpha = if (isRich) 0.045f else 0.03f)
+        Color.White.copy(alpha = (if (isRich) 0.045f else 0.03f) * scale)
     } else {
-        Color.White.copy(alpha = if (isRich) 0.42f else 0.30f)
+        Color.White.copy(alpha = (if (isRich) 0.42f else 0.30f) * scale)
     }
 
     // 用 drawWithCache 预烘焙极小可平铺纹理瓦片（约 1~8 KB），将每帧 ~200 次 drawLine 压缩为 2 次 GPU drawRect

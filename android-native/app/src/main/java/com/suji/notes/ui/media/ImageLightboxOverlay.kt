@@ -2,8 +2,7 @@ package com.suji.notes.ui.media
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.VectorConverter
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -37,7 +36,7 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -152,16 +151,16 @@ private fun ImageLightboxContent(
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { session.images.size })
     var showChrome by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
-    var currentZoomFraction by remember { mutableFloatStateOf(0f) }
+    val zoomReaders = remember(session) { HashMap<Int, () -> Float>() }
     var isDraggingDismiss by remember { mutableStateOf(false) }
     var dismissedByDrag by remember { mutableStateOf(false) }
 
-    val dragOffset = remember(session) { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val dragX = remember(session) { mutableFloatStateOf(0f) }
+    val dragY = remember(session) { mutableFloatStateOf(0f) }
     val fadeDistancePx = with(density) { 320.dp.toPx() }
     val triggerDistancePx = with(density) { 102.dp.toPx() }
     val flickVelocityPxPerMs = with(density) { 0.85.dp.toPx() }
 
-    val latestZoomFrac by rememberUpdatedState(currentZoomFraction)
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val hasMultiplePages = session.images.size > 1
 
@@ -179,15 +178,15 @@ private fun ImageLightboxContent(
             .fillMaxSize()
             .clickable(remember { MutableInteractionSource() }, null) {}
             .drawBehind {
-                val p = computeLightboxDismissProgress(dragOffset.value.x, dragOffset.value.y, fadeDistancePx)
+                val p = computeLightboxDismissProgress(dragX.floatValue, dragY.floatValue, fadeDistancePx)
                 val alpha = (0.96f * (1f - 0.82f * p)).coerceIn(0f, 0.96f)
                 drawRect(Color.Black.copy(alpha = alpha))
             }
             .pointerInput(session, hasMultiplePages) {
                 handleLightboxDismissDrag(
-                    scope = scope, dragOffset = dragOffset, hasMultiplePages = hasMultiplePages,
+                    scope = scope, dragX = dragX, dragY = dragY, hasMultiplePages = hasMultiplePages,
                     fadeDistancePx = fadeDistancePx, triggerDistancePx = triggerDistancePx, flickVelocityPxPerMs = flickVelocityPxPerMs,
-                    isDismissed = { dismissedByDrag }, readZoomFraction = { latestZoomFrac },
+                    isDismissed = { dismissedByDrag }, readZoomFraction = { zoomReaders[pagerState.currentPage]?.invoke() ?: 0f },
                     onDraggingChange = { isDraggingDismiss = it },
                     onStartExit = { dismissedByDrag = true },
                     onDismissed = { latestOnDismiss() }
@@ -198,10 +197,10 @@ private fun ImageLightboxContent(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    val off = dragOffset.value
-                    val p = computeLightboxDismissProgress(off.x, off.y, fadeDistancePx)
-                    translationX = off.x
-                    translationY = off.y
+                    val ox = dragX.floatValue; val oy = dragY.floatValue
+                    val p = computeLightboxDismissProgress(ox, oy, fadeDistancePx)
+                    translationX = ox
+                    translationY = oy
                     val s = (1f - 0.30f * p).coerceIn(0.68f, 1f)
                     scaleX = s
                     scaleY = s
@@ -219,10 +218,7 @@ private fun ImageLightboxContent(
                 }
                 val zoomableState = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 5f))
                 val imageState = rememberZoomableImageState(zoomableState)
-                val zf = zoomableState.zoomFraction ?: 0f
-                LaunchedEffect(pagerState.currentPage, zf) {
-                    if (pagerState.currentPage == page) currentZoomFraction = zf
-                }
+                zoomReaders[page] = { zoomableState.zoomFraction ?: 0f }
                 ZoomableAsyncImage(
                     model = model,
                     contentDescription = "${page + 1} / ${session.images.size}",
@@ -371,7 +367,8 @@ private fun LightboxPageDots(current: Int, total: Int) {
 
 private suspend fun PointerInputScope.handleLightboxDismissDrag(
     scope: CoroutineScope,
-    dragOffset: Animatable<Offset, *>,
+    dragX: MutableFloatState,
+    dragY: MutableFloatState,
     hasMultiplePages: Boolean,
     fadeDistancePx: Float,
     triggerDistancePx: Float,
@@ -383,6 +380,16 @@ private suspend fun PointerInputScope.handleLightboxDismissDrag(
     onDismissed: () -> Unit
 ) {
     val slop = viewConfiguration.touchSlop
+    fun animateDragTo(targetX: Float, targetY: Float, exitAfter: Boolean) {
+        val sx = dragX.floatValue; val sy = dragY.floatValue
+        scope.launch {
+            animate(0f, 1f, animationSpec = if (exitAfter) tween(155, easing = SujiTokens.EaseOut) else spring(0.82f, 460f)) { p, _ ->
+                dragX.floatValue = sx + (targetX - sx) * p
+                dragY.floatValue = sy + (targetY - sy) * p
+            }
+            if (exitAfter) onDismissed()
+        }
+    }
     awaitEachGesture {
         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         if (isDismissed()) return@awaitEachGesture
@@ -391,23 +398,22 @@ private suspend fun PointerInputScope.handleLightboxDismissDrag(
         while (true) {
             val event = awaitPointerEvent(PointerEventPass.Initial)
             if (event.changes.count { it.pressed } >= 2) {
-                if (locked) { onDraggingChange(false); scope.launch { dragOffset.animateTo(Offset.Zero, spring(0.84f, 480f)) } }
+                if (locked) { onDraggingChange(false); animateDragTo(0f, 0f, exitAfter = false) }
                 break
             }
             val ch = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
             if (ch == null || !ch.pressed) {
                 if (locked) {
                     ch?.consume(); onDraggingChange(false)
-                    val cur = dragOffset.value
-                    val dist = hypot(cur.x.toDouble(), cur.y.toDouble()).toFloat()
+                    val cx = dragX.floatValue; val cy = dragY.floatValue
+                    val dist = hypot(cx.toDouble(), cy.toDouble()).toFloat()
                     val speed = hypot(vx.toDouble(), vy.toDouble()).toFloat()
                     val exit = dist >= triggerDistancePx || (dist > slop * 2.2f && speed >= flickVelocityPxPerMs && abs(vy) >= abs(vx) * 0.45f)
                     if (exit) {
                         onStartExit()
                         val len = dist.coerceAtLeast(1f)
-                        val fly = Offset(cur.x + (cur.x / len) * fadeDistancePx * 1.15f, cur.y + (cur.y / len) * fadeDistancePx * 1.15f)
-                        scope.launch { dragOffset.animateTo(fly, tween(155, easing = SujiTokens.EaseOut)); onDismissed() }
-                    } else scope.launch { dragOffset.animateTo(Offset.Zero, spring(0.82f, 460f)) }
+                        animateDragTo(cx + (cx / len) * fadeDistancePx * 1.15f, cy + (cy / len) * fadeDistancePx * 1.15f, exitAfter = true)
+                    } else animateDragTo(0f, 0f, exitAfter = false)
                 }
                 break
             }
@@ -425,7 +431,8 @@ private suspend fun PointerInputScope.handleLightboxDismissDrag(
                 val dt = (ch.uptimeMillis - lastTime).coerceAtLeast(1L)
                 vx = (ch.position.x - lastPos.x) / dt; vy = (ch.position.y - lastPos.y) / dt
                 lastPos = ch.position; lastTime = ch.uptimeMillis
-                scope.launch { dragOffset.snapTo(delta) }
+                dragX.floatValue = delta.x
+                dragY.floatValue = delta.y
             }
         }
     }

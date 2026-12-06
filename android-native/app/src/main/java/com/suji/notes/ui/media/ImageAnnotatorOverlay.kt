@@ -347,7 +347,7 @@ private fun ImageAnnotatorStudioBody(
             onRestoreOriginal = s::restoreOriginalInPlace,
             onSave = s::saveAndClose
         )
-        AnnotatorHintStrip(s.activeTool, s.keepLocked, s.cropActive, s.viewport.scale, { s.viewport = ViewportTransform() }) { s.cropActive = false }
+        AnnotatorHintStrip(s.activeTool, s.keepLocked, s.cropActive, { s.viewport.scale }, { s.viewport = ViewportTransform() }) { s.cropActive = false }
         Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp), Alignment.Center) {
             val bmp = s.baseBitmap
             if (s.loading || bmp == null || bmp.isRecycled) {
@@ -357,7 +357,7 @@ private fun ImageAnnotatorStudioBody(
                     baseBitmap = bmp, objects = s.history.present, selectedId = s.selectedId,
                     activeTool = s.activeTool, activeColorArgb = s.activeColorArgb,
                     activeWidthFraction = AnnotatorSpec.WIDTH_PRESETS[s.widthIndex],
-                    cropActive = s.cropActive, cropRect = s.cropRect, viewport = s.viewport,
+                    cropActive = s.cropActive, readCropRect = { s.cropRect }, readViewport = { s.viewport },
                     onViewportChange = { s.viewport = it }, onSelectObject = { s.selectedId = it },
                     onCommitObjects = { next, sel -> s.history = s.history.commit(next); s.selectedId = sel },
                     onAddNewObject = { created ->

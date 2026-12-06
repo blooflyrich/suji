@@ -99,7 +99,7 @@ fun SyncSettingsSection(
             )
 
             SyncDiagnosticsBlock(
-                syncState = syncState,
+                syncHolder = syncHolder,
                 repo = repo,
                 onToast = onToast
             )

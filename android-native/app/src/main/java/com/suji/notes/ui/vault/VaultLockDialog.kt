@@ -43,8 +43,10 @@ import androidx.compose.ui.window.Dialog
 import com.suji.notes.R
 import com.suji.notes.core.VaultPinHasher
 import com.suji.notes.core.sujiString
+import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.state.VaultDialogMode
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
 
 private enum class PinSetupStage { VERIFY_OLD, ENTER_NEW, CONFIRM_NEW }
 
@@ -228,8 +230,7 @@ private fun VaultLockCardBody(
         }
         Text(
             text = errorMsg ?: if (digitCount >= 4) "已输入 $digitCount 位，点击确认即可" else "支持 4 至 6 位数字",
-            fontSize = 11.sp,
-            color = if (errorMsg != null) colors.danger else colors.inkGhost,
+            style = sujiTightTextStyle(LocalSujiFontFamily.current, 11.sp, 14.sp, if (errorMsg != null) colors.danger else colors.inkGhost),
             textAlign = TextAlign.Center
         )
         PinKeypadGrid(showBiometricKey, onDigit, onBackspace, onBiometric)

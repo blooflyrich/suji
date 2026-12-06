@@ -34,6 +34,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -234,22 +235,46 @@ internal fun PosterPreviewViewport(bitmap: Bitmap?, rendering: Boolean, modifier
         contentAlignment = Alignment.Center
     ) {
         if (bitmap != null && !bitmap.isRecycled) {
-            val img = remember(bitmap) { bitmap.asImageBitmap() }
-            val aspect = (bitmap.width.toFloat() / bitmap.height.coerceAtLeast(1).toFloat()).coerceIn(0.04f, 4f)
+            val tiles = remember(bitmap) {
+                if (bitmap.height <= 4096) {
+                    listOf(bitmap to bitmap.asImageBitmap())
+                } else {
+                    val out = ArrayList<Pair<Bitmap, androidx.compose.ui.graphics.ImageBitmap>>()
+                    var y = 0
+                    while (y < bitmap.height) {
+                        val h = (bitmap.height - y).coerceAtMost(2048)
+                        val slice = Bitmap.createBitmap(bitmap, 0, y, bitmap.width, h)
+                        out.add(slice to slice.asImageBitmap())
+                        y += h
+                    }
+                    out
+                }
+            }
+            DisposableEffect(bitmap) {
+                onDispose {
+                    if (tiles.size > 1) tiles.forEach { (b, _) -> if (b !== bitmap && !b.isRecycled) b.recycle() }
+                }
+            }
             Column(
                 modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Image(
-                    bitmap = img,
-                    contentDescription = sujiString(R.string.tr_poster_title),
-                    contentScale = ContentScale.FillWidth,
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(aspect)
                         .clip(RoundedCornerShape(10.dp))
                         .border(0.65.dp, colors.paperDeep.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
-                )
+                ) {
+                    tiles.forEach { (tileBmp, img) ->
+                        val tileAspect = (tileBmp.width.toFloat() / tileBmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.04f, 8f)
+                        Image(
+                            bitmap = img,
+                            contentDescription = sujiString(R.string.tr_poster_title),
+                            contentScale = ContentScale.FillWidth,
+                            modifier = Modifier.fillMaxWidth().aspectRatio(tileAspect)
+                        )
+                    }
+                }
             }
         }
         if (rendering) {

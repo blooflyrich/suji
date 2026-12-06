@@ -31,6 +31,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -45,6 +47,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.os.SystemClock
 import com.suji.notes.ui.design.LocalSujiClickGuard
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSingleLineInput
@@ -172,7 +175,8 @@ internal fun MonetGalleryStudio(session: AppSessionState, vm: AppSessionViewMode
             ) {
                 MonetFreeColorSliders(
                     seedHex = session.monetSeedHex,
-                    onCommitSeed = vm.appearance::setManualMonetSeed,
+                    onPreviewSeed = { vm.appearance.setManualMonetSeed(it, immediate = false) },
+                    onCommitSeed = { vm.appearance.setManualMonetSeed(it, immediate = true) },
                     modifier = Modifier.padding(top = 10.dp)
                 )
             }
@@ -230,6 +234,7 @@ private fun MonetMineralBeadGrid(
 @Composable
 private fun MonetFreeColorSliders(
     seedHex: String,
+    onPreviewSeed: (String) -> Unit,
     onCommitSeed: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -237,10 +242,19 @@ private fun MonetFreeColorSliders(
     var hexDraft by remember(seedHex) { mutableStateOf(seedHex.uppercase()) }
     val (r, g, b) = remember(seedHex) { MonetEngine.parseHexRgb(seedHex) }
     val (rawH, rawS, _) = remember(r, g, b) { MonetEngine.rgbToHsl(r, g, b) }
-    val currentHue = if (rawS < 3f) 210f else rawH
-    val currentChroma = rawS.coerceIn(0f, 68f)
+    var draftHue by remember(seedHex) { mutableFloatStateOf(if (rawS < 3f) 210f else rawH) }
+    var draftChroma by remember(seedHex) { mutableFloatStateOf(rawS.coerceIn(0f, 68f)) }
+    var lastDispatchMs by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(seedHex) { hexDraft = seedHex.uppercase() }
+
+    fun dispatchThrottled(hex: String) {
+        val now = SystemClock.uptimeMillis()
+        if (now - lastDispatchMs >= 48L) {
+            lastDispatchMs = now
+            onPreviewSeed(hex)
+        }
+    }
 
     Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         val hueBrush = remember {
@@ -251,30 +265,42 @@ private fun MonetFreeColorSliders(
                 )
             )
         }
-        SettingLabelRow("色相", "${currentHue.roundToInt()}°")
+        SettingLabelRow("色相", "${draftHue.roundToInt()}°")
         SettingsLinearTrackSlider(
-            value = currentHue,
+            value = draftHue,
             valueRange = 0f..359f,
             onValueChange = { h ->
-                onCommitSeed(MonetEngine.hslToHex(h, currentChroma.coerceAtLeast(24f), 48f))
+                val snapped = h.roundToInt().toFloat()
+                if (snapped == draftHue) return@SettingsLinearTrackSlider
+                draftHue = snapped
+                dispatchThrottled(MonetEngine.hslToHex(snapped, draftChroma.coerceAtLeast(24f), 48f))
+            },
+            onValueChangeFinished = {
+                onCommitSeed(MonetEngine.hslToHex(draftHue, draftChroma.coerceAtLeast(24f), 48f))
             },
             trackBrush = hueBrush,
-            thumbColor = MonetEngine.hslToColor(currentHue, currentChroma.coerceAtLeast(28f), 48f),
+            thumbColor = MonetEngine.hslToColor(draftHue, draftChroma.coerceAtLeast(28f), 48f),
             trackHeightDp = 10f
         )
 
-        val chromaBrush = remember(currentHue) {
-            Brush.horizontalGradient(listOf(Color(0xFF6B6F75), MonetEngine.hslToColor(currentHue, 62f, 48f)))
+        val chromaBrush = remember(draftHue.roundToInt()) {
+            Brush.horizontalGradient(listOf(Color(0xFF6B6F75), MonetEngine.hslToColor(draftHue, 62f, 48f)))
         }
-        SettingLabelRow("浓淡（钛灰 ↔ 矿彩）", "${currentChroma.roundToInt()}%")
+        SettingLabelRow("浓淡（钛灰 ↔ 矿彩）", "${draftChroma.roundToInt()}%")
         SettingsLinearTrackSlider(
-            value = currentChroma,
+            value = draftChroma,
             valueRange = 0f..68f,
             onValueChange = { s ->
-                onCommitSeed(MonetEngine.hslToHex(currentHue, s, if (s < 6f) 39f else 48f))
+                val snapped = s.roundToInt().toFloat()
+                if (snapped == draftChroma) return@SettingsLinearTrackSlider
+                draftChroma = snapped
+                dispatchThrottled(MonetEngine.hslToHex(draftHue, snapped, if (snapped < 6f) 39f else 48f))
+            },
+            onValueChangeFinished = {
+                onCommitSeed(MonetEngine.hslToHex(draftHue, draftChroma, if (draftChroma < 6f) 39f else 48f))
             },
             trackBrush = chromaBrush,
-            thumbColor = MonetEngine.hexToColor(seedHex),
+            thumbColor = MonetEngine.hslToColor(draftHue, draftChroma, if (draftChroma < 6f) 39f else 48f),
             trackHeightDp = 10f
         )
 

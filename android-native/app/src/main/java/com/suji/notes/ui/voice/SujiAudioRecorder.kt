@@ -102,36 +102,39 @@ object VoiceNoteFormatter {
  */
 class SujiAudioRecorder(context: Context) {
     private val appContext = context.applicationContext
-    private var recorder: MediaRecorder? = null
-    private var outputFile: File? = null
-    private var startedAtMs: Long = 0L
+    private val lock = Any()
+    @Volatile private var recorder: MediaRecorder? = null
+    @Volatile private var outputFile: File? = null
+    @Volatile private var startedAtMs: Long = 0L
 
     val isRecording: Boolean get() = recorder != null
 
     val elapsedMs: Long
-        get() = if (startedAtMs > 0L) max(0L, System.currentTimeMillis() - startedAtMs) else 0L
+        get() = startedAtMs.let { if (it > 0L) max(0L, System.currentTimeMillis() - it) else 0L }
 
-    fun start(): Result<File> = runCatching {
-        cancelAndCleanup()
-        val dir = File(appContext.cacheDir, "voice_recordings").apply { mkdirs() }
-        val target = File(dir, "suji_voice_${System.currentTimeMillis()}.m4a")
-        val mr = createMediaRecorder().apply {
-            setAudioSource(MediaRecorder.AudioSource.MIC)
-            setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-            setAudioEncodingBitRate(96_000)
-            setAudioSamplingRate(44_100)
-            setAudioChannels(1)
-            setOutputFile(target.absolutePath)
-            prepare()
-            start()
+    fun start(): Result<File> = synchronized(lock) {
+        runCatching {
+            cancelAndCleanup()
+            val dir = File(appContext.cacheDir, "voice_recordings").apply { mkdirs() }
+            val target = File(dir, "suji_voice_${System.currentTimeMillis()}.m4a")
+            val mr = createMediaRecorder().apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(96_000)
+                setAudioSamplingRate(44_100)
+                setAudioChannels(1)
+                setOutputFile(target.absolutePath)
+                prepare()
+                start()
+            }
+            recorder = mr
+            outputFile = target
+            startedAtMs = System.currentTimeMillis()
+            target
+        }.onFailure {
+            cancelAndCleanup()
         }
-        recorder = mr
-        outputFile = target
-        startedAtMs = System.currentTimeMillis()
-        target
-    }.onFailure {
-        cancelAndCleanup()
     }
 
     fun pollNormalizedAmplitude(): Float {
@@ -141,7 +144,7 @@ class SujiAudioRecorder(context: Context) {
     }
 
     /** 结束录音并返回 `(file, durationMs)`；若录音异常或文件为空则自动清理并返回 `null`。 */
-    fun stopAndGetFile(): Pair<File, Long>? {
+    fun stopAndGetFile(): Pair<File, Long>? = synchronized(lock) {
         val mr = recorder ?: return null
         val file = outputFile
         val duration = elapsedMs
@@ -163,7 +166,7 @@ class SujiAudioRecorder(context: Context) {
         return file to min(duration, 6L * 3600_000L)
     }
 
-    fun cancelAndCleanup() {
+    fun cancelAndCleanup() = synchronized(lock) {
         val mr = recorder
         val file = outputFile
         recorder = null

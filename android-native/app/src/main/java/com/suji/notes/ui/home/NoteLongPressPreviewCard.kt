@@ -41,7 +41,6 @@ import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
 import com.suji.notes.ui.theme.SujiTokens
-import dev.chrisbanes.haze.HazeState
 import java.io.File
 
 /**
@@ -50,7 +49,6 @@ import java.io.File
 @Composable
 internal fun FocusedMiniNotePreviewCard(
     note: NoteMetadata,
-    dockHaze: HazeState,
     resolveCoverFile: (String) -> File
 ) {
     val colors = LocalSujiColors.current
@@ -78,7 +76,7 @@ internal fun FocusedMiniNotePreviewCard(
     }
 
     SujiGlassSurface(
-        hazeState = dockHaze,
+        hazeState = null,
         shape = RoundedCornerShape(SujiTokens.CardRadiusGlass),
         prismTint = prismTint,
         enablePrism = true,
@@ -93,8 +91,11 @@ internal fun FocusedMiniNotePreviewCard(
                 val model = remember(coverRef) {
                     if (coverRef.startsWith("http", true)) coverRef else resolveCoverFile(coverRef)
                 }
+                val req = remember(context, model, coverRef) {
+                    ImageRequest.Builder(context).data(model).memoryCacheKey("lp_$coverRef").build()
+                }
                 AsyncImage(
-                    model = ImageRequest.Builder(context).data(model).memoryCacheKey(coverRef).build(),
+                    model = req,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     onError = { imgFailed = true },

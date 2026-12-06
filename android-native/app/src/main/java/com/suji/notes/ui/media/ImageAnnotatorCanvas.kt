@@ -1,8 +1,6 @@
 package com.suji.notes.ui.media
 
 import android.graphics.Bitmap
-import android.graphics.Paint
-import android.graphics.RectF
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -10,7 +8,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -59,8 +59,8 @@ internal fun ImageAnnotatorCanvas(
     activeColorArgb: Int,
     activeWidthFraction: Float,
     cropActive: Boolean,
-    cropRect: NormalizedRect,
-    viewport: ViewportTransform,
+    readCropRect: () -> NormalizedRect,
+    readViewport: () -> ViewportTransform,
     onViewportChange: (ViewportTransform) -> Unit,
     onSelectObject: (String?) -> Unit,
     onCommitObjects: (List<AnnotatorObject>, selectIdAfter: String?) -> Unit,
@@ -71,11 +71,17 @@ internal fun ImageAnnotatorCanvas(
 ) {
     val density = LocalDensity.current
     val handleRadiusPx = with(density) { 10.dp.toPx() }
+    val cropArmBasePx = with(density) { 18.dp.toPx() }
     val imageBitmap = remember(baseBitmap) { baseBitmap.asImageBitmap() }
+    val scratch = remember { AnnotatorDrawScratch() }
+    val liveStroke = remember { LiveStrokeState() }
+    var drawTick by remember { mutableIntStateOf(0) }
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var draftObject by remember { mutableStateOf<AnnotatorObject?>(null) }
     var liveOverride by remember { mutableStateOf<AnnotatorObject?>(null) }
     val lastTapRef = remember { arrayOf<Triple<Long, Offset, String?>?>(null) }
+
+    DisposableEffect(scratch) { onDispose { scratch.dispose() } }
 
     val fitRect = remember(boxSize, baseBitmap.width, baseBitmap.height) {
         AnnotatorSpec.computeFitImageRect(
@@ -88,13 +94,13 @@ internal fun ImageAnnotatorCanvas(
         CanvasGestureSnapshot(
             boxSize = boxSize, fit = fitRect, objects = objects, selectedId = selectedId,
             tool = activeTool, colorArgb = activeColorArgb, widthFrac = activeWidthFraction,
-            cropActive = cropActive, cropRect = cropRect, viewport = viewport,
+            cropActive = cropActive, readCropRect = readCropRect, readViewport = readViewport,
             handleHitPx = with(density) { 26.dp.toPx() },
             onViewport = onViewportChange, onSelect = onSelectObject,
             onCommitObjects = onCommitObjects, onAddNew = onAddNewObject,
             onCropChange = onCropRectChange, onTextEdit = onRequestTextEdit,
             onDraft = { draftObject = it }, onLiveOverride = { liveOverride = it },
-            lastTapRef = lastTapRef
+            liveStroke = liveStroke, onBumpDrawTick = { drawTick++ }, lastTapRef = lastTapRef
         )
     )
 
@@ -110,10 +116,11 @@ internal fun ImageAnnotatorCanvas(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    scaleX = viewport.scale
-                    scaleY = viewport.scale
-                    translationX = viewport.offsetX
-                    translationY = viewport.offsetY
+                    val vp = readViewport()
+                    scaleX = vp.scale
+                    scaleY = vp.scale
+                    translationX = vp.offsetX
+                    translationY = vp.offsetY
                 }
         ) {
             Image(
@@ -123,26 +130,42 @@ internal fun ImageAnnotatorCanvas(
                 modifier = Modifier.fillMaxSize()
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
+                val tick = drawTick; if (tick < 0) return@Canvas
                 if (fitRect.width <= 1f || fitRect.height <= 1f) return@Canvas
+                val vp = readViewport()
                 val nc = drawContext.canvas.nativeCanvas
                 clipRect(fitRect.left, fitRect.top, fitRect.right, fitRect.bottom) {
-                    for (obj in objects) {
-                        val rendered = if (liveOverride?.id == obj.id) liveOverride!! else obj
-                        AnnotatorBitmapIo.drawObjectOnCanvas(nc, baseBitmap, rendered, fitRect.left, fitRect.top, fitRect.width, fitRect.height)
+                    val layer = scratch.getOrRenderCommittedLayer(baseBitmap, objects, liveOverride?.id, fitRect.width, fitRect.height)
+                    if (layer != null) {
+                        scratch.srcRect.set(0, 0, layer.width, layer.height)
+                        scratch.rectF.set(fitRect.left, fitRect.top, fitRect.right, fitRect.bottom)
+                        nc.drawBitmap(layer, scratch.srcRect, scratch.rectF, scratch.filterPaint)
+                    } else {
+                        for (obj in objects) {
+                            if (liveOverride?.id == obj.id) continue
+                            AnnotatorBitmapIo.drawObjectOnCanvas(nc, baseBitmap, obj, fitRect.left, fitRect.top, fitRect.width, fitRect.height, scratch)
+                        }
                     }
-                    draftObject?.let {
-                        AnnotatorBitmapIo.drawObjectOnCanvas(nc, baseBitmap, it, fitRect.left, fitRect.top, fitRect.width, fitRect.height)
+                    liveOverride?.let {
+                        AnnotatorBitmapIo.drawObjectOnCanvas(nc, baseBitmap, it, fitRect.left, fitRect.top, fitRect.width, fitRect.height, scratch)
+                    }
+                    if (liveStroke.active && liveStroke.points.isNotEmpty()) {
+                        drawLiveFreehandStroke(nc, liveStroke, fitRect, scratch)
+                    } else {
+                        draftObject?.let {
+                            AnnotatorBitmapIo.drawObjectOnCanvas(nc, baseBitmap, it, fitRect.left, fitRect.top, fitRect.width, fitRect.height, scratch)
+                        }
                     }
                 }
                 if (!cropActive && activeTool == AnnotatorTool.SELECT && selectedId != null) {
                     val target = liveOverride?.takeIf { it.id == selectedId } ?: objects.firstOrNull { it.id == selectedId }
                     if (target != null) {
-                        val invHandle = (handleRadiusPx / viewport.scale.coerceAtLeast(1f)).coerceAtLeast(5f)
-                        AnnotatorBitmapIo.drawSelectionOverlay(nc, target, fitRect.left, fitRect.top, fitRect.width, fitRect.height, invHandle)
+                        val invHandle = (handleRadiusPx / vp.scale.coerceAtLeast(1f)).coerceAtLeast(5f)
+                        AnnotatorBitmapIo.drawSelectionOverlay(nc, target, fitRect.left, fitRect.top, fitRect.width, fitRect.height, invHandle, scratch)
                     }
                 }
                 if (cropActive) {
-                    drawCropMask(nc, fitRect, cropRect, (with(density) { 18.dp.toPx() } / viewport.scale.coerceAtLeast(1f)))
+                    drawCropMask(nc, fitRect, readCropRect(), cropArmBasePx / vp.scale.coerceAtLeast(1f), scratch)
                 }
             }
         }
@@ -158,8 +181,8 @@ private class CanvasGestureSnapshot(
     val colorArgb: Int,
     val widthFrac: Float,
     val cropActive: Boolean,
-    val cropRect: NormalizedRect,
-    val viewport: ViewportTransform,
+    val readCropRect: () -> NormalizedRect,
+    val readViewport: () -> ViewportTransform,
     val handleHitPx: Float,
     val onViewport: (ViewportTransform) -> Unit,
     val onSelect: (String?) -> Unit,
@@ -169,6 +192,8 @@ private class CanvasGestureSnapshot(
     val onTextEdit: (TextEditRequest) -> Unit,
     val onDraft: (AnnotatorObject?) -> Unit,
     val onLiveOverride: (AnnotatorObject?) -> Unit,
+    val liveStroke: LiveStrokeState,
+    val onBumpDrawTick: () -> Unit,
     val lastTapRef: Array<Triple<Long, Offset, String?>?>
 )
 
@@ -184,26 +209,27 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
         if (s0.fit.width <= 1f || s0.fit.height <= 1f) return@awaitEachGesture
 
         val startScreen = down.position
-        val startNorm = s0.viewport.screenToNormalized(startScreen.x, startScreen.y, cw, ch, s0.fit, clamp = false)
+        val vp0 = s0.readViewport()
+        val crop0 = s0.readCropRect()
+        val startNorm = vp0.screenToNormalized(startScreen.x, startScreen.y, cw, ch, s0.fit, clamp = false)
         val clampedStart = NormalizedPoint(startNorm.x.coerceIn(0f, 1f), startNorm.y.coerceIn(0f, 1f))
-        val hRadX = s0.handleHitPx / (s0.fit.width * s0.viewport.scale).coerceAtLeast(1f)
-        val hRadY = s0.handleHitPx / (s0.fit.height * s0.viewport.scale).coerceAtLeast(1f)
+        val hRadX = s0.handleHitPx / (s0.fit.width * vp0.scale).coerceAtLeast(1f)
+        val hRadY = s0.handleHitPx / (s0.fit.height * vp0.scale).coerceAtLeast(1f)
 
         var mode = DragKind.NONE
         var activeHandle = AnnotatorHandle.NONE
         var targetObj: AnnotatorObject? = null
         var anchorBounds = NormalizedRect(0f, 0f, 1f, 1f)
-        var baseCrop = s0.cropRect
-        var baseVp = s0.viewport
-        var draftPts = mutableListOf(clampedStart)
+        var baseCrop = crop0
+        var baseVp = vp0
         var moved = false
         var prevPinchDist = 0f
         var prevPinchCenter = Offset.Zero
 
         if (s0.cropActive) {
-            val chHit = hitCropCorner(clampedStart, s0.cropRect, hRadX * 1.2f, hRadY * 1.2f)
+            val chHit = hitCropCorner(clampedStart, crop0, hRadX * 1.2f, hRadY * 1.2f)
             if (chHit != AnnotatorHandle.NONE) { mode = DragKind.CROP_CORNER; activeHandle = chHit }
-            else if (s0.cropRect.contains(clampedStart.x, clampedStart.y)) mode = DragKind.CROP_MOVE
+            else if (crop0.contains(clampedStart.x, clampedStart.y)) mode = DragKind.CROP_MOVE
             else mode = DragKind.PAN_IMAGE
         } else if (s0.tool == AnnotatorTool.SELECT) {
             val sel = s0.objects.firstOrNull { it.id == s0.selectedId }
@@ -223,6 +249,16 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
             mode = DragKind.DRAW_OBJECT
         }
 
+        val isFreehand = mode == DragKind.DRAW_OBJECT && (s0.tool == AnnotatorTool.BRUSH || s0.tool == AnnotatorTool.HIGHLIGHTER)
+        if (isFreehand) {
+            s0.liveStroke.apply {
+                reset()
+                tool = s0.tool; colorArgb = s0.colorArgb; widthFrac = s0.widthFrac
+                points.add(clampedStart)
+                path.moveTo(s0.fit.toCanvasX(clampedStart.x), s0.fit.toCanvasY(clampedStart.y))
+            }
+        }
+
         var currentLive: AnnotatorObject? = null
         var currentDraft: AnnotatorObject? = null
 
@@ -239,9 +275,10 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
                 if (mode != DragKind.PINCH) {
                     mode = DragKind.PINCH; moved = true
                     currentDraft = null; currentLive = null
+                    s0.liveStroke.reset(); s0.onBumpDrawTick()
                     s0.onDraft(null); s0.onLiveOverride(null)
                     prevPinchDist = dist; prevPinchCenter = center
-                    baseVp = read().viewport
+                    baseVp = read().readViewport()
                 } else {
                     val factor = dist / prevPinchDist.coerceAtLeast(10f)
                     val panDelta = center - prevPinchCenter
@@ -259,7 +296,7 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
             }
             if (!moved) continue
 
-            val curNorm = s0.viewport.screenToNormalized(pos.x, pos.y, cw, ch, s0.fit, clamp = false)
+            val curNorm = vp0.screenToNormalized(pos.x, pos.y, cw, ch, s0.fit, clamp = false)
             val clampedCur = NormalizedPoint(curNorm.x.coerceIn(0f, 1f), curNorm.y.coerceIn(0f, 1f))
             when (mode) {
                 DragKind.PAN_IMAGE -> {
@@ -275,14 +312,21 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
                     currentLive = updated; s0.onLiveOverride(updated)
                 }
                 DragKind.DRAW_OBJECT -> {
-                    if (s0.tool == AnnotatorTool.BRUSH || s0.tool == AnnotatorTool.HIGHLIGHTER) {
-                        val last = draftPts.last()
-                        if (hypot((clampedCur.x - last.x).toDouble(), (clampedCur.y - last.y).toDouble()) > 0.0025) draftPts.add(clampedCur)
-                        currentDraft = AnnotatorObject(tool = s0.tool, colorArgb = s0.colorArgb, widthFraction = s0.widthFrac, points = draftPts.toList())
+                    if (isFreehand) {
+                        val ls = s0.liveStroke
+                        val last = ls.points.last()
+                        if (hypot((clampedCur.x - last.x).toDouble(), (clampedCur.y - last.y).toDouble()) > 0.0025) {
+                            val px = s0.fit.toCanvasX(last.x); val py = s0.fit.toCanvasY(last.y)
+                            val x = s0.fit.toCanvasX(clampedCur.x); val y = s0.fit.toCanvasY(clampedCur.y)
+                            ls.path.quadTo(px, py, (px + x) * 0.5f, (py + y) * 0.5f)
+                            ls.points.add(clampedCur)
+                            ls.active = true
+                            s0.onBumpDrawTick()
+                        }
                     } else {
                         currentDraft = AnnotatorObject(tool = s0.tool, colorArgb = s0.colorArgb, widthFraction = s0.widthFrac, points = listOf(clampedStart, clampedCur))
+                        s0.onDraft(currentDraft)
                     }
-                    s0.onDraft(currentDraft)
                 }
                 DragKind.CROP_CORNER -> s0.onCropChange(resizeCropRect(baseCrop, activeHandle, clampedCur))
                 DragKind.CROP_MOVE -> {
@@ -296,6 +340,10 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
             }
         }
 
+        val finalizedFreehand = if (isFreehand && s0.liveStroke.active && s0.liveStroke.points.size >= 2) {
+            AnnotatorObject(tool = s0.tool, colorArgb = s0.colorArgb, widthFraction = s0.widthFrac, points = s0.liveStroke.points.toList())
+        } else null
+        s0.liveStroke.reset(); s0.onBumpDrawTick()
         s0.onDraft(null); s0.onLiveOverride(null)
         if (mode == DragKind.PINCH) return@awaitEachGesture
 
@@ -304,7 +352,7 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
             s0.onCommitObjects(s0.objects.map { if (it.id == live.id) live else it }, live.id)
             return@awaitEachGesture
         }
-        val draft = currentDraft
+        val draft = finalizedFreehand ?: currentDraft
         if (draft != null && AnnotatorSpec.isValidNewObject(draft)) {
             val finalized = if (draft.tool in setOf(AnnotatorTool.RECT, AnnotatorTool.ELLIPSE, AnnotatorTool.MOSAIC)) {
                 draft.copy(points = AnnotatorSpec.normalizeBoxPoints(draft.points.first(), draft.points.last()))
@@ -348,7 +396,7 @@ private fun handleSingleOrDoubleTap(
                 if (hitObj != null && hitObj.tool == AnnotatorTool.TEXT) {
                     s.onTextEdit(TextEditRequest(hitObj.points.first(), hitObj.text, hitObj.textBg, hitObj.id))
                 } else {
-                    val nextScale = if (s.viewport.scale > 1.15f) 1f else 2.2f
+                    val nextScale = if (s.readViewport().scale > 1.15f) 1f else 2.2f
                     s.onViewport(AnnotatorSpec.clampViewport(nextScale, 0f, 0f, s.fit, cw, ch))
                 }
             } else {
@@ -385,25 +433,4 @@ private fun resizeCropRect(base: NormalizedRect, h: AnnotatorHandle, t: Normaliz
         else -> Unit
     }
     return NormalizedRect(l, top, r, b)
-}
-
-private fun drawCropMask(canvas: android.graphics.Canvas, fit: FitImageRect, c: NormalizedRect, arm: Float) {
-    val cr = RectF(fit.toCanvasX(c.left), fit.toCanvasY(c.top), fit.toCanvasX(c.right), fit.toCanvasY(c.bottom))
-    val dim = Paint().apply { color = 0x99000000.toInt() }
-    canvas.drawRect(fit.left, fit.top, fit.right, cr.top, dim)
-    canvas.drawRect(fit.left, cr.bottom, fit.right, fit.bottom, dim)
-    canvas.drawRect(fit.left, cr.top, cr.left, cr.bottom, dim)
-    canvas.drawRect(cr.right, cr.top, fit.right, cr.bottom, dim)
-    val grid = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x66FFFFFF; strokeWidth = max(1f, arm * 0.06f); style = Paint.Style.STROKE }
-    canvas.drawRect(cr, grid)
-    canvas.drawLine(cr.left + cr.width() / 3f, cr.top, cr.left + cr.width() / 3f, cr.bottom, grid)
-    canvas.drawLine(cr.left + cr.width() * 2f / 3f, cr.top, cr.left + cr.width() * 2f / 3f, cr.bottom, grid)
-    canvas.drawLine(cr.left, cr.top + cr.height() / 3f, cr.right, cr.top + cr.height() / 3f, grid)
-    canvas.drawLine(cr.left, cr.top + cr.height() * 2f / 3f, cr.right, cr.top + cr.height() * 2f / 3f, grid)
-    val corner = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFFFFFFF.toInt(); strokeWidth = max(3f, arm * 0.22f); strokeCap = Paint.Cap.ROUND }
-    fun lMark(x: Float, y: Float, dx: Float, dy: Float) {
-        canvas.drawLine(x, y, x + dx * arm, y, corner); canvas.drawLine(x, y, x, y + dy * arm, corner)
-    }
-    lMark(cr.left, cr.top, 1f, 1f); lMark(cr.right, cr.top, -1f, 1f)
-    lMark(cr.left, cr.bottom, 1f, -1f); lMark(cr.right, cr.bottom, -1f, -1f)
 }

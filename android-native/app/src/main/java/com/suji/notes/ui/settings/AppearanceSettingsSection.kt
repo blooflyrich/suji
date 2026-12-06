@@ -259,9 +259,7 @@ private fun CustomWallpaperFoldout(
             ) {
                 Text(
                     text = if (bg.hasImage) bg.displayName.ifBlank { bg.imagePath.substringAfterLast('/') } else sujiString(R.string.tr_settings_background_default),
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = colors.inkFaint,
+                    style = sujiTightTextStyle(FontFamily.Monospace, 11.sp, 13.sp, colors.inkFaint),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -290,35 +288,50 @@ private fun CustomWallpaperFoldout(
             value = bg.dim,
             valueRange = 0f..1f,
             formattedValue = "${(bg.dim * 100f).roundToInt()}%",
-            onValueChange = { onUpdateStyle(null, it, null, null, null, null) }
+            onValueChange = {
+                val q = (it * 100f).roundToInt() / 100f
+                if (q != bg.dim) onUpdateStyle(null, q, null, null, null, null)
+            }
         )
         SettingsSliderRow(
             label = sujiString(R.string.tr_settings_background_scale),
             value = bg.scale,
             valueRange = 0.5f..2.0f,
             formattedValue = "${(bg.scale * 100f).roundToInt()}%",
-            onValueChange = { onUpdateStyle(null, null, null, it, null, null) }
+            onValueChange = {
+                val q = (it * 100f).roundToInt() / 100f
+                if (q != bg.scale) onUpdateStyle(null, null, null, q, null, null)
+            }
         )
         SettingsSliderRow(
             label = sujiString(R.string.tr_settings_background_position_x),
             value = bg.positionX,
             valueRange = 0f..100f,
             formattedValue = "${bg.positionX.roundToInt()}%",
-            onValueChange = { onUpdateStyle(null, null, null, null, it, null) }
+            onValueChange = {
+                val q = it.roundToInt().toFloat()
+                if (q != bg.positionX) onUpdateStyle(null, null, null, null, q, null)
+            }
         )
         SettingsSliderRow(
             label = sujiString(R.string.tr_settings_background_position_y),
             value = bg.positionY,
             valueRange = 0f..100f,
             formattedValue = "${bg.positionY.roundToInt()}%",
-            onValueChange = { onUpdateStyle(null, null, null, null, null, it) }
+            onValueChange = {
+                val q = it.roundToInt().toFloat()
+                if (q != bg.positionY) onUpdateStyle(null, null, null, null, null, q)
+            }
         )
         SettingsSliderRow(
             label = sujiString(R.string.tr_settings_background_blur),
             value = bg.blur,
             valueRange = 0f..20f,
             formattedValue = "${bg.blur.roundToInt()}dp",
-            onValueChange = { onUpdateStyle(null, null, it.roundToInt().toFloat(), null, null, null) }
+            onValueChange = {
+                val q = it.roundToInt().toFloat()
+                if (q != bg.blur) onUpdateStyle(null, null, q, null, null, null)
+            }
         )
         Spacer(Modifier.height(1.dp))
     }

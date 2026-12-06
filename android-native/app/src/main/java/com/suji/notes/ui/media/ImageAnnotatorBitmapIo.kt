@@ -112,15 +112,19 @@ object AnnotatorBitmapIo {
         left: Float,
         top: Float,
         w: Float,
-        h: Float
+        h: Float,
+        scratch: AnnotatorDrawScratch? = null
     ) {
         if (obj.points.isEmpty() || w <= 0f || h <= 0f) return
         val minSide = min(w, h).coerceAtLeast(1f)
         val baseWidth = (obj.widthFraction * minSide).coerceAtLeast(2f)
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            strokeCap = Paint.Cap.ROUND
-            strokeJoin = Paint.Join.ROUND
+        val paint = scratch?.paint?.apply {
+            reset(); isAntiAlias = true; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
+        } ?: Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND
         }
+        val path = scratch?.path?.apply { reset() } ?: Path()
+        val rect = scratch?.rectF ?: RectF()
         fun cx(nx: Float) = left + nx * w
         fun cy(ny: Float) = top + ny * h
 
@@ -136,7 +140,7 @@ object AnnotatorBitmapIo {
                     paint.style = Paint.Style.FILL
                     canvas.drawCircle(cx(pts[0].x), cy(pts[0].y), paint.strokeWidth * 0.5f, paint)
                 } else {
-                    val path = Path().apply { moveTo(cx(pts[0].x), cy(pts[0].y)) }
+                    path.moveTo(cx(pts[0].x), cy(pts[0].y))
                     for (i in 1 until pts.size) {
                         val px = cx(pts[i - 1].x); val py = cy(pts[i - 1].y)
                         val x = cx(pts[i].x); val y = cy(pts[i].y)
@@ -153,33 +157,30 @@ object AnnotatorBitmapIo {
                 val sw = baseWidth * 1.05f
                 val headLen = max(sw * 3.8f, minSide * 0.032f)
                 val (l, r) = AnnotatorSpec.computeArrowWings(sx, sy, ex, ey, headLen)
-                // 箭杆止于实心三角底部中点，避免圆帽超出尖端
                 val midX = (l.first + r.first) * 0.5f
                 val midY = (l.second + r.second) * 0.5f
                 paint.style = Paint.Style.STROKE; paint.color = obj.colorArgb; paint.strokeWidth = sw
                 canvas.drawLine(sx, sy, midX, midY, paint)
-                val tri = Path().apply {
-                    moveTo(ex, ey); lineTo(l.first, l.second); lineTo(r.first, r.second); close()
-                }
+                path.moveTo(ex, ey); path.lineTo(l.first, l.second); path.lineTo(r.first, r.second); path.close()
                 paint.style = Paint.Style.FILL
-                canvas.drawPath(tri, paint)
+                canvas.drawPath(path, paint)
             }
             AnnotatorTool.RECT -> {
                 if (obj.points.size < 2) return
-                val rect = boxRectF(obj.points.first(), obj.points.last(), left, top, w, h)
+                fillBoxRectF(rect, obj.points.first(), obj.points.last(), left, top, w, h)
                 paint.style = Paint.Style.STROKE; paint.color = obj.colorArgb; paint.strokeWidth = baseWidth * 1.05f
                 val r = baseWidth * 0.9f
                 canvas.drawRoundRect(rect, r, r, paint)
             }
             AnnotatorTool.ELLIPSE -> {
                 if (obj.points.size < 2) return
-                val rect = boxRectF(obj.points.first(), obj.points.last(), left, top, w, h)
+                fillBoxRectF(rect, obj.points.first(), obj.points.last(), left, top, w, h)
                 paint.style = Paint.Style.STROKE; paint.color = obj.colorArgb; paint.strokeWidth = baseWidth * 1.05f
                 canvas.drawOval(rect, paint)
             }
             AnnotatorTool.MOSAIC -> {
                 if (obj.points.size < 2) return
-                drawRealMosaic(canvas, baseBitmap, obj.points.first(), obj.points.last(), left, top, w, h)
+                drawRealMosaic(canvas, baseBitmap, obj.points.first(), obj.points.last(), left, top, w, h, scratch)
             }
             AnnotatorTool.STEP -> {
                 val c = obj.points.first()
@@ -193,13 +194,13 @@ object AnnotatorBitmapIo {
                 canvas.drawCircle(px, py, radius, paint)
                 paint.style = Paint.Style.FILL
                 paint.color = if (AnnotatorSpec.isLightColor(obj.colorArgb)) 0xFF1F2421.toInt() else 0xFFFFFFFF.toInt()
-                paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                paint.typeface = scratch?.boldTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 paint.textAlign = Paint.Align.CENTER
                 paint.textSize = radius * 1.08f
                 val fm = paint.fontMetrics
                 canvas.drawText(obj.stepNumber.toString(), px, py - (fm.ascent + fm.descent) * 0.5f, paint)
             }
-            AnnotatorTool.TEXT -> drawTextObject(canvas, paint, obj, cx(obj.points.first().x), cy(obj.points.first().y), minSide, baseWidth)
+            AnnotatorTool.TEXT -> drawTextObject(canvas, paint, obj, cx(obj.points.first().x), cy(obj.points.first().y), minSide, baseWidth, scratch)
             AnnotatorTool.SELECT -> Unit
         }
     }
@@ -211,12 +212,13 @@ object AnnotatorBitmapIo {
         tx: Float,
         ty: Float,
         minSide: Float,
-        baseWidth: Float
+        baseWidth: Float,
+        scratch: AnnotatorDrawScratch?
     ) {
         val lines = obj.text.trimEnd().split('\n').ifEmpty { return }
         if (lines.all { it.isBlank() }) return
         val textSize = (baseWidth * 3.8f * obj.scale).coerceIn(minSide * 0.028f, minSide * 0.18f)
-        paint.typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        paint.typeface = scratch?.boldTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         paint.textSize = textSize
         paint.textAlign = Paint.Align.CENTER
         val lineH = textSize * 1.24f
@@ -227,12 +229,16 @@ object AnnotatorBitmapIo {
         if (obj.textBg) {
             val padX = textSize * 0.56f
             val padY = textSize * 0.34f
-            val rect = RectF(tx - maxLineW * 0.5f - padX, ty - totalH * 0.5f - padY, tx + maxLineW * 0.5f + padX, ty + totalH * 0.5f + padY)
+            val rect = (scratch?.rectF ?: RectF()).apply {
+                set(tx - maxLineW * 0.5f - padX, ty - totalH * 0.5f - padY, tx + maxLineW * 0.5f + padX, ty + totalH * 0.5f + padY)
+            }
+            val shadowRect = (scratch?.shadowRectF ?: RectF()).apply {
+                set(rect.left, rect.top + textSize * 0.08f, rect.right, rect.bottom + textSize * 0.12f)
+            }
             val corner = textSize * 0.34f
             paint.style = Paint.Style.FILL
             paint.color = 0x2E000000
-            canvas.drawRoundRect(RectF(rect.left, rect.top + textSize * 0.08f, rect.right, rect.bottom + textSize * 0.12f), corner, corner, paint)
-            // 1:1 v3.2.2：白字配深墨半透底卡，彩/墨字配暖宣纸半透底卡 + 同色细描边
+            canvas.drawRoundRect(shadowRect, corner, corner, paint)
             paint.color = if (isLightInk) 0xD21A1C1A.toInt() else 0xEBFFFDF8.toInt()
             canvas.drawRoundRect(rect, corner, corner, paint)
             paint.style = Paint.Style.STROKE
@@ -257,7 +263,7 @@ object AnnotatorBitmapIo {
         }
     }
 
-    /** 真实底图采样像素块马赛克（最近邻放大，隐私遮挡锐利清晰）。 */
+    /** 真实底图采样像素块马赛克（最近邻放大，预览走缓存位图零逐帧分配）。 */
     private fun drawRealMosaic(
         canvas: Canvas,
         baseBitmap: Bitmap?,
@@ -266,9 +272,10 @@ object AnnotatorBitmapIo {
         left: Float,
         top: Float,
         w: Float,
-        h: Float
+        h: Float,
+        scratch: AnnotatorDrawScratch?
     ) {
-        val dst = boxRectF(p0, p1, left, top, w, h)
+        val dst = fillBoxRectF(scratch?.rectF ?: RectF(), p0, p1, left, top, w, h)
         if (dst.width() < 2f || dst.height() < 2f) return
         val nx0 = min(p0.x, p1.x).coerceIn(0f, 1f)
         val ny0 = min(p0.y, p1.y).coerceIn(0f, 1f)
@@ -279,21 +286,30 @@ object AnnotatorBitmapIo {
             val sy0 = (ny0 * baseBitmap.height).roundToInt().coerceIn(0, baseBitmap.height - 1)
             val sx1 = (nx1 * baseBitmap.width).roundToInt().coerceIn(sx0 + 1, baseBitmap.width)
             val sy1 = (ny1 * baseBitmap.height).roundToInt().coerceIn(sy0 + 1, baseBitmap.height)
-            val sw = sx1 - sx0; val sh = sy1 - sy0
-            val blockPx = (min(baseBitmap.width, baseBitmap.height) * 0.022f).roundToInt().coerceIn(8, 28)
-            val tinyW = max(2, ceil(sw.toDouble() / blockPx).toInt()).coerceAtMost(80)
-            val tinyH = max(2, ceil(sh.toDouble() / blockPx).toInt()).coerceAtMost(80)
-            val ok = runCatching {
-                val tiny = Bitmap.createBitmap(tinyW, tinyH, Bitmap.Config.ARGB_8888)
-                Canvas(tiny).drawBitmap(baseBitmap, Rect(sx0, sy0, sx1, sy1), Rect(0, 0, tinyW, tinyH), Paint(Paint.FILTER_BITMAP_FLAG))
-                val blockyPaint = Paint().apply { isFilterBitmap = false; isAntiAlias = false }
-                canvas.drawBitmap(tiny, Rect(0, 0, tinyW, tinyH), dst, blockyPaint)
-                tiny.recycle()
-                true
-            }.getOrDefault(false)
-            if (ok) return
+            if (scratch != null) {
+                val cached = scratch.getOrBuildMosaicTiny(baseBitmap, sx0, sy0, sx1, sy1)
+                if (cached != null && !cached.isRecycled) {
+                    scratch.srcRect.set(0, 0, cached.width, cached.height)
+                    canvas.drawBitmap(cached, scratch.srcRect, dst, scratch.blockyPaint)
+                    return
+                }
+            } else {
+                val sw = sx1 - sx0; val sh = sy1 - sy0
+                val blockPx = (min(baseBitmap.width, baseBitmap.height) * 0.022f).roundToInt().coerceIn(8, 28)
+                val tinyW = max(2, ceil(sw.toDouble() / blockPx).toInt()).coerceAtMost(80)
+                val tinyH = max(2, ceil(sh.toDouble() / blockPx).toInt()).coerceAtMost(80)
+                val ok = runCatching {
+                    val tiny = Bitmap.createBitmap(tinyW, tinyH, Bitmap.Config.ARGB_8888)
+                    Canvas(tiny).drawBitmap(baseBitmap, Rect(sx0, sy0, sx1, sy1), Rect(0, 0, tinyW, tinyH), Paint(Paint.FILTER_BITMAP_FLAG))
+                    val blockyPaint = Paint().apply { isFilterBitmap = false; isAntiAlias = false }
+                    canvas.drawBitmap(tiny, Rect(0, 0, tinyW, tinyH), dst, blockyPaint)
+                    tiny.recycle()
+                    true
+                }.getOrDefault(false)
+                if (ok) return
+            }
         }
-        val paint = Paint().apply { style = Paint.Style.FILL; color = 0xD8CFCAC0.toInt() }
+        val paint = scratch?.mosaicFallbackPaint ?: Paint().apply { style = Paint.Style.FILL; color = 0xD8CFCAC0.toInt() }
         canvas.drawRect(dst, paint)
     }
 
@@ -305,19 +321,30 @@ object AnnotatorBitmapIo {
         top: Float,
         w: Float,
         h: Float,
-        handleRadiusPx: Float
+        handleRadiusPx: Float,
+        scratch: AnnotatorDrawScratch? = null
     ) {
-        val shadow = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0xAA000000.toInt(); strokeWidth = handleRadiusPx * 0.34f }
-        val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            style = Paint.Style.STROKE; color = 0xFFFFFFFF.toInt(); strokeWidth = handleRadiusPx * 0.18f
-            pathEffect = DashPathEffect(floatArrayOf(handleRadiusPx * 0.9f, handleRadiusPx * 0.6f), 0f)
+        val shadow = (scratch?.selShadowPaint ?: Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; color = 0xAA000000.toInt()
+        }).apply { strokeWidth = handleRadiusPx * 0.34f }
+        val stroke = if (scratch != null) {
+            scratch.ensureSelectionDash(handleRadiusPx)
+            scratch.selStrokePaint.apply { strokeWidth = handleRadiusPx * 0.18f }
+        } else {
+            Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; color = 0xFFFFFFFF.toInt(); strokeWidth = handleRadiusPx * 0.18f
+                pathEffect = DashPathEffect(floatArrayOf(handleRadiusPx * 0.9f, handleRadiusPx * 0.6f), 0f)
+            }
         }
+        val knobShadow = scratch?.knobShadowPaint ?: Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55000000 }
+        val knobFill = scratch?.knobFillPaint ?: Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = 0xFFFFFFFF.toInt() }
+        val knobRing = (scratch?.knobRingPaint ?: Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE; color = 0xFF2D5A3D.toInt()
+        }).apply { strokeWidth = handleRadiusPx * 0.24f }
         fun drawKnob(kx: Float, ky: Float) {
-            val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = 0xFFFFFFFF.toInt() }
-            val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; color = 0xFF2D5A3D.toInt(); strokeWidth = handleRadiusPx * 0.24f }
-            canvas.drawCircle(kx, ky, handleRadiusPx * 0.72f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55000000 })
-            canvas.drawCircle(kx, ky, handleRadiusPx * 0.62f, fill)
-            canvas.drawCircle(kx, ky, handleRadiusPx * 0.62f, ring)
+            canvas.drawCircle(kx, ky, handleRadiusPx * 0.72f, knobShadow)
+            canvas.drawCircle(kx, ky, handleRadiusPx * 0.62f, knobFill)
+            canvas.drawCircle(kx, ky, handleRadiusPx * 0.62f, knobRing)
         }
         if (obj.tool == AnnotatorTool.ARROW && obj.points.size >= 2) {
             val s = obj.points.first(); val e = obj.points.last()
@@ -327,7 +354,9 @@ object AnnotatorBitmapIo {
         }
         val b = AnnotatorSpec.computeObjectBounds(obj, w, h)
         val pad = handleRadiusPx * 0.45f
-        val r = RectF(left + b.left * w - pad, top + b.top * h - pad, left + b.right * w + pad, top + b.bottom * h + pad)
+        val r = (scratch?.rectF ?: RectF()).apply {
+            set(left + b.left * w - pad, top + b.top * h - pad, left + b.right * w + pad, top + b.bottom * h + pad)
+        }
         canvas.drawRoundRect(r, 4f, 4f, shadow)
         canvas.drawRoundRect(r, 4f, 4f, stroke)
         if (obj.tool != AnnotatorTool.BRUSH && obj.tool != AnnotatorTool.HIGHLIGHTER) {
@@ -391,6 +420,8 @@ object AnnotatorBitmapIo {
         saved
     }
 
-    private fun boxRectF(a: NormalizedPoint, b: NormalizedPoint, left: Float, top: Float, w: Float, h: Float) =
-        RectF(left + min(a.x, b.x) * w, top + min(a.y, b.y) * h, left + max(a.x, b.x) * w, top + max(a.y, b.y) * h)
+    private fun fillBoxRectF(out: RectF, a: NormalizedPoint, b: NormalizedPoint, left: Float, top: Float, w: Float, h: Float): RectF {
+        out.set(left + min(a.x, b.x) * w, top + min(a.y, b.y) * h, left + max(a.x, b.x) * w, top + max(a.y, b.y) * h)
+        return out
+    }
 }

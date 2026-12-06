@@ -96,7 +96,8 @@ fun SettingsSliderRow(
     formattedValue: String,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    step: Float? = null
+    step: Float? = null,
+    onValueChangeFinished: (() -> Unit)? = null
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
@@ -132,7 +133,10 @@ fun SettingsSliderRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     SliderStepButton("−", enabled = canDec) {
-                        if (!clickGuard()) onValueChange((value - step).coerceIn(valueRange.start, valueRange.endInclusive))
+                        if (!clickGuard()) {
+                            onValueChange((value - step).coerceIn(valueRange.start, valueRange.endInclusive))
+                            onValueChangeFinished?.invoke()
+                        }
                     }
                     Text(
                         text = formattedValue,
@@ -142,7 +146,10 @@ fun SettingsSliderRow(
                         modifier = Modifier.widthIn(min = 38.dp)
                     )
                     SliderStepButton("+", enabled = canInc) {
-                        if (!clickGuard()) onValueChange((value + step).coerceIn(valueRange.start, valueRange.endInclusive))
+                        if (!clickGuard()) {
+                            onValueChange((value + step).coerceIn(valueRange.start, valueRange.endInclusive))
+                            onValueChangeFinished?.invoke()
+                        }
                     }
                 }
             } else {
@@ -158,6 +165,7 @@ fun SettingsSliderRow(
             value = value,
             valueRange = valueRange,
             onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
             trackBrush = null,
             thumbColor = colors.accent,
             modifier = Modifier.fillMaxWidth()
@@ -202,13 +210,15 @@ fun SettingsLinearTrackSlider(
     trackBrush: Brush?,
     thumbColor: Color,
     modifier: Modifier = Modifier,
-    trackHeightDp: Float = 4.5f
+    trackHeightDp: Float = 4.5f,
+    onValueChangeFinished: (() -> Unit)? = null
 ) {
     val colors = LocalSujiColors.current
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
     val clickGuard = LocalSujiClickGuard.current
     val latestOnChange by rememberUpdatedState(onValueChange)
+    val latestOnFinish by rememberUpdatedState(onValueChangeFinished)
     val latestRange by rememberUpdatedState(valueRange)
     val latestValue by rememberUpdatedState(value)
     val latestGuard by rememberUpdatedState(clickGuard)
@@ -276,7 +286,9 @@ fun SettingsLinearTrackSlider(
                             }
                         }
                     } finally {
+                        val wasLocked = decision == SliderAxisDecision.HORIZONTAL_LOCK
                         dragging = false
+                        if (wasLocked) latestOnFinish?.invoke()
                     }
                 }
             },

@@ -88,7 +88,7 @@ import java.io.File
 fun WaterfallNoteWall(
     notes: List<NoteMetadata>,
     gridState: LazyStaggeredGridState,
-    bgHaze: HazeState,
+    bgHaze: HazeState? = null,
     searchQuery: String,
     searchHits: Map<String, NoteSearchHit>,
     selectedTags: Set<String>,
@@ -164,7 +164,7 @@ fun WaterfallNoteWall(
 @Composable
 private fun WaterfallNoteCard(
     note: NoteMetadata,
-    bgHaze: HazeState,
+    bgHaze: HazeState?,
     searchQuery: String,
     snippetOverride: String?,
     activeTagsLower: Set<String>,
@@ -233,8 +233,8 @@ private fun WaterfallNoteCard(
                         .aspectRatio(coverAspect.coerceIn(1.25f, 1.90f))
                         .background(colors.paperDeep.copy(alpha = 0.22f))
                 ) {
-                    val req = remember(coverRef, coverModel) {
-                        ImageRequest.Builder(context).data(coverModel).memoryCacheKey(coverRef).build()
+                    val req = remember(context, coverRef, coverModel) {
+                        ImageRequest.Builder(context).data(coverModel).memoryCacheKey("wf_$coverRef").build()
                     }
                     AsyncImage(
                         model = req,
@@ -248,8 +248,12 @@ private fun WaterfallNoteCard(
                             if (lockedRatio != coverAspect) coverAspect = lockedRatio
                             if (coverRawRgb == null) {
                                 scope.launch {
-                                    val sampled = withContext(Dispatchers.Default) {
-                                        runCatching { CoverMetaCache.sampleBitmapDominantRgb(image.toBitmap(), coverRef) }.getOrNull()
+                                    val sampled = withContext(Dispatchers.IO) {
+                                        if (coverModel is File) {
+                                            CoverMetaCache.sampleFileDominantRgb(coverModel, coverRef)
+                                        } else {
+                                            runCatching { CoverMetaCache.sampleBitmapDominantRgb(image.toBitmap(), coverRef) }.getOrNull()
+                                        }
                                     }
                                     if (sampled != null) coverRawRgb = sampled
                                 }

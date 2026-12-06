@@ -41,11 +41,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,66 +68,66 @@ import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.hazeEffect
 import java.io.File
 
-@Immutable
-private data class LongPressMotion(
-    val backdropProgress: Float,
-    val cardScale: Float,
-    val cardAlpha: Float,
-    val cardOffsetYPx: Float,
-    val menuScale: Float,
-    val menuAlpha: Float,
-    val menuOffsetYPx: Float
+@Stable
+private class LongPressMotionStates(
+    val backdropProgress: State<Float>,
+    val cardScale: State<Float>,
+    val cardAlpha: State<Float>,
+    val cardLiftDp: State<Float>,
+    val menuScale: State<Float>,
+    val menuAlpha: State<Float>,
+    val menuDropDp: State<Float>,
+    val breathPhase: State<Float>
 )
 
 @Composable
 private fun rememberLongPressMotion(
-    transition: Transition<Boolean>,
-    isVisible: Boolean
-): LongPressMotion {
-    val density = LocalDensity.current
-
-    val backdropProgress by transition.animateFloat(
+    transition: Transition<Boolean>
+): LongPressMotionStates {
+    val backdropProgress = transition.animateFloat(
         transitionSpec = {
             if (targetState) tween(260, easing = SujiTokens.EaseOut) else tween(210, easing = SujiTokens.EaseOut)
         },
         label = "bgFade"
     ) { if (it) 1f else 0f }
 
-    val cardScale by transition.animateFloat(
+    val cardScale = transition.animateFloat(
         transitionSpec = {
             if (targetState) spring(dampingRatio = 0.74f, stiffness = 420f) else tween(185, easing = SujiTokens.EaseOut)
         },
         label = "cardScale"
     ) { if (it) 1f else 0.88f }
 
-    val cardAlpha by transition.animateFloat(
+    val cardAlpha = transition.animateFloat(
         transitionSpec = {
             if (targetState) tween(200, easing = SujiTokens.EaseOut) else tween(165, easing = SujiTokens.EaseOut)
         },
         label = "cardAlpha"
     ) { if (it) 1f else 0f }
 
-    val cardLiftDp by transition.animateFloat(
+    val cardLiftDp = transition.animateFloat(
         transitionSpec = {
             if (targetState) spring(dampingRatio = 0.78f, stiffness = 400f) else tween(180, easing = SujiTokens.EaseOut)
         },
         label = "cardLift"
     ) { if (it) 0f else 14f }
 
-    val menuScale by transition.animateFloat(
+    val menuScale = transition.animateFloat(
         transitionSpec = {
             if (targetState) spring(dampingRatio = 0.78f, stiffness = 340f) else tween(160, easing = SujiTokens.EaseOut)
         },
         label = "menuScale"
     ) { if (it) 1f else 0.88f }
 
-    val menuAlpha by transition.animateFloat(
+    val menuAlpha = transition.animateFloat(
         transitionSpec = {
             if (targetState) tween(230, delayMillis = 45, easing = SujiTokens.EaseOut)
             else tween(145, easing = SujiTokens.EaseOut)
@@ -133,16 +135,16 @@ private fun rememberLongPressMotion(
         label = "menuAlpha"
     ) { if (it) 1f else 0f }
 
-    val menuDropDp by transition.animateFloat(
+    val menuDropDp = transition.animateFloat(
         transitionSpec = {
             if (targetState) spring(dampingRatio = 0.80f, stiffness = 350f) else tween(160, easing = SujiTokens.EaseOut)
         },
         label = "menuDrop"
     ) { if (it) 0f else -10f }
 
-    // 悬停期极克制的轻盈悬浮呼吸感（0.7% 缩放 + 2dp 微浮）
+    // 悬停期极克制的轻盈悬浮呼吸感（0.7% 缩放 + 2dp 微浮），State 仅在 graphicsLayer 阶段消费实现 0 重组
     val breathTransition = rememberInfiniteTransition(label = "cardBreath")
-    val breathPhase by breathTransition.animateFloat(
+    val breathPhase = breathTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
@@ -151,18 +153,19 @@ private fun rememberLongPressMotion(
         ),
         label = "breathPhase"
     )
-    val liveBreathScale = if (isVisible) 1f + 0.007f * breathPhase else 1f
-    val liveBreathFloatPx = with(density) { (if (isVisible) -2f * breathPhase else 0f).dp.toPx() }
 
-    return LongPressMotion(
-        backdropProgress = backdropProgress,
-        cardScale = cardScale * liveBreathScale,
-        cardAlpha = cardAlpha,
-        cardOffsetYPx = with(density) { cardLiftDp.dp.toPx() } + liveBreathFloatPx,
-        menuScale = menuScale,
-        menuAlpha = menuAlpha,
-        menuOffsetYPx = with(density) { menuDropDp.dp.toPx() }
-    )
+    return remember(transition) {
+        LongPressMotionStates(
+            backdropProgress = backdropProgress,
+            cardScale = cardScale,
+            cardAlpha = cardAlpha,
+            cardLiftDp = cardLiftDp,
+            menuScale = menuScale,
+            menuAlpha = menuAlpha,
+            menuDropDp = menuDropDp,
+            breathPhase = breathPhase
+        )
+    }
 }
 
 /**
@@ -171,6 +174,7 @@ private fun rememberLongPressMotion(
  * 2. 上方 252dp 预览卡采用轻弹性弹簧浮起，悬停时带微不可察的 2.6s 轻盈悬浮呼吸感；
  * 3. 下方 224dp 阶梯菜单错峰 45ms 自卡片下缘柔和绽开，左右 44dp+ 充裕虚化留白一触即退。
  */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun NoteLongPressOverlay(
     note: NoteMetadata?,
@@ -202,32 +206,42 @@ fun NoteLongPressOverlay(
 
     val activeNote = cachedNote ?: return
     val colors = LocalSujiColors.current
-    val motion = rememberLongPressMotion(transition, isVisible)
+    val density = LocalDensity.current
+    val motion = rememberLongPressMotion(transition)
+    val isVisibleState = rememberUpdatedState(isVisible)
     val scrimMaxAlpha = if (colors.isDark) 0.46f else 0.24f
+    val backdropHazeStyle = remember(colors.paper, colors.ink, scrimMaxAlpha) {
+        HazeStyle(
+            backgroundColor = colors.paper,
+            tint = HazeTint(colors.ink.copy(alpha = scrimMaxAlpha)),
+            blurRadius = 20.dp,
+            noiseFactor = 0f
+        )
+    }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .hazeEffect(
-                state = dockHaze,
-                style = HazeStyle(
-                    backgroundColor = colors.paper,
-                    tint = HazeTint(colors.ink.copy(alpha = scrimMaxAlpha * motion.backdropProgress)),
-                    blurRadius = (22f * motion.backdropProgress).coerceAtLeast(0.5f).dp,
-                    noiseFactor = 0.02f * motion.backdropProgress
-                )
-            )
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
                 enabled = isVisible,
                 onClick = onDismiss
-            )
-            .padding(horizontal = 44.dp, vertical = 36.dp),
+            ),
         contentAlignment = Alignment.Center
     ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = motion.backdropProgress.value }
+                .hazeEffect(state = dockHaze) {
+                    style = backdropHazeStyle
+                    inputScale = HazeInputScale.Fixed(0.30f)
+                }
+        )
         Column(
             modifier = Modifier
+                .padding(horizontal = 44.dp, vertical = 36.dp)
                 .widthIn(max = 252.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState()),
@@ -236,27 +250,29 @@ fun NoteLongPressOverlay(
         ) {
             Box(
                 modifier = Modifier.graphicsLayer {
-                    scaleX = motion.cardScale
-                    scaleY = motion.cardScale
-                    alpha = motion.cardAlpha
-                    translationY = motion.cardOffsetYPx
+                    val breath = if (isVisibleState.value) motion.breathPhase.value else 0f
+                    val finalScale = motion.cardScale.value * (1f + 0.007f * breath)
+                    scaleX = finalScale
+                    scaleY = finalScale
+                    alpha = motion.cardAlpha.value
+                    translationY = with(density) { (motion.cardLiftDp.value - 2f * breath).dp.toPx() }
                 }
             ) {
-                FocusedMiniNotePreviewCard(activeNote, dockHaze, resolveCoverFile)
+                FocusedMiniNotePreviewCard(activeNote, resolveCoverFile)
             }
 
             Box(
                 modifier = Modifier.graphicsLayer {
                     transformOrigin = TransformOrigin(0.5f, 0.08f)
-                    scaleX = motion.menuScale
-                    scaleY = motion.menuScale
-                    alpha = motion.menuAlpha
-                    translationY = motion.menuOffsetYPx
+                    val s = motion.menuScale.value
+                    scaleX = s
+                    scaleY = s
+                    alpha = motion.menuAlpha.value
+                    translationY = with(density) { motion.menuDropDp.value.dp.toPx() }
                 }
             ) {
                 FocusedGlassActionMenu(
                     note = activeNote,
-                    dockHaze = dockHaze,
                     onDismiss = onDismiss,
                     onSetPrivacy = onSetPrivacy,
                     onTogglePin = onTogglePin,
@@ -274,7 +290,6 @@ fun NoteLongPressOverlay(
 @Composable
 private fun FocusedGlassActionMenu(
     note: NoteMetadata,
-    dockHaze: HazeState,
     onDismiss: () -> Unit,
     onSetPrivacy: (String, String) -> Unit,
     onTogglePin: (String) -> Unit,
@@ -289,7 +304,7 @@ private fun FocusedGlassActionMenu(
     val bandColor = colors.paperDeep.copy(alpha = if (colors.isDark) 0.30f else 0.22f)
 
     SujiGlassSurface(
-        hazeState = dockHaze,
+        hazeState = null,
         shape = RoundedCornerShape(SujiTokens.CardRadiusGlass),
         enablePrism = false,
         elevation = 12.dp,

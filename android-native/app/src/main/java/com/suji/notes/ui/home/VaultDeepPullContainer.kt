@@ -1,7 +1,6 @@
 package com.suji.notes.ui.home
 
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.AnimationVector1D
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -52,6 +51,7 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -87,7 +87,8 @@ fun VaultDeepPullContainer(
     val maxPullTopPx = with(density) { (if (deepPullEnabled) 104.dp else 58.dp).toPx() }
     val maxPullBottomPx = with(density) { 58.dp.toPx() }
 
-    val pullOffsetY = remember { Animatable(0f) }
+    val pullOffsetY = remember { mutableFloatStateOf(0f) }
+    val pullAnimJob = remember { arrayOfNulls<Job>(1) }
     val rawTopPull = remember { mutableFloatStateOf(0f) }
     var armed by remember { mutableStateOf(false) }
     val tracker = remember { PullGestureTracker() }
@@ -99,8 +100,14 @@ fun VaultDeepPullContainer(
         tracker.interrupted = false
         rawTopPull.floatValue = 0f
         armed = false
-        if (abs(pullOffsetY.value) > 0.25f) {
-            scope.launch { pullOffsetY.animateTo(0f, tween(340, easing = SujiTokens.EaseOut)) }
+        val startY = pullOffsetY.floatValue
+        if (abs(startY) > 0.25f) {
+            pullAnimJob[0]?.cancel()
+            pullAnimJob[0] = scope.launch {
+                animate(startY, 0f, animationSpec = tween(340, easing = SujiTokens.EaseOut)) { v, _ ->
+                    pullOffsetY.floatValue = v
+                }
+            }
         }
         if (shouldFire) {
             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -127,14 +134,17 @@ fun VaultDeepPullContainer(
             hintRawPx = hintRawPx,
             triggerRawPx = triggerRawPx,
             isEnabled = { enabledState },
-            onSnapY = { y -> scope.launch { pullOffsetY.snapTo(y) } },
+            onSnapY = { y ->
+                pullAnimJob[0]?.cancel()
+                pullOffsetY.floatValue = y
+            },
             onUpdateTopIndicator = { raw, nextArmed, justArmed ->
                 if (justArmed) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 if (rawTopPull.floatValue != raw) rawTopPull.floatValue = raw
                 if (armed != nextArmed) armed = nextArmed
             },
             onRelease = { releasePull(cancelled = tracker.interrupted) },
-            hasVisualOffset = { abs(pullOffsetY.value) > 0.25f }
+            hasVisualOffset = { abs(pullOffsetY.floatValue) > 0.25f }
         )
     }
 
@@ -167,7 +177,7 @@ fun VaultDeepPullContainer(
             )
         }
         Box(
-            modifier = Modifier.fillMaxSize().graphicsLayer { translationY = pullOffsetY.value },
+            modifier = Modifier.fillMaxSize().graphicsLayer { translationY = pullOffsetY.floatValue },
             content = content
         )
     }
@@ -244,7 +254,7 @@ private fun buildVaultPullConnection(
 private fun VaultDeepPullPill(
     armed: Boolean,
     rawTopPull: FloatState,
-    pullOffsetY: Animatable<Float, AnimationVector1D>,
+    pullOffsetY: FloatState,
     hintRawPx: Float,
     triggerRawPx: Float,
     modifier: Modifier = Modifier
@@ -264,7 +274,7 @@ private fun VaultDeepPullPill(
                     val s = 0.88f + 0.12f * ratio
                     scaleX = s
                     scaleY = s
-                    translationY = (pullOffsetY.value * 0.32f).coerceAtLeast(0f)
+                    translationY = (pullOffsetY.floatValue * 0.32f).coerceAtLeast(0f)
                 }
             }
             .clip(CircleShape)

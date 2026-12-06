@@ -79,6 +79,7 @@ fun HomeTopBar(
     inVaultView: Boolean,
     showVaultButton: Boolean,
     syncState: SyncUiState,
+    isVisible: Boolean = true,
     onLogoLongPress: () -> Unit,
     onLockVault: () -> Unit,
     onToggleSyncPopover: () -> Unit,
@@ -106,15 +107,15 @@ fun HomeTopBar(
         else -> colors.inkGhost.copy(alpha = 0.65f)
     }
 
-    val syncAlpha = if (syncState.syncing) {
+    val syncAlphaState = if (syncState.syncing && isVisible) {
         val transition = rememberInfiniteTransition(label = "syncBreathe")
         transition.animateFloat(
             initialValue = 0.35f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(tween(700), RepeatMode.Reverse),
             label = "syncAlpha"
-        ).value
-    } else 1f
+        )
+    } else null
 
     SujiTopBar(
         left = {
@@ -189,9 +190,10 @@ fun HomeTopBar(
                 Box(
                     modifier = Modifier
                         .size(7.dp)
-                        .alpha(syncAlpha)
-                        .clip(CircleShape)
-                        .background(syncDotColor)
+                        .drawBehind {
+                            val a = syncAlphaState?.value ?: 1f
+                            drawCircle(color = syncDotColor.copy(alpha = syncDotColor.alpha * a))
+                        }
                 )
             }
             SujiIconSlot(Icons.Rounded.DeleteOutline, sujiString(R.string.tr_common_delete), onClick = onOpenTrash)

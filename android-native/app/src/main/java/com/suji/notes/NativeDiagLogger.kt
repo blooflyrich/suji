@@ -9,6 +9,7 @@ import java.io.StringWriter
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 object NativeDiagLogger {
@@ -16,6 +17,9 @@ object NativeDiagLogger {
   private const val MAX_FILE_BYTES = 200 * 1024L
   private val lock = Any()
   private val handlerInstalled = AtomicBoolean(false)
+  private val ioExecutor = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "suji-diag-log").apply { isDaemon = true }
+  }
 
   private fun now(): String {
     return try {
@@ -57,7 +61,8 @@ object NativeDiagLogger {
   fun log(context: Context, tag: String, message: String) {
     val line = "[${now()}] [$tag] $message\n"
     Log.i(tag, message)
-    appendFile(logDir(context), "native-diag.log", line)
+    val appCtx = context.applicationContext
+    ioExecutor.execute { appendFile(logDir(appCtx), "native-diag.log", line) }
   }
 
   fun error(context: Context, tag: String, message: String, throwable: Throwable? = null) {
@@ -70,7 +75,9 @@ object NativeDiagLogger {
       if (!sb.endsWith("\n")) sb.append("\n")
     }
     Log.e(tag, message, throwable)
-    appendFile(logDir(context), "native-diag.log", sb.toString())
+    val appCtx = context.applicationContext
+    val payload = sb.toString()
+    ioExecutor.execute { appendFile(logDir(appCtx), "native-diag.log", payload) }
   }
 
   fun installUncaughtExceptionHandler(context: Context) {

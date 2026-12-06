@@ -35,7 +35,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -205,6 +205,7 @@ private fun CategoryBreadcrumbBar(
     onSelectCategory: (String) -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     val isUncat = activeCategory == HomeFilterEngine.UNCATEGORIZED_KEY
     val ancestors = remember(activeCategory) {
         if (isUncat) emptyList() else NoteDisplayUtils.categoryAncestors(activeCategory)
@@ -227,22 +228,16 @@ private fun CategoryBreadcrumbBar(
         ) {
             Text(
                 text = "全部",
-                fontSize = 11.5.sp,
-                color = colors.inkFaint,
+                style = sujiTightTextStyle(fontFamily, 11.5.sp, 13.5.sp, colors.inkFaint),
                 maxLines = 1,
                 softWrap = false,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(5.dp))
-                    .clickable { onSelectCategory("") }
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                modifier = Modifier.clip(RoundedCornerShape(5.dp)).clickable { onSelectCategory("") }.padding(horizontal = 4.dp, vertical = 2.dp)
             )
             if (isUncat) {
-                Text("›", fontSize = 11.sp, color = colors.accent.copy(alpha = 0.45f))
+                Text("›", style = sujiTightTextStyle(fontFamily, 11.sp, 13.sp, colors.accent.copy(alpha = 0.45f)))
                 Text(
                     text = sujiString(R.string.tr_main_category_uncategorized),
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.Medium,
-                    color = colors.accent,
+                    style = sujiTightTextStyle(fontFamily, 11.5.sp, 13.5.sp, colors.accent, FontWeight.Medium),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -250,18 +245,13 @@ private fun CategoryBreadcrumbBar(
                 ancestors.forEachIndexed { idx, path ->
                     val name = path.substringAfterLast('/')
                     val isLast = idx == ancestors.lastIndex
-                    Text("›", fontSize = 11.sp, color = colors.accent.copy(alpha = 0.45f))
+                    Text("›", style = sujiTightTextStyle(fontFamily, 11.sp, 13.sp, colors.accent.copy(alpha = 0.45f)))
                     Text(
                         text = name,
-                        fontSize = 11.5.sp,
-                        fontWeight = if (isLast) FontWeight.Medium else FontWeight.Normal,
-                        color = if (isLast) colors.accent else colors.inkSoft,
+                        style = sujiTightTextStyle(fontFamily, 11.5.sp, 13.5.sp, if (isLast) colors.accent else colors.inkSoft, if (isLast) FontWeight.Medium else FontWeight.Normal),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(5.dp))
-                            .then(if (!isLast) Modifier.clickable { onSelectCategory(path) } else Modifier)
-                            .padding(horizontal = 3.dp, vertical = 2.dp)
+                        modifier = Modifier.clip(RoundedCornerShape(5.dp)).then(if (!isLast) Modifier.clickable { onSelectCategory(path) } else Modifier).padding(horizontal = 3.dp, vertical = 2.dp)
                     )
                 }
             }
@@ -297,6 +287,7 @@ fun TagFilterRibbon(
     onOpenTagDrawer: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
     if (stats.isEmpty()) {
         if (!isWaterfall) return
         Row(
@@ -310,11 +301,10 @@ fun TagFilterRibbon(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
-            Text("#", fontFamily = FontFamily.Monospace, fontWeight = FontWeight.SemiBold, fontSize = 11.sp, color = colors.accent)
+            Text("#", style = sujiTightTextStyle(FontFamily.Monospace, 11.sp, 13.sp, colors.accent, FontWeight.SemiBold))
             Text(
                 text = sujiString(R.string.tr_tags_empty_hint),
-                fontSize = 10.5.sp,
-                color = colors.inkGhost,
+                style = sujiTightTextStyle(fontFamily, 10.5.sp, 13.sp, colors.inkGhost),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -325,7 +315,6 @@ fun TagFilterRibbon(
     val hasFilter = selectedTags.isNotEmpty()
     val selectedLower = remember(selectedTags) { selectedTags.map { it.lowercase() }.toSet() }
     val pinnedLower = remember(pinnedTags) { pinnedTags.map { it.lowercase() }.toSet() }
-    val fontFamily = LocalSujiFontFamily.current
     val pillShape = RoundedCornerShape(SujiTokens.PillRadius)
 
     Row(
@@ -336,19 +325,14 @@ fun TagFilterRibbon(
             modifier = Modifier
                 .weight(1f)
                 .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                .drawWithContent {
-                    drawContent()
+                .drawWithCache {
                     val fadePx = 16.dp.toPx().coerceAtMost(size.width * 0.25f)
-                    if (fadePx > 1f) {
-                        drawRect(
-                            brush = Brush.horizontalGradient(
-                                0f to Color.Black,
-                                1f to Color.Transparent,
-                                startX = size.width - fadePx,
-                                endX = size.width
-                            ),
-                            blendMode = BlendMode.DstIn
-                        )
+                    val maskBrush = if (fadePx > 1f) {
+                        Brush.horizontalGradient(0f to Color.Black, 1f to Color.Transparent, startX = size.width - fadePx, endX = size.width)
+                    } else null
+                    onDrawWithContent {
+                        drawContent()
+                        if (maskBrush != null) drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
                     }
                 }
         ) {

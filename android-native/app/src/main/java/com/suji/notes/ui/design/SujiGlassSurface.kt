@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiColors
 import com.suji.notes.ui.theme.SujiTokens
+import dev.chrisbanes.haze.ExperimentalHazeApi
+import dev.chrisbanes.haze.HazeInputScale
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
@@ -223,9 +225,9 @@ private fun Modifier.prismCrystalGlassOverlay(
         drawRect(brush = primaryPool)
         drawRect(brush = coolPool)
         drawContent()
-        drawRect(brush = topLip)
-        drawRect(brush = leftLip)
-        drawRect(brush = bottomLip)
+        drawRect(brush = topLip, topLeft = Offset.Zero, size = Size(w, topLipPx))
+        drawRect(brush = leftLip, topLeft = Offset.Zero, size = Size(leftLipPx, h))
+        drawRect(brush = bottomLip, topLeft = Offset(0f, h - bottomLipPx), size = Size(w, bottomLipPx))
         drawOutline(outline = outline, brush = rimBrush, style = rimStroke)
     }
 }
@@ -235,6 +237,7 @@ private fun Modifier.prismCrystalGlassOverlay(
  * - `enablePrism = true, blurRadius = 0.dp`（宣纸背景上的瀑布流/清单玻璃卡片）：纯卡外 6 圈柔影（0 内部像素、杜绝 HWUI「回字形」挖空阴影）+ 高通透晶体层（整卡均匀透出宣纸纹路）+ 双色底部琉璃折射 + 360° 亮白菲涅尔棱边；
  * - `enablePrism = false`（底栏胶囊、圆形麦克风、同步浮窗、2A 菜单、编辑页工具浮层）：匀净通透磨砂石英玻璃（走 `dockHaze` 实时模糊）。
  */
+@OptIn(ExperimentalHazeApi::class)
 @Composable
 fun SujiGlassSurface(
     modifier: Modifier = Modifier,
@@ -291,17 +294,21 @@ fun SujiGlassSurface(
         )
     }
 
+    val hazeStyle = remember(colors.paper, hazeTintColor, blurRadius) {
+        HazeStyle(
+            backgroundColor = colors.paper,
+            tint = HazeTint(hazeTintColor),
+            blurRadius = blurRadius,
+            noiseFactor = 0f
+        )
+    }
+
     val hazeMod = when {
         useCrystalSeeThrough -> Modifier
-        hazeState != null -> Modifier.hazeEffect(
-            state = hazeState,
-            style = HazeStyle(
-                backgroundColor = colors.paper,
-                tint = HazeTint(hazeTintColor),
-                blurRadius = blurRadius,
-                noiseFactor = if (enablePrism) 0.008f else 0.015f
-            )
-        )
+        hazeState != null -> Modifier.hazeEffect(state = hazeState) {
+            style = hazeStyle
+            inputScale = HazeInputScale.Fixed(0.45f)
+        }
         else -> Modifier.background(hazeTintColor)
     }
 

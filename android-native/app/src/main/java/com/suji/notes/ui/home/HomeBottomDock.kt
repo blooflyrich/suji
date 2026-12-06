@@ -45,6 +45,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -221,7 +222,8 @@ private fun BottomDockSearchCapsule(
     val searchFocusRequester = remember { FocusRequester() }
     var searchFocused by remember { mutableStateOf(false) }
     var imeShownDuringFocus by remember { mutableStateOf(false) }
-    val imeVisible = WindowInsets.ime.getBottom(density) > 0
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
 
     // 软键盘被返回键或收起键关闭后立刻清除焦点，杜绝搜索光标常驻及回到主页自动弹出输入法
     LaunchedEffect(searchFocused, imeVisible) {

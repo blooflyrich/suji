@@ -36,6 +36,7 @@ import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSingleLineInput
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
 import com.suji.notes.ui.theme.normalizeTag
 
@@ -116,9 +117,7 @@ internal fun TagGroupDialog(
             if (canCommit) {
                 Text(
                     text = "#$tag → #$previewTarget",
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.sp,
-                    color = colors.inkSoft,
+                    style = sujiTightTextStyle(FontFamily.Monospace, 11.sp, 14.sp, colors.inkSoft),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(9.dp))
@@ -129,8 +128,7 @@ internal fun TagGroupDialog(
             if (willMerge) {
                 Text(
                     text = sujiString(R.string.tr_tags_rename_will_merge, previewTarget),
-                    fontSize = 11.sp,
-                    color = colors.accent,
+                    style = sujiTightTextStyle(LocalSujiFontFamily.current, 11.sp, 14.sp, colors.accent),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))

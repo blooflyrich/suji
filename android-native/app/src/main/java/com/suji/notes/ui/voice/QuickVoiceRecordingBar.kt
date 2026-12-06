@@ -44,8 +44,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +77,7 @@ import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -123,11 +126,14 @@ fun QuickVoiceRecordingBar(
                 onToast = onToast
             )
         } else {
+            val idleWave = remember { FloatArray(VoiceNoteFormatter.WAVEFORM_BAR_COUNT) { 0.16f } }
+            val idleTick = remember { mutableIntStateOf(0) }
             // 退场动画期间保留静默占位快照，避免提前卸载造成闪断（Rule 18）
             VoiceRecordingBarVisual(
                 mode = cachedMode,
-                elapsedMs = 0L,
-                waveform = List(VoiceNoteFormatter.WAVEFORM_BAR_COUNT) { 0.16f },
+                elapsedSec = 0L,
+                waveform = idleWave,
+                waveformTick = idleTick,
                 confirmCancelArmed = false,
                 isSaving = false,
                 dockHaze = dockHaze,
@@ -152,8 +158,9 @@ private fun ActiveVoiceRecordingPill(
 
     var started by remember { mutableStateOf(false) }
     var isSaving by remember { mutableStateOf(false) }
-    var elapsedMs by remember { mutableLongStateOf(0L) }
-    var waveform by remember { mutableStateOf(List(VoiceNoteFormatter.WAVEFORM_BAR_COUNT) { 0.16f }) }
+    var elapsedSec by remember { mutableLongStateOf(0L) }
+    val waveform = remember { FloatArray(VoiceNoteFormatter.WAVEFORM_BAR_COUNT) { 0.16f } }
+    val waveformTick = remember { mutableIntStateOf(0) }
     var confirmCancelArmed by remember { mutableStateOf(false) }
 
     val permissionDeniedMsg = sujiString(R.string.tr_voice_permission_denied)
@@ -164,12 +171,14 @@ private fun ActiveVoiceRecordingPill(
 
     fun beginRecording() {
         EditorAudioCoordinator.stopAny()
-        recorder.start()
-            .onSuccess { started = true }
-            .onFailure {
-                onToast("$startFailedMsg：${it.message.orEmpty()}")
-                onDismiss()
-            }
+        scope.launch {
+            withContext(Dispatchers.IO) { recorder.start() }
+                .onSuccess { started = true }
+                .onFailure {
+                    onToast("$startFailedMsg：${it.message.orEmpty()}")
+                    onDismiss()
+                }
+        }
     }
 
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -184,8 +193,12 @@ private fun ActiveVoiceRecordingPill(
 
     LaunchedEffect(started, isSaving) {
         while (started && !isSaving) {
-            elapsedMs = recorder.elapsedMs
-            waveform = VoiceNoteFormatter.pushWaveformSample(waveform, recorder.pollNormalizedAmplitude())
+            val sec = (recorder.elapsedMs / 1000L).coerceAtLeast(0L)
+            if (sec != elapsedSec) elapsedSec = sec
+            val amp = recorder.pollNormalizedAmplitude().coerceIn(0.12f, 1f)
+            for (i in 0 until waveform.size - 1) waveform[i] = waveform[i + 1]
+            waveform[waveform.lastIndex] = amp
+            waveformTick.intValue++
             delay(65L)
         }
     }
@@ -198,17 +211,17 @@ private fun ActiveVoiceRecordingPill(
     }
 
     DisposableEffect(Unit) {
-        onDispose { recorder.cancelAndCleanup() }
+        onDispose { CoroutineScope(Dispatchers.IO).launch { recorder.cancelAndCleanup() } }
     }
 
     fun handleCancel(fromBackKey: Boolean) {
         if (isSaving) return
-        if (VoiceNoteFormatter.shouldRequireDoubleTapCancel(elapsedMs) && !confirmCancelArmed) {
+        if (VoiceNoteFormatter.shouldRequireDoubleTapCancel(recorder.elapsedMs) && !confirmCancelArmed) {
             confirmCancelArmed = true
             if (fromBackKey) onToast(confirmBackMsg)
             return
         }
-        recorder.cancelAndCleanup()
+        CoroutineScope(Dispatchers.IO).launch { recorder.cancelAndCleanup() }
         onToast(cancelledMsg)
         onDismiss()
     }
@@ -238,8 +251,9 @@ private fun ActiveVoiceRecordingPill(
 
     VoiceRecordingBarVisual(
         mode = mode,
-        elapsedMs = elapsedMs,
+        elapsedSec = elapsedSec,
         waveform = waveform,
+        waveformTick = waveformTick,
         confirmCancelArmed = confirmCancelArmed,
         isSaving = isSaving,
         dockHaze = dockHaze,
@@ -251,8 +265,9 @@ private fun ActiveVoiceRecordingPill(
 @Composable
 private fun VoiceRecordingBarVisual(
     mode: VoiceRecordMode,
-    elapsedMs: Long,
-    waveform: List<Float>,
+    elapsedSec: Long,
+    waveform: FloatArray,
+    waveformTick: IntState,
     confirmCancelArmed: Boolean,
     isSaving: Boolean,
     dockHaze: HazeState,
@@ -294,7 +309,7 @@ private fun VoiceRecordingBarVisual(
                     softWrap = false
                 )
                 Text(
-                    text = VoiceNoteFormatter.formatDuration(elapsedMs),
+                    text = VoiceNoteFormatter.formatDuration(elapsedSec * 1000L),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 14.sp,
                     lineHeight = 16.sp,
@@ -307,6 +322,7 @@ private fun VoiceRecordingBarVisual(
 
             VoiceWaveformCanvas(
                 waveform = waveform,
+                tick = waveformTick,
                 accentColor = colors.accent,
                 tailColor = cinnabar,
                 modifier = Modifier.weight(1f).height(26.dp).padding(horizontal = 2.dp)
@@ -375,7 +391,7 @@ private fun VoiceRecordingBarVisual(
 
 @Composable
 private fun VoicePulseDot(color: Color, isSaving: Boolean) {
-    val pulse by rememberInfiniteTransition(label = "voiceDotPulse").animateFloat(
+    val pulseState = rememberInfiniteTransition(label = "voiceDotPulse").animateFloat(
         initialValue = 0.42f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(tween(680, easing = FastOutSlowInEasing), RepeatMode.Reverse),
@@ -385,14 +401,19 @@ private fun VoicePulseDot(color: Color, isSaving: Boolean) {
         Box(
             modifier = Modifier
                 .size(14.dp)
-                .graphicsLayer { alpha = (1f - pulse) * 0.45f; val s = 0.85f + pulse * 0.4f; scaleX = s; scaleY = s }
+                .graphicsLayer {
+                    val pulse = pulseState.value
+                    alpha = (1f - pulse) * 0.45f
+                    val s = 0.85f + pulse * 0.4f
+                    scaleX = s; scaleY = s
+                }
                 .clip(CircleShape)
                 .background(color)
         )
         Box(
             modifier = Modifier
                 .size(8.dp)
-                .graphicsLayer { alpha = if (isSaving) 0.5f else 0.72f + pulse * 0.28f }
+                .graphicsLayer { alpha = if (isSaving) 0.5f else 0.72f + pulseState.value * 0.28f }
                 .clip(CircleShape)
                 .background(color)
         )
@@ -401,12 +422,14 @@ private fun VoicePulseDot(color: Color, isSaving: Boolean) {
 
 @Composable
 private fun VoiceWaveformCanvas(
-    waveform: List<Float>,
+    waveform: FloatArray,
+    tick: IntState,
     accentColor: Color,
     tailColor: Color,
     modifier: Modifier = Modifier
 ) {
     Canvas(modifier = modifier) {
+        if (tick.intValue < 0) return@Canvas
         val count = waveform.size.coerceAtLeast(1)
         val barW = (size.width / (count * 1.9f)).coerceIn(2.2.dp.toPx(), 4.dp.toPx())
         val totalGap = (size.width - barW * count).coerceAtLeast(0f)

@@ -71,7 +71,7 @@ fun CategoryTreeListView(
     tree: List<CategoryNode>,
     expandedPaths: Set<String>,
     listState: LazyListState,
-    bgHaze: HazeState,
+    bgHaze: HazeState? = null,
     selectedCategory: String,
     searchQuery: String,
     searchHits: Map<String, NoteSearchHit>,
@@ -128,6 +128,15 @@ fun CategoryTreeListView(
                         is TreeListRow.SubcategoryInput -> "subin_${row.parentPath}"
                         is TreeListRow.EmptyFolderHint -> "empty_${row.path}"
                         is TreeListRow.NoteRow -> "note_${row.depth}_${row.note.id}"
+                    }
+                },
+                contentType = { row ->
+                    when (row) {
+                        is TreeListRow.SectionTitle -> "section"
+                        is TreeListRow.FolderRow -> "folder"
+                        is TreeListRow.SubcategoryInput -> "subin"
+                        is TreeListRow.EmptyFolderHint -> "empty"
+                        is TreeListRow.NoteRow -> "note"
                     }
                 }
             ) { row ->
@@ -260,7 +269,7 @@ private fun NoteListRowCard(
     note: NoteMetadata,
     depth: Int,
     showCategoryChip: Boolean,
-    bgHaze: HazeState,
+    bgHaze: HazeState?,
     searchQuery: String,
     snippetOverride: String?,
     resolveCoverFile: (String) -> File,
@@ -314,8 +323,11 @@ private fun NoteListRowCard(
                 val model = remember(coverRef) {
                     if (coverRef.startsWith("http", true)) coverRef else resolveCoverFile(coverRef)
                 }
+                val req = remember(context, model, coverRef) {
+                    ImageRequest.Builder(context).data(model).memoryCacheKey("list40_$coverRef").build()
+                }
                 AsyncImage(
-                    model = ImageRequest.Builder(context).data(model).memoryCacheKey(coverRef).build(),
+                    model = req,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     onError = { thumbFailed = true },

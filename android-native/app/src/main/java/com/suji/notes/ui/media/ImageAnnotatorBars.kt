@@ -148,9 +148,10 @@ internal fun StudioIconPill(
 @Composable
 internal fun AnnotatorHintStrip(
     tool: AnnotatorTool, keepLocked: Boolean, cropActive: Boolean,
-    zoomScale: Float, onResetZoom: () -> Unit, onExitCrop: () -> Unit
+    readZoomScale: () -> Float, onResetZoom: () -> Unit, onExitCrop: () -> Unit
 ) {
     val fontFamily = LocalSujiFontFamily.current
+    val zoomScale = readZoomScale()
     val hint = when {
         cropActive -> sujiString(R.string.tr_annotator_hint_crop)
         tool == AnnotatorTool.SELECT -> sujiString(R.string.tr_annotator_hint_select)
@@ -170,12 +171,16 @@ internal fun AnnotatorHintStrip(
             Text(
                 sujiString(R.string.tr_annotator_exit_crop),
                 style = sujiTightTextStyle(fontFamily, 10.5.sp, 13.sp, Color(0xFFEBC176), FontWeight.Medium),
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.12f)).clickable(onClick = onExitCrop).padding(horizontal = 8.dp, vertical = 2.dp)
             )
         } else if (zoomScale > 1.03f) {
             Text(
                 "${(zoomScale * 100).roundToInt()}%",
-                fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = Color.White.copy(alpha = 0.85f),
+                style = sujiTightTextStyle(FontFamily.Monospace, 10.5.sp, 13.sp, Color.White.copy(alpha = 0.85f)),
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier.clip(RoundedCornerShape(50)).background(Color.White.copy(alpha = 0.14f)).clickable(onClick = onResetZoom).padding(horizontal = 8.dp, vertical = 2.dp)
             )
         }

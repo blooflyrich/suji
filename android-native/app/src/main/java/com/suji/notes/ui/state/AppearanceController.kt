@@ -12,6 +12,8 @@ import com.suji.notes.ui.theme.resolvePaperThemeForMode
 import com.suji.notes.ui.theme.resolveSujiColors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -28,6 +30,10 @@ class AppearanceController(
     private val sessionFlow: MutableStateFlow<AppSessionState>,
     private val persistConfig: ((AppConfig) -> AppConfig) -> Unit
 ) {
+
+    private var monetPersistJob: Job? = null
+    private var bgPersistJob: Job? = null
+    private var writingPersistJob: Job? = null
 
     fun isSystemDarkNow(): Boolean {
         val uiMode = app.resources.configuration.uiMode
@@ -75,10 +81,21 @@ class AppearanceController(
         persistConfig { it.copy(defaultNoteKind = clean) }
     }
 
-    fun setManualMonetSeed(hex: String) {
-        repo.setManualMonetSeedHex(hex)
+    fun setManualMonetSeed(hex: String, immediate: Boolean = true) {
+        val cur = sessionFlow.value
+        if (cur.isManualMonetSeed && cur.monetSeedHex.equals(hex, ignoreCase = true)) return
         sessionFlow.update { it.copy(monetSeedHex = hex, isManualMonetSeed = true) }
-        syncFloatingThemePalette()
+        monetPersistJob?.cancel()
+        if (immediate) {
+            repo.setManualMonetSeedHex(hex)
+            syncFloatingThemePalette()
+        } else {
+            monetPersistJob = scope.launch {
+                delay(250L)
+                repo.setManualMonetSeedHex(hex)
+                syncFloatingThemePalette()
+            }
+        }
     }
 
     fun resetMonetToWallpaper(onDone: ((String) -> Unit)? = null) {
@@ -120,9 +137,14 @@ class AppearanceController(
 
     fun setFontSizeSp(sp: Int) {
         val clamped = sp.coerceIn(8, 30)
-        repo.setFontSizeSp(clamped)
+        if (clamped == sessionFlow.value.fontSizeSp) return
         sessionFlow.update { it.copy(fontSizeSp = clamped) }
-        persistConfig { it.copy(fontSize = clamped) }
+        writingPersistJob?.cancel()
+        writingPersistJob = scope.launch {
+            delay(250L)
+            repo.setFontSizeSp(clamped)
+            persistConfig { it.copy(fontSize = clamped) }
+        }
     }
 
     fun setReadingWidth(width: String) {
@@ -143,7 +165,13 @@ class AppearanceController(
 
     fun setTabIndentSize(size: Int) {
         val clamped = size.coerceIn(1, 8)
-        persistConfig { it.copy(tabIndentSize = clamped) }
+        if (clamped == sessionFlow.value.config.tabIndentSize) return
+        sessionFlow.update { it.copy(config = it.config.copy(tabIndentSize = clamped)) }
+        writingPersistJob?.cancel()
+        writingPersistJob = scope.launch {
+            delay(250L)
+            persistConfig { it.copy(tabIndentSize = clamped) }
+        }
     }
 
     fun setNoteAutoSave(enabled: Boolean) {
@@ -185,7 +213,8 @@ class AppearanceController(
         blur: Float? = null,
         scale: Float? = null,
         posX: Float? = null,
-        posY: Float? = null
+        posY: Float? = null,
+        immediate: Boolean = false
     ) {
         val cur = sessionFlow.value.background
         val next = cur.copy(
@@ -196,10 +225,24 @@ class AppearanceController(
             positionX = (posX ?: cur.positionX).coerceIn(0f, 100f),
             positionY = (posY ?: cur.positionY).coerceIn(0f, 100f)
         )
-        applyBackgroundSpec(next)
+        if (next == cur && !immediate) return
+        applyBackgroundSpec(next, immediate = immediate || fit != null)
     }
 
-    private fun applyBackgroundSpec(next: SujiBackgroundSpec) {
+    private fun applyBackgroundSpec(next: SujiBackgroundSpec, immediate: Boolean = true) {
+        sessionFlow.update { it.copy(background = next) }
+        bgPersistJob?.cancel()
+        if (immediate) {
+            persistBackgroundSpecNow(next)
+        } else {
+            bgPersistJob = scope.launch {
+                delay(250L)
+                persistBackgroundSpecNow(next)
+            }
+        }
+    }
+
+    private fun persistBackgroundSpecNow(next: SujiBackgroundSpec) {
         repo.saveBackgroundPrefs(
             path = next.imagePath,
             displayName = next.displayName,
@@ -210,7 +253,6 @@ class AppearanceController(
             posX = next.positionX,
             posY = next.positionY
         )
-        sessionFlow.update { it.copy(background = next) }
         persistConfig {
             it.copy(
                 backgroundImagePath = next.imagePath,

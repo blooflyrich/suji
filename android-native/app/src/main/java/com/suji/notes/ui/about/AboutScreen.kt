@@ -40,7 +40,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -166,15 +166,15 @@ private fun AboutBottomTipsBar(tipIndex: Int, onNextTip: () -> Unit) {
             modifier = Modifier
                 .weight(1f)
                 .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                .drawWithContent {
-                    drawContent()
+                .drawWithCache {
                     val edgePx = 10.dp.toPx()
-                    if (size.width > edgePx * 2.5f) {
+                    val maskBrush = if (size.width > edgePx * 2.5f) {
                         val f = (edgePx / size.width).coerceIn(0.01f, 0.15f)
-                        drawRect(
-                            brush = Brush.horizontalGradient(0f to Color.Transparent, f to Color.Black, (1f - f) to Color.Black, 1f to Color.Transparent),
-                            blendMode = BlendMode.DstIn
-                        )
+                        Brush.horizontalGradient(0f to Color.Transparent, f to Color.Black, (1f - f) to Color.Black, 1f to Color.Transparent)
+                    } else null
+                    onDrawWithContent {
+                        drawContent()
+                        if (maskBrush != null) drawRect(brush = maskBrush, blendMode = BlendMode.DstIn)
                     }
                 },
             contentAlignment = Alignment.CenterStart
@@ -249,9 +249,10 @@ private fun AboutBrandCard() {
                     .clip(RoundedCornerShape(50))
                     .background(colors.paperWarm)
                     .border(0.6.dp, colors.paperDeep.copy(alpha = 0.65f), RoundedCornerShape(50))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                    .padding(horizontal = 8.dp, vertical = 3.dp),
+                contentAlignment = Alignment.Center
             ) {
-                Text("MIT", fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, color = colors.inkGhost)
+                Text("MIT", style = sujiTightTextStyle(FontFamily.Monospace, 9.5.sp, 11.sp, colors.inkGhost), maxLines = 1, softWrap = false)
             }
         }
 
@@ -339,9 +340,10 @@ private fun AboutCommunityAndLinksCard(onToast: (String) -> Unit) {
                         modifier = Modifier
                             .clip(RoundedCornerShape(5.dp))
                             .background(colors.accentMist)
-                            .padding(horizontal = 5.dp, vertical = 1.dp)
+                            .padding(horizontal = 5.dp, vertical = 2.dp),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text("QQ 群", fontFamily = FontFamily.Monospace, fontSize = 9.5.sp, color = colors.accent)
+                        Text("QQ 群", style = sujiTightTextStyle(fontFamily, 9.5.sp, 11.sp, colors.accent, FontWeight.Medium), maxLines = 1, softWrap = false)
                     }
                 }
                 Text(
@@ -404,9 +406,10 @@ private fun AboutTechAndContributorsCard(onToast: (String) -> Unit) {
                         .clip(RoundedCornerShape(7.dp))
                         .background(colors.paper.copy(alpha = 0.85f))
                         .border(0.6.dp, colors.paperDeep.copy(alpha = 0.50f), RoundedCornerShape(7.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(tech, fontFamily = FontFamily.Monospace, fontSize = 10.sp, color = colors.inkFaint)
+                    Text(tech, style = sujiTightTextStyle(FontFamily.Monospace, 10.sp, 12.sp, colors.inkFaint), maxLines = 1, softWrap = false)
                 }
             }
         }

@@ -20,7 +20,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -37,6 +39,7 @@ import com.suji.notes.ui.state.SyncUiState
 import com.suji.notes.ui.state.VaultUiState
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
@@ -51,13 +54,13 @@ fun HomeScreen(
     vaultState: VaultUiState,
     actions: HomeActions,
     dismissSignal: Int = 0,
+    isHomeVisible: Boolean = true,
     onTagDrawerOpenChange: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
-    val bgHaze = remember { HazeState() }
     val dockHaze = remember { HazeState() }
     val gridState = rememberLazyStaggeredGridState()
     val listState = rememberLazyListState()
@@ -100,8 +103,11 @@ fun HomeScreen(
     // 底层常驻首页仅收起自身弹层，严禁在子页（如新建笔记编辑页）激活期间抢调用全局 clearFocus/hide 杀掉前台键盘
     LaunchedEffect(session.route, vaultState.inVaultView) { closePopupsOnly() }
     LaunchedEffect(dismissSignal) { if (dismissSignal > 0) closePopupsOnly() }
-    LaunchedEffect(gridState.isScrollInProgress, listState.isScrollInProgress) {
-        if ((gridState.isScrollInProgress || listState.isScrollInProgress) && searchFocused) clearInputFocus()
+    val latestSearchFocused by rememberUpdatedState(searchFocused)
+    LaunchedEffect(gridState, listState) {
+        snapshotFlow { gridState.isScrollInProgress || listState.isScrollInProgress }
+            .distinctUntilChanged()
+            .collect { scrolling -> if (scrolling && latestSearchFocused) clearInputFocus() }
     }
     if (vaultState.inVaultView && vaultState.vaultUnlocked && !tagDrawerOpen) {
         BackHandler { actions.onLockVault() }
@@ -116,10 +122,10 @@ fun HomeScreen(
             derivedHome = derivedHome,
             syncState = syncState,
             vaultState = vaultState,
-            bgHaze = bgHaze,
             dockHaze = dockHaze,
             gridState = gridState,
             listState = listState,
+            isHomeVisible = isHomeVisible,
             searchFocused = searchFocused,
             expandedTreePaths = expandedTreePaths,
             onExpandedTreePathsChange = { expandedTreePaths = it },
@@ -182,10 +188,10 @@ private fun HomeMainCanvas(
     derivedHome: HomeDerivedData,
     syncState: SyncUiState,
     vaultState: VaultUiState,
-    bgHaze: HazeState,
     dockHaze: HazeState,
     gridState: LazyStaggeredGridState,
     listState: LazyListState,
+    isHomeVisible: Boolean,
     searchFocused: Boolean,
     expandedTreePaths: Set<String>,
     onExpandedTreePathsChange: (Set<String>) -> Unit,
@@ -221,13 +227,14 @@ private fun HomeMainCanvas(
                 }
             }
     ) {
-        PaperBackgroundLayer(bgHazeState = bgHaze)
+        PaperBackgroundLayer(bgHazeState = null)
 
         Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
             HomeTopBar(
                 inVaultView = vaultState.inVaultView,
                 showVaultButton = session.showVaultTopbarButton,
                 syncState = syncState,
+                isVisible = isHomeVisible,
                 onLogoLongPress = actions.onRequestOpenVault,
                 onLockVault = actions.onLockVault,
                 onToggleSyncPopover = onToggleSyncPopover,
@@ -283,7 +290,6 @@ private fun HomeMainCanvas(
                     expandedTreePaths = expandedTreePaths,
                     gridState = gridState,
                     listState = listState,
-                    bgHaze = bgHaze,
                     inVaultView = vaultState.inVaultView,
                     onExpandedTreePathsChange = onExpandedTreePathsChange,
                     onLongPressNote = onLongPressNote,
@@ -304,7 +310,6 @@ private fun HomeNotesViewport(
     expandedTreePaths: Set<String>,
     gridState: LazyStaggeredGridState,
     listState: LazyListState,
-    bgHaze: HazeState,
     inVaultView: Boolean,
     onExpandedTreePathsChange: (Set<String>) -> Unit,
     onLongPressNote: (NoteMetadata) -> Unit,
@@ -322,7 +327,7 @@ private fun HomeNotesViewport(
         WaterfallNoteWall(
             notes = derivedHome.visibleNotes,
             gridState = gridState,
-            bgHaze = bgHaze,
+            bgHaze = null,
             searchQuery = filterQuery.searchQuery,
             searchHits = filterQuery.searchHits,
             selectedTags = filterQuery.selectedTags,
@@ -342,7 +347,7 @@ private fun HomeNotesViewport(
             tree = categoryTree,
             expandedPaths = expandedTreePaths,
             listState = listState,
-            bgHaze = bgHaze,
+            bgHaze = null,
             selectedCategory = filterQuery.selectedCategory,
             searchQuery = filterQuery.searchQuery,
             searchHits = filterQuery.searchHits,

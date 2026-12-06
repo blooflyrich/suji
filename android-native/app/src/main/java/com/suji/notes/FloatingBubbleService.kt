@@ -37,6 +37,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.DisplayMetrics
+import android.util.LruCache
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -63,6 +64,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
 
@@ -89,6 +91,14 @@ data class FloatingLoadedNoteBody(
  * 写入一律走 FloatingBubbleStore -> MainActivity -> Rust NoteStore，避免并发写冲突。
  */
 object FloatingLocalNoteReader {
+  private val IMG_TAG_RE = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
+  private val AUDIO_TAG_RE = Regex("""<audio\b[^>]*>[\s\S]*?</audio>|<audio\b[^>]*>""", RegexOption.IGNORE_CASE)
+  private val MD_IMG_RE = Regex("""!\[[^\]]*\]\([^)]+\)""")
+  private val BR_TAG_RE = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
+  private val BLOCK_END_TAG_RE = Regex("""</(div|p|li|h[1-6]|blockquote)>""", RegexOption.IGNORE_CASE)
+  private val ANY_HTML_TAG_RE = Regex("""<[^>]+>""")
+  private val MULTI_NEWLINE_RE = Regex("""\n{3,}""")
+
   private fun dataDir(context: Context): File {
     val path = context.applicationContext.applicationInfo?.dataDir
     if (!path.isNullOrBlank()) {
@@ -169,27 +179,24 @@ object FloatingLocalNoteReader {
       val notesRoot = File(dataDir(context), "notes")
       val file = findNoteFile(notesRoot, note) ?: return FloatingLoadedNoteBody("", false, 0)
       val raw = stripBom(file.readText(Charsets.UTF_8))
-      val imgTagRegex = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
-      val audioTagRegex = Regex("""<audio\b[^>]*>[\s\S]*?</audio>|<audio\b[^>]*>""", RegexOption.IGNORE_CASE)
-      val mdImgRegex = Regex("""!\[[^\]]*\]\([^)]+\)""")
-      val mediaCount = imgTagRegex.findAll(raw).count() +
-        audioTagRegex.findAll(raw).count() +
-        mdImgRegex.findAll(raw).count()
+      val mediaCount = IMG_TAG_RE.findAll(raw).count() +
+        AUDIO_TAG_RE.findAll(raw).count() +
+        MD_IMG_RE.findAll(raw).count()
       val hasMedia = mediaCount > 0
 
       val plain = if (note.kind == "plain") {
         raw
-          .replace(imgTagRegex, " [图片] ")
-          .replace(audioTagRegex, " [录音] ")
-          .replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), "\n")
-          .replace(Regex("""</(div|p|li|h[1-6]|blockquote)>""", RegexOption.IGNORE_CASE), "\n")
-          .replace(Regex("""<[^>]+>"""), "")
+          .replace(IMG_TAG_RE, " [图片] ")
+          .replace(AUDIO_TAG_RE, " [录音] ")
+          .replace(BR_TAG_RE, "\n")
+          .replace(BLOCK_END_TAG_RE, "\n")
+          .replace(ANY_HTML_TAG_RE, "")
           .replace("&nbsp;", " ")
           .replace("&amp;", "&")
           .replace("&lt;", "<")
           .replace("&gt;", ">")
           .replace("&quot;", "\"")
-          .replace(Regex("""\n{3,}"""), "\n\n")
+          .replace(MULTI_NEWLINE_RE, "\n\n")
           .trim()
       } else {
         raw.trim()
@@ -945,10 +952,36 @@ class FloatingBubbleService : Service() {
   private var pendingQuickVoiceAfterMic: Boolean = false
 
   private val ui = Handler(Looper.getMainLooper())
+  private val ioExec = Executors.newSingleThreadExecutor { r ->
+    Thread(r, "suji-float-io").apply { isDaemon = true }
+  }
+  private val thumbCache = LruCache<String, Bitmap>(32)
+  private val wsSplitRe = Regex("""\s+""")
+  @Volatile private var listQueryGen = 0
+  private var bubbleLayoutPending = false
+  private var cardLayoutPending = false
   private var idleDimRunnable: Runnable? = null
   private var orientationSyncRunnable: Runnable? = null
   private var snapAnimator: ValueAnimator? = null
   private var currentPlacement: BubblePlacement? = null
+
+  private fun scheduleBubbleLayoutUpdate(v: View, p: WindowManager.LayoutParams) {
+    if (bubbleLayoutPending) return
+    bubbleLayoutPending = true
+    v.postOnAnimation {
+      bubbleLayoutPending = false
+      try { windowManager?.updateViewLayout(v, p) } catch (_: Throwable) {}
+    }
+  }
+
+  private fun scheduleCardLayoutUpdate(v: View, p: WindowManager.LayoutParams) {
+    if (cardLayoutPending) return
+    cardLayoutPending = true
+    v.postOnAnimation {
+      cardLayoutPending = false
+      try { windowManager?.updateViewLayout(v, p) } catch (_: Throwable) {}
+    }
+  }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
@@ -1272,6 +1305,10 @@ class FloatingBubbleService : Service() {
     var downRawY = 0f
     var startX = 0
     var startY = 0
+    var dragW = 0
+    var dragH = 0
+    var dragLandscape = false
+    var dragMetrics = bubbleEdgeMetrics()
     var moved = false
     var inTrashZone = false
 
@@ -1288,6 +1325,11 @@ class FloatingBubbleService : Service() {
           downRawY = event.rawY
           startX = params.x
           startY = params.y
+          val (w, h) = realDisplaySize()
+          dragW = w
+          dragH = h
+          dragLandscape = FloatingBubbleLayoutMath.isLandscape(w, h)
+          dragMetrics = bubbleEdgeMetrics()
           moved = false
           inTrashZone = false
           true
@@ -1301,23 +1343,21 @@ class FloatingBubbleService : Service() {
             showTrashZone()
           }
           if (moved) {
-            val (curW, curH) = realDisplaySize()
-            val landscape = FloatingBubbleLayoutMath.isLandscape(curW, curH)
-            params.x = (startX + dx).coerceIn(0, (curW - sizePx).coerceAtLeast(0))
+            params.x = (startX + dx).coerceIn(0, (dragW - sizePx).coerceAtLeast(0))
             params.y = FloatingBubbleLayoutMath.clampY(
               rawY = startY + dy,
-              screenH = curH,
+              screenH = dragH,
               sizePx = sizePx,
-              landscape = landscape,
+              landscape = dragLandscape,
               dragging = true,
-              metrics = bubbleEdgeMetrics(),
+              metrics = dragMetrics,
             )
-            try { wm.updateViewLayout(v, params) } catch (_: Throwable) {}
+            scheduleBubbleLayoutUpdate(v, params)
             val nowInTrash = isPointInTrashZone(
               params.x + sizePx / 2f,
               params.y + sizePx / 2f,
-              curW.toFloat(),
-              curH.toFloat(),
+              dragW.toFloat(),
+              dragH.toFloat(),
             )
             if (nowInTrash != inTrashZone) {
               inTrashZone = nowInTrash
@@ -1868,19 +1908,31 @@ class FloatingBubbleService : Service() {
           else -> "png"
         }
         val outFile = File(cacheDir, "float_clip_${System.currentTimeMillis()}.$ext")
-        contentResolver.openInputStream(uri)?.use { input ->
-          FileOutputStream(outFile).use { output ->
-            input.copyTo(output)
-            output.flush()
+        ioExec.execute {
+          val ok = try {
+            contentResolver.openInputStream(uri)?.use { input ->
+              FileOutputStream(outFile).use { output ->
+                input.copyTo(output)
+                output.flush()
+              }
+            }
+            outFile.exists() && outFile.length() > 0L
+          } catch (err: Throwable) {
+            NativeDiagLogger.error(this, TAG, "pasteClipboardImageInCard io failed", err)
+            false
+          }
+          ui.post {
+            if (ok) {
+              draftImages.add(outFile.absolutePath)
+              cardShotHintBar?.visibility = View.GONE
+              refreshAttachmentsStrip()
+              Toast.makeText(this, "已粘贴剪贴板图片 ✓", Toast.LENGTH_SHORT).show()
+            } else {
+              Toast.makeText(this, "读取剪贴板图片失败", Toast.LENGTH_SHORT).show()
+            }
           }
         }
-        if (outFile.exists() && outFile.length() > 0L) {
-          draftImages.add(outFile.absolutePath)
-          cardShotHintBar?.visibility = View.GONE
-          refreshAttachmentsStrip()
-          Toast.makeText(this, "已粘贴剪贴板图片 ✓", Toast.LENGTH_SHORT).show()
-          return true
-        }
+        return true
       }
       Toast.makeText(this, "剪贴板中未检测到图片", Toast.LENGTH_SHORT).show()
       false
@@ -1911,37 +1963,59 @@ class FloatingBubbleService : Service() {
     if (isRecordingAudio) return true
     startAsForeground(requireMic = true)
     val outFile = File(cacheDir, "float_rec_${System.currentTimeMillis()}.m4a")
-    try {
-      val recorder = if (Build.VERSION.SDK_INT >= 31) {
-        MediaRecorder(this)
-      } else {
-        @Suppress("DEPRECATION")
-        MediaRecorder()
+    isRecordingAudio = true
+    activeRecordingFile = outFile
+    recordingStartedAtMs = System.currentTimeMillis()
+    updateMicButtonUi()
+    startRecordingTimer()
+    ioExec.execute {
+      try {
+        val recorder = if (Build.VERSION.SDK_INT >= 31) {
+          MediaRecorder(this)
+        } else {
+          @Suppress("DEPRECATION")
+          MediaRecorder()
+        }
+        recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+        recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+        recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+        recorder.setAudioEncodingBitRate(96000)
+        recorder.setAudioSamplingRate(44100)
+        recorder.setOutputFile(outFile.absolutePath)
+        recorder.prepare()
+        recorder.start()
+        ui.post {
+          if (!isRecordingAudio || activeRecordingFile != outFile) {
+            ioExec.execute {
+              try { recorder.stop() } catch (_: Throwable) {}
+              try { recorder.reset() } catch (_: Throwable) {}
+              try { recorder.release() } catch (_: Throwable) {}
+              try { outFile.delete() } catch (_: Throwable) {}
+            }
+            return@post
+          }
+          mediaRecorder = recorder
+          recordingStartedAtMs = System.currentTimeMillis()
+          if (showToast) {
+            Toast.makeText(this, "开始录音，再次点击麦克风结束", Toast.LENGTH_SHORT).show()
+          }
+        }
+      } catch (err: Throwable) {
+        NativeDiagLogger.error(this, TAG, "startVoiceRecording failed", err)
+        try { outFile.delete() } catch (_: Throwable) {}
+        ui.post {
+          if (activeRecordingFile == outFile) {
+            isRecordingAudio = false
+            activeRecordingFile = null
+            recTickRunnable?.let { ui.removeCallbacks(it); recTickRunnable = null }
+            updateMicButtonUi()
+            dismissQuickVoicePill(restoreBubble = true)
+          }
+          Toast.makeText(this, "启动录音失败，请检查麦克风权限", Toast.LENGTH_SHORT).show()
+        }
       }
-      recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-      recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-      recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-      recorder.setAudioEncodingBitRate(96000)
-      recorder.setAudioSamplingRate(44100)
-      recorder.setOutputFile(outFile.absolutePath)
-      recorder.prepare()
-      recorder.start()
-      mediaRecorder = recorder
-      activeRecordingFile = outFile
-      recordingStartedAtMs = System.currentTimeMillis()
-      isRecordingAudio = true
-      updateMicButtonUi()
-      startRecordingTimer()
-      if (showToast) {
-        Toast.makeText(this, "开始录音，再次点击麦克风结束", Toast.LENGTH_SHORT).show()
-      }
-      return true
-    } catch (err: Throwable) {
-      NativeDiagLogger.error(this, TAG, "startVoiceRecording failed", err)
-      try { outFile.delete() } catch (_: Throwable) {}
-      Toast.makeText(this, "启动录音失败，请检查麦克风权限", Toast.LENGTH_SHORT).show()
-      return false
     }
+    return true
   }
 
   private fun stopVoiceRecording(save: Boolean, addToDraft: Boolean = true): String? {
@@ -1951,13 +2025,26 @@ class FloatingBubbleService : Service() {
     mediaRecorder = null
     activeRecordingFile = null
     isRecordingAudio = false
+    updateMicButtonUi()
+    if (!save) {
+      ioExec.execute {
+        if (recorder != null) {
+          try { recorder.stop() } catch (_: Throwable) {}
+          try { recorder.reset() } catch (_: Throwable) {}
+          try { recorder.release() } catch (_: Throwable) {}
+        }
+        if (file != null) try { file.delete() } catch (_: Throwable) {}
+      }
+      return null
+    }
     if (recorder != null) {
       try { recorder.stop() } catch (_: Throwable) {}
-      try { recorder.reset() } catch (_: Throwable) {}
-      try { recorder.release() } catch (_: Throwable) {}
+      ioExec.execute {
+        try { recorder.reset() } catch (_: Throwable) {}
+        try { recorder.release() } catch (_: Throwable) {}
+      }
     }
-    updateMicButtonUi()
-    if (save && file != null && file.exists() && file.length() > 0L) {
+    if (file != null && file.exists() && file.length() > 0L) {
       if (addToDraft) {
         draftAudios.add(file.absolutePath)
         refreshAttachmentsStrip()
@@ -1965,7 +2052,7 @@ class FloatingBubbleService : Service() {
       }
       return file.absolutePath
     } else if (file != null) {
-      try { file.delete() } catch (_: Throwable) {}
+      ioExec.execute { try { file.delete() } catch (_: Throwable) {} }
     }
     return null
   }
@@ -2155,6 +2242,8 @@ class FloatingBubbleService : Service() {
     var dragDownY = 0f
     var dragStartX = 0
     var dragStartY = 0
+    var headerDragW = 0
+    var headerDragH = 0
     header.setOnTouchListener { _, ev ->
       when (ev.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
@@ -2162,15 +2251,17 @@ class FloatingBubbleService : Service() {
           dragDownY = ev.rawY
           dragStartX = cardParams.x
           dragStartY = cardParams.y
+          val (w, h) = realDisplaySize()
+          headerDragW = w
+          headerDragH = h
           true
         }
         MotionEvent.ACTION_MOVE -> {
-          val (curW, curH) = realDisplaySize()
           val dx = (ev.rawX - dragDownX).toInt()
           val dy = (ev.rawY - dragDownY).toInt()
-          cardParams.x = (dragStartX + dx).coerceIn(0, (curW - cardParams.width).coerceAtLeast(0))
-          cardParams.y = (dragStartY + dy).coerceIn(dp(24f), (curH - dp(120f)).coerceAtLeast(dp(24f)))
-          try { wm.updateViewLayout(cardFrame, cardParams) } catch (_: Throwable) {}
+          cardParams.x = (dragStartX + dx).coerceIn(0, (headerDragW - cardParams.width).coerceAtLeast(0))
+          cardParams.y = (dragStartY + dy).coerceIn(dp(24f), (headerDragH - dp(120f)).coerceAtLeast(dp(24f)))
+          scheduleCardLayoutUpdate(cardFrame, cardParams)
           true
         }
         else -> false
@@ -2589,6 +2680,8 @@ class FloatingBubbleService : Service() {
     var resizeDownY = 0f
     var resizeStartW = 0
     var resizeStartH = 0
+    var resizeDispW = 0
+    var resizeDispH = 0
     grip.setOnTouchListener { _, ev ->
       when (ev.actionMasked) {
         MotionEvent.ACTION_DOWN -> {
@@ -2596,20 +2689,22 @@ class FloatingBubbleService : Service() {
           resizeDownY = ev.rawY
           resizeStartW = cardParams.width
           resizeStartH = cardParams.height
+          val (w, h) = realDisplaySize()
+          resizeDispW = w
+          resizeDispH = h
           true
         }
         MotionEvent.ACTION_MOVE -> {
-          val (curW, curH) = realDisplaySize()
-          val curMaxW = (curW - dp(12f)).coerceAtLeast(minW)
-          val curMaxH = (curH * 0.82f).toInt().coerceAtLeast(minH)
+          val curMaxW = (resizeDispW - dp(12f)).coerceAtLeast(minW)
+          val curMaxH = (resizeDispH * 0.82f).toInt().coerceAtLeast(minH)
           val nextW = (resizeStartW + (ev.rawX - resizeDownX).toInt()).coerceIn(minW, curMaxW)
           val nextH = (resizeStartH + (ev.rawY - resizeDownY).toInt()).coerceIn(minH, curMaxH)
           cardParams.width = nextW
           cardParams.height = nextH
-          if (cardParams.x + nextW > curW) {
-            cardParams.x = (curW - nextW).coerceAtLeast(0)
+          if (cardParams.x + nextW > resizeDispW) {
+            cardParams.x = (resizeDispW - nextW).coerceAtLeast(0)
           }
-          try { wm.updateViewLayout(cardFrame, cardParams) } catch (_: Throwable) {}
+          scheduleCardLayoutUpdate(cardFrame, cardParams)
           true
         }
         MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -2661,7 +2756,6 @@ class FloatingBubbleService : Service() {
           imm?.hideSoftInputFromWindow(v.windowToken, 0)
         } catch (_: Throwable) {}
       }
-      cachedLocalNotes = FloatingLocalNoteReader.listNotes(this)
     }
     cardPageMode = nextPage
     applyCardPageVisibility()
@@ -2674,10 +2768,18 @@ class FloatingBubbleService : Service() {
     headerBackBtn?.visibility = if (isList) View.GONE else View.VISIBLE
     headerNewBtn?.visibility = if (isList) View.VISIBLE else View.GONE
     if (isList) {
-      cachedLocalNotes = FloatingLocalNoteReader.listNotes(this)
-      cachedNotePlainBodies.clear()
       headerTitleText?.text = "全部笔记 (${cachedLocalNotes.size})"
-      renderLocalNotesList()
+      val gen = ++listQueryGen
+      ioExec.execute {
+        val loaded = FloatingLocalNoteReader.listNotes(this)
+        synchronized(cachedNotePlainBodies) { cachedNotePlainBodies.clear() }
+        ui.post {
+          if (gen != listQueryGen) return@post
+          cachedLocalNotes = loaded
+          headerTitleText?.text = "全部笔记 (${cachedLocalNotes.size})"
+          renderLocalNotesList()
+        }
+      }
     } else {
       refreshEditorModeUi()
     }
@@ -2762,14 +2864,17 @@ class FloatingBubbleService : Service() {
   }
 
   private fun renderLocalNotesList() {
-    val container = listItemsContainer ?: return
-    container.removeAllViews()
+    if (listItemsContainer == null) return
     val rawQ = listSearchQuery.trim().replace("\u3000", " ").lowercase(Locale.getDefault())
-    val terms = rawQ.split(Regex("""\s+""")).filter { it.isNotEmpty() }
-    val filtered = if (terms.isEmpty()) {
-      cachedLocalNotes
-    } else {
-      cachedLocalNotes.filter { note ->
+    val terms = rawQ.split(wsSplitRe).filter { it.isNotEmpty() }
+    val snapshot = cachedLocalNotes
+    if (terms.isEmpty()) {
+      bindLocalNotesListUi(snapshot, emptyQuery = true)
+      return
+    }
+    val gen = ++listQueryGen
+    ioExec.execute {
+      val filtered = snapshot.filter { note ->
         val metaHaystack = (note.title + " " + (if (note.masked) "" else note.preview) + " " + note.category)
           .replace("\u3000", " ")
           .lowercase(Locale.getDefault())
@@ -2778,19 +2883,27 @@ class FloatingBubbleService : Service() {
         } else if (note.masked) {
           false
         } else {
-          val body = cachedNotePlainBodies.getOrPut(note.id) {
-            FloatingLocalNoteReader.readNoteBody(this, note).plainText
+          val body = synchronized(cachedNotePlainBodies) { cachedNotePlainBodies[note.id] }
+            ?: FloatingLocalNoteReader.readNoteBody(this, note).plainText
               .replace("\u3000", " ")
               .lowercase(Locale.getDefault())
-          }
+              .also { parsed -> synchronized(cachedNotePlainBodies) { cachedNotePlainBodies[note.id] = parsed } }
           val fullHaystack = metaHaystack + " " + body
           terms.all { fullHaystack.contains(it) }
         }
       }
+      ui.post {
+        if (gen == listQueryGen) bindLocalNotesListUi(filtered, emptyQuery = false)
+      }
     }
+  }
+
+  private fun bindLocalNotesListUi(filtered: List<FloatingLocalNote>, emptyQuery: Boolean) {
+    val container = listItemsContainer ?: return
+    container.removeAllViews()
     if (filtered.isEmpty()) {
       container.addView(TextView(this).apply {
-        text = if (terms.isEmpty()) "还没有笔记，点右上角「+ 新建」开始记录" else "未找到匹配的笔记"
+        text = if (emptyQuery) "还没有笔记，点右上角「+ 新建」开始记录" else "未找到匹配的笔记"
         gravity = Gravity.CENTER
         setTextColor(Color.parseColor("#9C9A90"))
         setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
@@ -2951,7 +3064,17 @@ class FloatingBubbleService : Service() {
       }
       val img = ImageView(this).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
-        decodeThumbnail(path, sizePx)?.let { setImageBitmap(it) }
+        tag = path
+        val cached = thumbCache.get(path)?.takeIf { !it.isRecycled }
+        if (cached != null) {
+          setImageBitmap(cached)
+        } else {
+          ioExec.execute {
+            val bmp = decodeThumbnail(path, sizePx) ?: return@execute
+            thumbCache.put(path, bmp)
+            ui.post { if (tag == path && !bmp.isRecycled) setImageBitmap(bmp) }
+          }
+        }
       }
       wrapper.addView(img, FrameLayout.LayoutParams(sizePx, sizePx))
 
@@ -3258,6 +3381,8 @@ class FloatingBubbleService : Service() {
 
   override fun onDestroy() {
     ui.removeCallbacksAndMessages(null)
+    ioExec.shutdownNow()
+    thumbCache.evictAll()
     orientationSyncRunnable = null
     if (activeService?.get() === this) {
       activeService = null
