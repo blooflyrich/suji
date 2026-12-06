@@ -185,7 +185,7 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     vm: AppSessionViewModel,
     bodyScroll: ScrollState,
     dockHaze: HazeState,
-    tagBarEditing: Boolean, hasSelectedImage: Boolean, isExiting: Boolean = false,
+    tagBarEditing: Boolean, hasSelectedImage: Boolean, isExiting: Boolean = false, isSwipingBack: Boolean = false,
     slashItems: List<SlashCommandItem>, slashUsage: Map<String, SlashUsageEntry>,
     moreMenuOpen: Boolean, privacySheetOpen: Boolean, moveCategoryOpen: Boolean, insertLinkOpen: Boolean,
     onDismissMore: () -> Unit, onDismissPrivacy: () -> Unit, onDismissMoveCategory: () -> Unit,
@@ -201,9 +201,9 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     ) {
         PreviewRightHandFloatingCapsule(
             scrollState = bodyScroll,
-            forceHidden = hasSelectedImage || isExiting,
+            forceHidden = hasSelectedImage || isExiting || isSwipingBack,
             pinned = controller.pinned,
-            dockHaze = dockHaze,
+            dockHaze = if (isExiting || isSwipingBack) null else dockHaze,
             onMoveCategory = onOpenMoveCategory,
             onTogglePin = controller::togglePin,
             onAppendVoice = onRecordVoice,

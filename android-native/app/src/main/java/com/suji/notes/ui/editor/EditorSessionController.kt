@@ -425,6 +425,7 @@ class EditorSessionController(
         persistScope, repo, noteId, if (isPlain) plainBlocks else null, if (isPlain) "" else markdownValue.text, onToast
     )
 
+    fun setSwipeTransitionActive(active: Boolean) = persistence.setAutoSavePaused(active)
     fun saveNowAsync(manual: Boolean = true) = persistence.saveNow(manual)
     fun flushBeforeExit() { wordCounter.cancel(); persistence.flushBeforeExit() }
     fun markDeletedSkipFlush() { wordCounter.cancel(); persistence.cancelPendingAndSkipFlush() }

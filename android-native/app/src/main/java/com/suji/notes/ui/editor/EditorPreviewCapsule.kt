@@ -59,7 +59,7 @@ fun PreviewRightHandFloatingCapsule(
     scrollState: ScrollState,
     forceHidden: Boolean,
     pinned: Boolean,
-    dockHaze: HazeState,
+    dockHaze: HazeState?,
     onMoveCategory: () -> Unit,
     onTogglePin: () -> Unit,
     onAppendVoice: () -> Unit,

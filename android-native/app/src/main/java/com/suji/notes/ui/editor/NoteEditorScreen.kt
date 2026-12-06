@@ -60,6 +60,7 @@ fun NoteEditorScreen(
     vm: AppSessionViewModel,
     dismissOverlaysSignal: Int,
     isExiting: Boolean = false,
+    isSwipingBack: Boolean = false,
     onRegisterFlush: (() -> Unit) -> Unit,
     onCloseToHome: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -102,7 +103,8 @@ fun NoteEditorScreen(
     LaunchedEffect(controller.noteId, allNotes, session.config.renderHtmlMarkdown) {
         if (controller.noteId.isNotBlank()) controller.syncExternalMetadata(allNotes.firstOrNull { it.id == controller.noteId }, session.config.renderHtmlMarkdown)
     }
-    LaunchedEffect(dismissOverlaysSignal) { if (dismissOverlaysSignal > 0) clearAndDismiss(clearInput = true) }
+    LaunchedEffect(dismissOverlaysSignal) { if (dismissOverlaysSignal > 0) clearAndDismiss(clearInput = false) }
+    LaunchedEffect(isSwipingBack) { controller.setSwipeTransitionActive(isSwipingBack) }
     DisposableEffect(controller) {
         onRegisterFlush { controller.flushBeforeExit() }
         onDispose { controller.flushBeforeExit() }
@@ -149,6 +151,7 @@ fun NoteEditorScreen(
             tagBarEditing = flags.tagEditing,
             hasSelectedImage = flags.selectedImageKey != null,
             isExiting = isExiting,
+            isSwipingBack = isSwipingBack,
             slashItems = slashItems,
             slashUsage = slashUsage,
             moreMenuOpen = flags.moreMenu,

@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -72,11 +73,15 @@ internal fun SujiSubpageOverlays(
     var editorDismissSignal by remember { mutableIntStateOf(0) }
     var cachedEditorRoute by remember { mutableStateOf<SujiRoute.Editor?>(null) }
     var editorClosedBySwipe by remember { mutableStateOf(false) }
+    var editorSwipingBack by remember { mutableStateOf(false) }
     val pendingEditorFlush = remember { arrayOfNulls<() -> Unit>(1) }
     val currentEditor = session.route as? SujiRoute.Editor
     if (currentEditor != null) {
         cachedEditorRoute = currentEditor
         editorClosedBySwipe = false
+    }
+    LaunchedEffect(currentEditor?.navigationKey) {
+        editorSwipingBack = false
     }
 
     // 纯 GPU 缩放 + 轻盈微浮升 + 速敛淡入（145ms 结束半透明合成，移除逐帧全屏圆角蒙版重建以稳守 120Hz）
@@ -126,10 +131,12 @@ internal fun SujiSubpageOverlays(
             enabled = !swipeBlocked,
             onProgressChange = { swipeProgress.floatValue = it },
             onSwipeLock = {
+                editorSwipingBack = true
                 editorDismissSignal++
                 focusManager.clearFocus(force = true)
                 keyboardController?.hide()
             },
+            onSwipeCancel = { editorSwipingBack = false },
             onClose = {
                 editorClosedBySwipe = true
                 pendingEditorFlush[0]?.invoke()
@@ -144,6 +151,7 @@ internal fun SujiSubpageOverlays(
                 vm = vm,
                 dismissOverlaysSignal = editorDismissSignal,
                 isExiting = session.route !is SujiRoute.Editor,
+                isSwipingBack = editorSwipingBack,
                 onRegisterFlush = { pendingEditorFlush[0] = it },
                 onCloseToHome = { vm.navigateHome(skipEmptyDraftDiscard = true) },
                 onOpenSettings = { vm.navigateTo(SujiRoute.Settings) }

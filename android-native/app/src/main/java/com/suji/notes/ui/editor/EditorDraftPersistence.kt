@@ -73,6 +73,8 @@ class EditorDraftPersistence(
     private var externalReloadJob: Job? = null
     private var lastSaved: SavedContentTuple? = null
     private var exitFlushed = false
+    private var autoSavePaused = false
+    private var pendingSaveWhilePaused = false
 
     fun seedSavedBaseline(title: String, content: String, category: String) {
         lastSaved = SavedContentTuple(title, content, category)
@@ -86,14 +88,39 @@ class EditorDraftPersistence(
         externalReloadJob?.cancel()
         onStateUpdate(EditorSaveState.DIRTY)
         debounceJob?.cancel()
+        if (autoSavePaused) {
+            pendingSaveWhilePaused = true
+            return
+        }
+        pendingSaveWhilePaused = false
         debounceJob = scope.launch {
             delay(AUTO_SAVE_DEBOUNCE_MS)
             persistLocked(manual = false)
         }
     }
 
+    /** 滑返跟手动画期暂停待触发的防抖落盘，避免中途更新 `_allNotes` 触发底层主页重排掉帧；取消滑返后立即补存。 */
+    fun setAutoSavePaused(paused: Boolean) {
+        if (autoSavePaused == paused) return
+        autoSavePaused = paused
+        if (paused) {
+            if (debounceJob?.isActive == true) {
+                debounceJob?.cancel()
+                pendingSaveWhilePaused = true
+            }
+        } else if (pendingSaveWhilePaused && !exitFlushed) {
+            pendingSaveWhilePaused = false
+            debounceJob?.cancel()
+            debounceJob = scope.launch {
+                delay(120L)
+                persistLocked(manual = false)
+            }
+        }
+    }
+
     fun saveNow(manual: Boolean) {
         externalReloadJob?.cancel()
+        pendingSaveWhilePaused = false
         debounceJob?.cancel()
         scope.launch { persistLocked(manual = manual) }
     }
@@ -157,6 +184,7 @@ class EditorDraftPersistence(
     /** 删除笔记退出时取消防抖并跳过退页写回，避免已删笔记被二次回写。 */
     fun cancelPendingAndSkipFlush() {
         exitFlushed = true
+        pendingSaveWhilePaused = false
         debounceJob?.cancel()
         externalReloadJob?.cancel()
     }
@@ -165,6 +193,7 @@ class EditorDraftPersistence(
     fun flushBeforeExit() {
         if (exitFlushed) return
         exitFlushed = true
+        pendingSaveWhilePaused = false
         debounceJob?.cancel()
         externalReloadJob?.cancel()
         val snap = readSnapshot()

@@ -43,6 +43,7 @@ fun SujiSwipeBackContainer(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onSwipeLock: (() -> Unit)? = null,
+    onSwipeCancel: (() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -50,6 +51,7 @@ fun SujiSwipeBackContainer(
     val onCloseState by rememberUpdatedState(onClose)
     val onProgressState by rememberUpdatedState(onProgressChange)
     val onLockState by rememberUpdatedState(onSwipeLock)
+    val onCancelState by rememberUpdatedState(onSwipeCancel)
 
     val offsetX = remember { Animatable(0f) }
     val dragOffsetPx = remember { mutableFloatStateOf(0f) }
@@ -116,6 +118,7 @@ fun SujiSwipeBackContainer(
                                                     onProgressState((abs(value) / w).coerceIn(0f, 1f))
                                                 }
                                                 onProgressState(0f)
+                                                onCancelState?.invoke()
                                             }
                                         }
                                     }
@@ -129,6 +132,7 @@ fun SujiSwipeBackContainer(
                                             dragging = false
                                             offsetX.animateTo(0f, tween(160, easing = SujiTokens.EaseOut))
                                             onProgressState(0f)
+                                            onCancelState?.invoke()
                                         }
                                     }
                                     break
