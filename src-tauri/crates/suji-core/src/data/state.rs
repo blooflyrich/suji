@@ -20,6 +20,7 @@ fn state_io_lock() -> &'static Mutex<()> {
 }
 
 /// 状态表存储（对应 sync-state.json）。
+#[derive(Clone)]
 pub struct SyncStateStore {
     path: PathBuf,
 }

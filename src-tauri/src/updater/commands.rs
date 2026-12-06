@@ -41,47 +41,63 @@ pub enum InstallPrepareReportStatus {
 }
 
 #[tauri::command]
-pub fn update_status(state: State<'_, UpdaterState>) -> Result<UpdateStateDto, AppError> {
-    let status = state.load_state()?;
-    let status =
-        super::platform::inject_install_kind(status, super::platform::current_install_kind());
-    Ok(status)
+pub async fn update_status(app: tauri::AppHandle) -> Result<UpdateStateDto, AppError> {
+    async_runtime::spawn_blocking(move || {
+        let state = app.state::<UpdaterState>();
+        let status = state.load_state()?;
+        let status =
+            super::platform::inject_install_kind(status, super::platform::current_install_kind());
+        Ok(status)
+    })
+    .await
+    .map_err(|e| AppError::new("taskJoin", format!("更新状态任务中断: {e}")))?
 }
 
 #[tauri::command]
-pub fn update_settings_get(
-    state: State<'_, UpdaterState>,
+pub async fn update_settings_get(
+    app: tauri::AppHandle,
 ) -> Result<super::types::UpdateSettingsDto, AppError> {
-    state.settings()
+    async_runtime::spawn_blocking(move || app.state::<UpdaterState>().settings())
+        .await
+        .map_err(|e| AppError::new("taskJoin", format!("读取更新设置任务中断: {e}")))?
 }
 
 #[tauri::command]
-pub fn update_settings_save(
-    state: State<'_, UpdaterState>,
+pub async fn update_settings_save(
+    app: tauri::AppHandle,
     settings: super::types::UpdateSettingsDto,
 ) -> Result<super::types::UpdateSettingsDto, AppError> {
     if super::platform::current_platform().install_kind == super::types::InstallKind::WindowsMsix {
         return Err(errors::store_managed_manual_only());
     }
-    state.save_settings(settings)
+    async_runtime::spawn_blocking(move || app.state::<UpdaterState>().save_settings(settings))
+        .await
+        .map_err(|e| AppError::new("taskJoin", format!("保存更新设置任务中断: {e}")))?
 }
 
 #[tauri::command]
-pub fn update_mirror_chyan_cdk_set(
-    state: State<'_, UpdaterState>,
+pub async fn update_mirror_chyan_cdk_set(
+    app: tauri::AppHandle,
     cdk: String,
 ) -> Result<(), AppError> {
-    state.set_mirror_chyan_cdk(&cdk)
+    async_runtime::spawn_blocking(move || app.state::<UpdaterState>().set_mirror_chyan_cdk(&cdk))
+        .await
+        .map_err(|e| AppError::new("taskJoin", format!("保存 CDK 任务中断: {e}")))?
 }
 
 #[tauri::command]
-pub fn update_mirror_chyan_cdk_clear(state: State<'_, UpdaterState>) -> Result<(), AppError> {
-    state.clear_mirror_chyan_cdk()
+pub async fn update_mirror_chyan_cdk_clear(app: tauri::AppHandle) -> Result<(), AppError> {
+    async_runtime::spawn_blocking(move || app.state::<UpdaterState>().clear_mirror_chyan_cdk())
+        .await
+        .map_err(|e| AppError::new("taskJoin", format!("清除 CDK 任务中断: {e}")))?
 }
 
 #[tauri::command]
-pub fn update_mirror_chyan_cdk_get(state: State<'_, UpdaterState>) -> Option<String> {
-    state.get_mirror_chyan_cdk()
+pub async fn update_mirror_chyan_cdk_get(app: tauri::AppHandle) -> Option<String> {
+    async_runtime::spawn_blocking(move || app.state::<UpdaterState>().get_mirror_chyan_cdk())
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]

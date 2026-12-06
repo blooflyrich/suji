@@ -37,7 +37,7 @@ struct JniEventSink {
 
 impl SyncEventSink for JniEventSink {
     fn emit(&self, event: &str, payload: &str) {
-        let Ok(mut env) = self.jvm.attach_current_thread() else {
+        let Ok(mut env) = self.jvm.attach_current_thread_as_daemon() else {
             return;
         };
         let Ok(j_event) = env.new_string(event) else {
@@ -128,13 +128,8 @@ fn notify_changed() {
 fn get_note_with_migration(id: &str) -> Result<Note, AppError> {
     let store = default_store()?;
     let note = store.read_note(id)?;
-    let needs_image_migration = note.kind != "plain"
-        && (note.content.contains("data:image/")
-            || note.content.to_ascii_lowercase().contains("<img")
-            || note.content.contains("images/")
-            || note.content.contains("attachments/"));
-    if needs_image_migration {
-        if let Ok(migrated) = store.migrate_note_images(id) {
+    if suji_core::services::notes::needs_image_migration(&note.kind, &note.content) {
+        if let Ok(migrated) = store.migrate_note_images_from_note(note.clone()) {
             return Ok(migrated);
         }
     }
@@ -705,13 +700,12 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeImagesSaveFromP
         let note_id = get_string(&mut env, &note_id_j)?;
         let file_path = get_string(&mut env, &path_j)?;
         let path = PathBuf::from(&file_path);
-        let data = std::fs::read(&path)?;
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("png")
             .to_string();
-        default_store()?.save_image(&note_id, &data, &ext)
+        default_store()?.save_image_from_path(&note_id, &path, &ext)
     })();
     app_result_json(&mut env, res)
 }
@@ -761,13 +755,12 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeAudioSaveFromPa
         let note_id = get_string(&mut env, &note_id_j)?;
         let file_path = get_string(&mut env, &path_j)?;
         let path = PathBuf::from(&file_path);
-        let data = std::fs::read(&path)?;
         let ext = path
             .extension()
             .and_then(|e| e.to_str())
             .unwrap_or("m4a")
             .to_string();
-        default_store()?.save_audio(&note_id, &data, &ext)
+        default_store()?.save_audio_from_path(&note_id, &path, &ext)
     })();
     app_result_json(&mut env, res)
 }

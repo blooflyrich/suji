@@ -122,31 +122,37 @@ fn system_accent_color() -> Option<String> {
     }
 }
 
-#[tauri::command]
-fn notes_list() -> Result<Vec<NoteMetadata>, AppError> {
-    default_store()?.list_notes()
+async fn run_blocking<T, F>(f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(f)
+        .await
+        .map_err(|e| AppError::new("taskJoin", format!("后台任务执行中断: {e}")))?
 }
 
 #[tauri::command]
-fn notes_get(id: String) -> Result<Note, AppError> {
-    let store = default_store()?;
-    let note = store.read_note(&id)?;
-    // 旧数据把图片写成 HTML `<img src="images/_shared/...">` 或内联 base64，
-    // 用户看到的都是「一串代码」。读取时一次性转成短 Markdown 引用：
-    // 编辑区不再出现长标签/长字符串，预览直接出图。迁移是幂等纯转换，
-    // 两端各自执行后正文一致，不会制造同步冲突。
-    let needs_image_migration = note.kind != "plain"
-        && (note.content.contains("data:image/")
-            || note.content.to_ascii_lowercase().contains("<img")
-            || note.content.contains("images/")
-            || note.content.contains("attachments/"));
-    if needs_image_migration {
-        if let Ok(migrated) = store.migrate_note_images(&id) {
-            return Ok(migrated);
+async fn notes_list() -> Result<Vec<NoteMetadata>, AppError> {
+    run_blocking(|| default_store()?.list_notes()).await
+}
+
+#[tauri::command]
+async fn notes_get(id: String) -> Result<Note, AppError> {
+    run_blocking(move || {
+        let store = default_store()?;
+        let note = store.read_note(&id)?;
+        // 旧数据把图片写成 HTML `<img src="images/_shared/...">` 或内联 base64，
+        // 读取时一次性转成短 Markdown 引用（精准判定避免正常图片笔记每次二次读盘）。
+        if services::notes::needs_image_migration(&note.kind, &note.content) {
+            if let Ok(migrated) = store.migrate_note_images_from_note(note.clone()) {
+                return Ok(migrated);
+            }
+            // 迁移失败不阻断阅读：保留原文，渲染层仍会尝试显示 data: 图片。
         }
-        // 迁移失败不阻断阅读：保留原文，渲染层仍会尝试显示 data: 图片。
-    }
-    Ok(note)
+        Ok(note)
+    })
+    .await
 }
 
 /// 笔记本地变更后通知同步层（去抖触发）。同步运行时未初始化时静默跳过。
@@ -166,16 +172,20 @@ fn record_local_deletions(store: &crate::services::notes::NoteStore, ids: &[Stri
 }
 
 #[tauri::command]
-fn notes_create(app: AppHandle, request: SaveNoteRequest) -> Result<Note, AppError> {
-    let note = default_store()?.create_note(request)?;
+async fn notes_create(app: AppHandle, request: SaveNoteRequest) -> Result<Note, AppError> {
+    let note = run_blocking(move || default_store()?.create_note(request)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(note)
 }
 
 #[tauri::command]
-fn notes_update(app: AppHandle, id: String, request: SaveNoteRequest) -> Result<Note, AppError> {
-    let note = default_store()?.update_note(&id, request)?;
+async fn notes_update(
+    app: AppHandle,
+    id: String,
+    request: SaveNoteRequest,
+) -> Result<Note, AppError> {
+    let note = run_blocking(move || default_store()?.update_note(&id, request)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(note)
@@ -184,24 +194,22 @@ fn notes_update(app: AppHandle, id: String, request: SaveNoteRequest) -> Result<
 /// v1.3.0：删除默认进回收站（软删除）。正文、图片、分类都保留，
 /// 只推进元数据 LWW 时钟，由同步层把 `deletedAt` 传播到对端。
 #[tauri::command]
-fn notes_delete(app: AppHandle, id: String) -> Result<(), AppError> {
-    let store = default_store()?;
-    store.soft_delete_note(&id)?;
+async fn notes_delete(app: AppHandle, id: String) -> Result<(), AppError> {
+    run_blocking(move || default_store()?.soft_delete_note(&id)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(())
 }
 
 #[tauri::command]
-fn notes_trash_list() -> Result<Vec<NoteMetadata>, AppError> {
-    default_store()?.list_trash_notes()
+async fn notes_trash_list() -> Result<Vec<NoteMetadata>, AppError> {
+    run_blocking(|| default_store()?.list_trash_notes()).await
 }
 
 /// 从回收站恢复：清标记并推进时钟，按普通元数据变更同步给对端。
 #[tauri::command]
-fn notes_restore(app: AppHandle, id: String) -> Result<(), AppError> {
-    let store = default_store()?;
-    store.restore_note(&id)?;
+async fn notes_restore(app: AppHandle, id: String) -> Result<(), AppError> {
+    run_blocking(move || default_store()?.restore_note(&id)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(())
@@ -210,43 +218,58 @@ fn notes_restore(app: AppHandle, id: String) -> Result<(), AppError> {
 /// 彻底删除：物理移除正文/图片，并写显式墓碑让对端同步移除。
 /// 这是唯一仍走墓碑链路的删除路径，绝不从「文件消失」反推删除。
 #[tauri::command]
-fn notes_purge(app: AppHandle, id: String) -> Result<(), AppError> {
-    let store = default_store()?;
-    store.delete_note(&id)?;
-    record_local_deletion(&store, &id);
+async fn notes_purge(app: AppHandle, id: String) -> Result<(), AppError> {
+    run_blocking(move || {
+        let store = default_store()?;
+        store.delete_note(&id)?;
+        record_local_deletion(&store, &id);
+        Ok(())
+    })
+    .await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(())
 }
 
 #[tauri::command]
-fn notes_purge_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
-    let store = default_store()?;
-    let purged = store.delete_notes_batch(&ids)?;
-    if !purged.is_empty() {
-        record_local_deletions(&store, &purged);
+async fn notes_purge_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
+    let purged_len = run_blocking(move || {
+        let store = default_store()?;
+        let purged = store.delete_notes_batch(&ids)?;
+        if !purged.is_empty() {
+            record_local_deletions(&store, &purged);
+        }
+        Ok(purged.len())
+    })
+    .await?;
+    if purged_len > 0 {
         let _ = app.emit("notes-changed", ());
         notify_sync_of_local_change(&app);
     }
-    Ok(purged.len())
+    Ok(purged_len)
 }
 
 #[tauri::command]
-fn notes_trash_empty(app: AppHandle) -> Result<usize, AppError> {
-    let store = default_store()?;
-    let purged = store.empty_trash()?;
-    if !purged.is_empty() {
-        record_local_deletions(&store, &purged);
+async fn notes_trash_empty(app: AppHandle) -> Result<usize, AppError> {
+    let purged_len = run_blocking(|| {
+        let store = default_store()?;
+        let purged = store.empty_trash()?;
+        if !purged.is_empty() {
+            record_local_deletions(&store, &purged);
+        }
+        Ok(purged.len())
+    })
+    .await?;
+    if purged_len > 0 {
         let _ = app.emit("notes-changed", ());
         notify_sync_of_local_change(&app);
     }
-    Ok(purged.len())
+    Ok(purged_len)
 }
 
 #[tauri::command]
-fn notes_restore_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
-    let store = default_store()?;
-    let restored = store.restore_notes_batch(&ids)?;
+async fn notes_restore_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppError> {
+    let restored = run_blocking(move || default_store()?.restore_notes_batch(&ids)).await?;
     if restored > 0 {
         let _ = app.emit("notes-changed", ());
         notify_sync_of_local_change(&app);
@@ -255,26 +278,28 @@ fn notes_restore_batch(app: AppHandle, ids: Vec<String>) -> Result<usize, AppErr
 }
 
 #[tauri::command]
-fn notes_search(query: String) -> Result<Vec<NoteSearchHit>, AppError> {
-    default_store()?.search_notes(&query)
+async fn notes_search(query: String) -> Result<Vec<NoteSearchHit>, AppError> {
+    run_blocking(move || default_store()?.search_notes(&query)).await
 }
 
 #[tauri::command]
-fn notes_import_markdown(
+async fn notes_import_markdown(
     app: AppHandle,
     path: String,
     category: Option<String>,
 ) -> Result<Note, AppError> {
-    let note = default_store()?
-        .import_markdown_file(&PathBuf::from(path), &category.unwrap_or_default())?;
+    let note = run_blocking(move || {
+        default_store()?.import_markdown_file(&PathBuf::from(path), &category.unwrap_or_default())
+    })
+    .await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(note)
 }
 
 #[tauri::command]
-fn notes_export_markdown(id: String, path: String) -> Result<(), AppError> {
-    default_store()?.export_markdown_file(&id, &PathBuf::from(path))
+async fn notes_export_markdown(id: String, path: String) -> Result<(), AppError> {
+    run_blocking(move || default_store()?.export_markdown_file(&id, &PathBuf::from(path))).await
 }
 
 /// 一键导出全量备份压缩包（标准 ZIP）：
@@ -282,235 +307,260 @@ fn notes_export_markdown(id: String, path: String) -> Result<(), AppError> {
 /// - Android 端传入 `None`，自动写到应用缓存目录 `backups/素记备份-YYYYMMDD-HHmmss.zip`，
 ///   再由原生 FileProvider 调起系统分享/保存面板，无需申请存储权限。
 #[tauri::command]
-fn backup_export(
+async fn backup_export(
     app: AppHandle,
     target_path: Option<String>,
 ) -> Result<services::backup::BackupExportResult, AppError> {
-    let store = default_store()?;
-    let dest = match target_path
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        Some(custom) => PathBuf::from(custom),
-        None => {
-            let base = app
-                .path()
-                .app_cache_dir()
-                .unwrap_or_else(|_| store.data_dir().to_path_buf());
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            base.join("backups").join(format!("素记备份-{stamp}.zip"))
-        }
-    };
-    let result = services::backup::export_backup_zip(store.data_dir(), &dest)?;
-    app_log::info(format!(
-        "全量备份导出完成: path={}, files={}, bytes={}",
-        result.path, result.file_count, result.archive_bytes
-    ));
-    Ok(result)
+    let cache_dir = app.path().app_cache_dir().ok();
+    run_blocking(move || {
+        let store = default_store()?;
+        let dest = match target_path
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(custom) => PathBuf::from(custom),
+            None => {
+                let base = cache_dir.unwrap_or_else(|| store.data_dir().to_path_buf());
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                base.join("backups").join(format!("素记备份-{stamp}.zip"))
+            }
+        };
+        let result = services::backup::export_backup_zip(store.data_dir(), &dest)?;
+        app_log::info(format!(
+            "全量备份导出完成: path={}, files={}, bytes={}",
+            result.path, result.file_count, result.archive_bytes
+        ));
+        Ok(result)
+    })
+    .await
 }
 
 /// v1.8.0：导出「素记长图」高清 PNG 海报。
 /// - 桌面端传入系统保存对话框选定的路径；
 /// - Android 端传入 `None`，自动写到 `app_cache_dir/posters/素记长图-YYYYMMDD-HHmmss.png` 并由原生分享面板保存/分享。
 #[tauri::command]
-fn poster_export_png(
+async fn poster_export_png(
     app: AppHandle,
     png_base64: String,
     target_path: Option<String>,
 ) -> Result<String, AppError> {
-    use base64::Engine as _;
-    let stripped = png_base64
-        .trim()
-        .strip_prefix("data:image/png;base64,")
-        .unwrap_or(png_base64.trim());
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(stripped)
-        .map_err(|e| AppError {
-            code: "invalidPosterData".into(),
-            message: format!("长图编码解析失败: {e}"),
-            details: Default::default(),
-        })?;
-    let store = default_store()?;
-    let dest = match target_path
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-    {
-        Some(custom) => PathBuf::from(custom),
-        None => {
-            let base = app
-                .path()
-                .app_cache_dir()
-                .unwrap_or_else(|_| store.data_dir().to_path_buf());
-            let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-            base.join("posters").join(format!("素记长图-{stamp}.png"))
+    let cache_dir = app.path().app_cache_dir().ok();
+    run_blocking(move || {
+        use base64::Engine as _;
+        let stripped = png_base64
+            .trim()
+            .strip_prefix("data:image/png;base64,")
+            .unwrap_or(png_base64.trim());
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(stripped)
+            .map_err(|e| AppError {
+                code: "invalidPosterData".into(),
+                message: format!("长图编码解析失败: {e}"),
+                details: Default::default(),
+            })?;
+        let store = default_store()?;
+        let dest = match target_path
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            Some(custom) => PathBuf::from(custom),
+            None => {
+                let base = cache_dir.unwrap_or_else(|| store.data_dir().to_path_buf());
+                let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
+                base.join("posters").join(format!("素记长图-{stamp}.png"))
+            }
+        };
+        if let Some(parent) = dest.parent() {
+            fs::create_dir_all(parent)?;
         }
-    };
-    if let Some(parent) = dest.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&dest, &bytes)?;
-    Ok(dest.to_string_lossy().to_string())
-}
-
-#[tauri::command]
-fn read_external_file(path: String) -> Result<String, AppError> {
-    std::fs::read_to_string(&path).map_err(|e| AppError {
-        code: "io".into(),
-        message: e.to_string(),
-        details: Default::default(),
+        fs::write(&dest, &bytes)?;
+        Ok(dest.to_string_lossy().to_string())
     })
+    .await
 }
 
 #[tauri::command]
-fn get_file_modified_time(path: String) -> Result<f64, AppError> {
-    let metadata = std::fs::metadata(&path).map_err(|e| AppError {
-        code: "io".into(),
-        message: e.to_string(),
-        details: Default::default(),
-    })?;
-    let modified = metadata.modified().map_err(|e| AppError {
-        code: "io".into(),
-        message: e.to_string(),
-        details: Default::default(),
-    })?;
-    let duration = modified
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    Ok(duration.as_secs_f64() * 1000.0)
+async fn read_external_file(path: String) -> Result<String, AppError> {
+    run_blocking(move || {
+        std::fs::read_to_string(&path).map_err(|e| AppError {
+            code: "io".into(),
+            message: e.to_string(),
+            details: Default::default(),
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-fn save_external_file(path: String, content: String) -> Result<(), AppError> {
-    if let Some(parent) = PathBuf::from(&path).parent() {
-        std::fs::create_dir_all(parent).map_err(|e| AppError {
+async fn get_file_modified_time(path: String) -> Result<f64, AppError> {
+    run_blocking(move || {
+        let metadata = std::fs::metadata(&path).map_err(|e| AppError {
             code: "io".into(),
             message: e.to_string(),
             details: Default::default(),
         })?;
-    }
-    std::fs::write(&path, content).map_err(|e| AppError {
-        code: "io".into(),
-        message: e.to_string(),
-        details: Default::default(),
+        let modified = metadata.modified().map_err(|e| AppError {
+            code: "io".into(),
+            message: e.to_string(),
+            details: Default::default(),
+        })?;
+        let duration = modified
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default();
+        Ok(duration.as_secs_f64() * 1000.0)
     })
+    .await
 }
 
 #[tauri::command]
-fn categories_list() -> Result<Vec<String>, AppError> {
-    default_store()?.list_categories()
+async fn save_external_file(path: String, content: String) -> Result<(), AppError> {
+    run_blocking(move || {
+        if let Some(parent) = PathBuf::from(&path).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| AppError {
+                code: "io".into(),
+                message: e.to_string(),
+                details: Default::default(),
+            })?;
+        }
+        std::fs::write(&path, content).map_err(|e| AppError {
+            code: "io".into(),
+            message: e.to_string(),
+            details: Default::default(),
+        })
+    })
+    .await
 }
 
 #[tauri::command]
-fn categories_create(app: AppHandle, name: String) -> Result<(), AppError> {
-    default_store()?.create_category(&name)?;
+async fn categories_list() -> Result<Vec<String>, AppError> {
+    run_blocking(|| default_store()?.list_categories()).await
+}
+
+#[tauri::command]
+async fn categories_create(app: AppHandle, name: String) -> Result<(), AppError> {
+    run_blocking(move || default_store()?.create_category(&name)).await?;
     let _ = app.emit("notes-changed", ());
     Ok(())
 }
 
 #[tauri::command]
-fn categories_rename(app: AppHandle, old_name: String, new_name: String) -> Result<(), AppError> {
-    default_store()?.rename_category(&old_name, &new_name)?;
+async fn categories_rename(
+    app: AppHandle,
+    old_name: String,
+    new_name: String,
+) -> Result<(), AppError> {
+    run_blocking(move || default_store()?.rename_category(&old_name, &new_name)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(())
 }
 
 #[tauri::command]
-fn categories_delete(app: AppHandle, name: String) -> Result<(), AppError> {
-    default_store()?.delete_category(&name)?;
+async fn categories_delete(app: AppHandle, name: String) -> Result<(), AppError> {
+    run_blocking(move || default_store()?.delete_category(&name)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(())
 }
 
 #[tauri::command]
-fn notes_move_category(
+async fn notes_move_category(
     app: AppHandle,
     id: String,
     category: String,
 ) -> Result<NoteMetadata, AppError> {
-    let result = default_store()?.move_note_to_category(&id, &category)?;
+    let result =
+        run_blocking(move || default_store()?.move_note_to_category(&id, &category)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(result)
 }
 
 #[tauri::command]
-fn notes_toggle_pin(app: AppHandle, id: String) -> Result<NoteMetadata, AppError> {
-    let result = default_store()?.toggle_pin(&id)?;
+async fn notes_toggle_pin(app: AppHandle, id: String) -> Result<NoteMetadata, AppError> {
+    let result = run_blocking(move || default_store()?.toggle_pin(&id)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(result)
 }
 
 #[tauri::command]
-fn notes_set_tags(app: AppHandle, id: String, tags: Vec<String>) -> Result<NoteMetadata, AppError> {
-    let result = default_store()?.set_tags(&id, tags)?;
+async fn notes_set_tags(
+    app: AppHandle,
+    id: String,
+    tags: Vec<String>,
+) -> Result<NoteMetadata, AppError> {
+    let result = run_blocking(move || default_store()?.set_tags(&id, tags)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(result)
 }
 
 #[tauri::command]
-fn tags_get_pinned(vault_only: bool) -> Result<Vec<String>, AppError> {
-    default_store()?.get_pinned_tags(vault_only)
+async fn tags_get_pinned(vault_only: bool) -> Result<Vec<String>, AppError> {
+    run_blocking(move || default_store()?.get_pinned_tags(vault_only)).await
 }
 
 #[tauri::command]
-fn tags_set_pinned(
+async fn tags_set_pinned(
     app: AppHandle,
     tags: Vec<String>,
     vault_only: bool,
 ) -> Result<Vec<String>, AppError> {
-    let result = default_store()?.set_pinned_tags(tags, vault_only)?;
+    let result = run_blocking(move || default_store()?.set_pinned_tags(tags, vault_only)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(result)
 }
 
 #[tauri::command]
-fn tags_rename(
+async fn tags_rename(
     app: AppHandle,
     old_tag: String,
     new_tag: String,
     include_children: bool,
     vault_only: bool,
 ) -> Result<TagMutationResult, AppError> {
-    let result = default_store()?.rename_tag(&old_tag, &new_tag, include_children, vault_only)?;
+    let result = run_blocking(move || {
+        default_store()?.rename_tag(&old_tag, &new_tag, include_children, vault_only)
+    })
+    .await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(result)
 }
 
 #[tauri::command]
-fn tags_delete(
+async fn tags_delete(
     app: AppHandle,
     tag: String,
     include_children: bool,
     vault_only: bool,
 ) -> Result<TagMutationResult, AppError> {
-    let result = default_store()?.delete_tag(&tag, include_children, vault_only)?;
+    let result =
+        run_blocking(move || default_store()?.delete_tag(&tag, include_children, vault_only))
+            .await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(result)
 }
 
 #[tauri::command]
-fn notes_set_privacy(
+async fn notes_set_privacy(
     app: AppHandle,
     id: String,
     privacy: String,
 ) -> Result<NoteMetadata, AppError> {
-    let result = default_store()?.set_privacy(&id, &privacy)?;
+    let result = run_blocking(move || default_store()?.set_privacy(&id, &privacy)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(result)
 }
 
 #[tauri::command]
-fn images_save(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
+async fn images_save(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
     // 前端以 raw payload 直传图片字节流（noteId / 扩展名走 headers），
-    // 避免二进制经 JSON 数字数组序列化的巨大内存与耗时开销
+    // 先提取 owned bytes 再转入 spawn_blocking 避免阻塞 WebView2 UI 线程。
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
         return Err(AppError {
             code: "invalidPayload".into(),
@@ -532,90 +582,107 @@ fn images_save(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
     };
     let note_id = header("x-note-id")?;
     let extension = header("x-image-ext")?;
-    default_store()?.save_image(&note_id, data, &extension)
+    let bytes = data.clone();
+    run_blocking(move || default_store()?.save_image(&note_id, &bytes, &extension)).await
 }
 
 /// Android WebView 的 IPC 不支持 raw binary body（`images_save` 会失败）。
 /// 提供 base64 参数版本作为回退；桌面端仍走 raw payload，零拷贝更省内存。
 #[tauri::command]
-fn images_save_base64(
+async fn images_save_base64(
     note_id: String,
     extension: String,
     data_b64: String,
 ) -> Result<String, AppError> {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let data = STANDARD.decode(data_b64.as_bytes()).map_err(|e| AppError {
-        code: "invalidPayload".into(),
-        message: format!("图片数据解码失败: {e}"),
-        details: Default::default(),
-    })?;
-    default_store()?.save_image(&note_id, &data, &extension)
+    run_blocking(move || {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let data = STANDARD.decode(data_b64.as_bytes()).map_err(|e| AppError {
+            code: "invalidPayload".into(),
+            message: format!("图片数据解码失败: {e}"),
+            details: Default::default(),
+        })?;
+        default_store()?.save_image(&note_id, &data, &extension)
+    })
+    .await
 }
 
 /// v1.2.8：录音 / 音频文件写盘。Android WebView 不支持 Tauri raw payload，
 /// 因此与图片一样统一走 base64 命令，桌面/Android 双端注册。
 #[tauri::command]
-fn audio_save_base64(
+async fn audio_save_base64(
     note_id: String,
     extension: String,
     data_b64: String,
 ) -> Result<String, AppError> {
-    use base64::{engine::general_purpose::STANDARD, Engine as _};
-    let data = STANDARD.decode(data_b64.as_bytes()).map_err(|e| AppError {
-        code: "invalidPayload".into(),
-        message: format!("音频数据解码失败: {e}"),
-        details: Default::default(),
-    })?;
-    default_store()?.save_audio(&note_id, &data, &extension)
-}
-
-#[tauri::command]
-fn images_save_from_path(note_id: String, file_path: String) -> Result<String, AppError> {
-    let path = PathBuf::from(&file_path);
-    let data = std::fs::read(&path)?;
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("png")
-        .to_string();
-    default_store()?.save_image(&note_id, &data, &extension)
-}
-
-#[tauri::command]
-fn audio_save_from_path(note_id: String, file_path: String) -> Result<String, AppError> {
-    let path = PathBuf::from(&file_path);
-    let data = std::fs::read(&path)?;
-    let extension = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .unwrap_or("m4a")
-        .to_string();
-    default_store()?.save_audio(&note_id, &data, &extension)
-}
-
-#[tauri::command]
-fn images_get_base_dir() -> Result<String, AppError> {
-    let store = default_store()?;
-    store
-        .data_dir()
-        .to_str()
-        .map(str::to_string)
-        .ok_or_else(|| AppError {
-            code: "path".into(),
-            message: "invalid data dir path".into(),
+    run_blocking(move || {
+        use base64::{engine::general_purpose::STANDARD, Engine as _};
+        let data = STANDARD.decode(data_b64.as_bytes()).map_err(|e| AppError {
+            code: "invalidPayload".into(),
+            message: format!("音频数据解码失败: {e}"),
             details: Default::default(),
-        })
+        })?;
+        default_store()?.save_audio(&note_id, &data, &extension)
+    })
+    .await
 }
 
 #[tauri::command]
-fn images_clean_unused(note_id: String, content: String) -> Result<Vec<String>, AppError> {
-    default_store()?.clean_unused_images(&note_id, &content)
+async fn images_save_from_path(note_id: String, file_path: String) -> Result<String, AppError> {
+    run_blocking(move || {
+        let path = PathBuf::from(&file_path);
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("png")
+            .to_string();
+        default_store()?.save_image_from_path(&note_id, &path, &extension)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn audio_save_from_path(note_id: String, file_path: String) -> Result<String, AppError> {
+    run_blocking(move || {
+        let path = PathBuf::from(&file_path);
+        let extension = path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or("m4a")
+            .to_string();
+        default_store()?.save_audio_from_path(&note_id, &path, &extension)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn images_get_base_dir() -> Result<String, AppError> {
+    run_blocking(|| {
+        let store = default_store()?;
+        store
+            .data_dir()
+            .to_str()
+            .map(str::to_string)
+            .ok_or_else(|| AppError {
+                code: "path".into(),
+                message: "invalid data dir path".into(),
+                details: Default::default(),
+            })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn images_clean_unused(note_id: String, content: String) -> Result<Vec<String>, AppError> {
+    run_blocking(move || default_store()?.clean_unused_images(&note_id, &content)).await
 }
 
 /// 将前端解码后的 RGBA 像素以 raw binary payload 直接写入桌面系统剪贴板，
 /// 避免 WebView2 异步读图后临时手势失效、跨域 Canvas 限制或 JSON 字节数组序列化卡顿。
 #[tauri::command]
-fn images_copy_rgba(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<(), AppError> {
+async fn images_copy_rgba(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), AppError> {
     #[cfg(target_os = "android")]
     {
         let _ = (app, request);
@@ -680,12 +747,16 @@ fn images_copy_rgba(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<
                 details: Default::default(),
             });
         }
-        let image = tauri::image::Image::new(data, width, height);
-        app.clipboard().write_image(&image).map_err(|err| AppError {
-            code: "clipboard".into(),
-            message: format!("写入系统剪贴板图片失败: {err}"),
-            details: Default::default(),
+        let rgba = data.clone();
+        run_blocking(move || {
+            let image = tauri::image::Image::new_owned(rgba, width, height);
+            app.clipboard().write_image(&image).map_err(|err| AppError {
+                code: "clipboard".into(),
+                message: format!("写入系统剪贴板图片失败: {err}"),
+                details: Default::default(),
+            })
         })
+        .await
     }
 }
 
@@ -693,28 +764,28 @@ fn images_copy_rgba(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<
 // 双端通用：桌面与 Android 的 invoke_handler 均注册。
 
 #[tauri::command]
-fn attachments_save(data: Vec<u8>, extension: String) -> Result<String, AppError> {
-    default_store()?.save_attachment(&data, &extension)
+async fn attachments_save(data: Vec<u8>, extension: String) -> Result<String, AppError> {
+    run_blocking(move || default_store()?.save_attachment(&data, &extension)).await
 }
 
 #[tauri::command]
-fn attachments_get(reference: String) -> Result<Vec<u8>, AppError> {
-    default_store()?.get_attachment(&reference)
+async fn attachments_get(reference: String) -> Result<Vec<u8>, AppError> {
+    run_blocking(move || default_store()?.get_attachment(&reference)).await
 }
 
 #[tauri::command]
-fn attachments_save_original(name: String, data: Vec<u8>) -> Result<String, AppError> {
-    default_store()?.save_original_image(&name, &data)
+async fn attachments_save_original(name: String, data: Vec<u8>) -> Result<String, AppError> {
+    run_blocking(move || default_store()?.save_original_image(&name, &data)).await
 }
 
 #[tauri::command]
-fn attachments_restore_original(name: String) -> Result<Vec<u8>, AppError> {
-    default_store()?.restore_original_image(&name)
+async fn attachments_restore_original(name: String) -> Result<Vec<u8>, AppError> {
+    run_blocking(move || default_store()?.restore_original_image(&name)).await
 }
 
 #[tauri::command]
-fn notes_migrate_images(app: AppHandle, id: String) -> Result<Note, AppError> {
-    let note = default_store()?.migrate_note_images(&id)?;
+async fn notes_migrate_images(app: AppHandle, id: String) -> Result<Note, AppError> {
+    let note = run_blocking(move || default_store()?.migrate_note_images(&id)).await?;
     let _ = app.emit("notes-changed", ());
     notify_sync_of_local_change(&app);
     Ok(note)
@@ -859,131 +930,138 @@ fn log_error(message: String, level: Option<String>) {
 
 /// 生成诊断报告：系统信息 + 数据目录 + 同步设置/日志 + 应用日志。
 #[tauri::command]
-fn diagnostics_report(app: AppHandle) -> String {
-    let mut extra = String::new();
+async fn diagnostics_report(app: AppHandle) -> String {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut extra = String::new();
 
-    // 数据目录与配置目录路径、可写性。
-    match default_store() {
-        Ok(store) => {
-            extra.push_str(&format!("数据目录: {:?}\n", store.data_dir()));
-            extra.push_str(&format!("配置目录: {:?}\n", store.config_dir()));
-            let writable = store.data_dir().join(".write_test");
-            let w = match std::fs::write(&writable, b"ok") {
-                Ok(_) => {
-                    let _ = std::fs::remove_file(&writable);
-                    "可写 ✓".to_string()
-                }
-                Err(e) => format!("不可写 ✗ ({e})"),
-            };
-            extra.push_str(&format!("数据目录可写性: {w}\n"));
-            let notes = store
-                .data_dir()
-                .join("notes")
-                .read_dir()
-                .map(|d| d.count())
-                .unwrap_or(0);
-            extra.push_str(&format!("笔记数量(文件): {notes}\n"));
+        // 数据目录与配置目录路径、可写性。
+        match default_store() {
+            Ok(store) => {
+                extra.push_str(&format!("数据目录: {:?}\n", store.data_dir()));
+                extra.push_str(&format!("配置目录: {:?}\n", store.config_dir()));
+                let writable = store.data_dir().join(".write_test");
+                let w = match std::fs::write(&writable, b"ok") {
+                    Ok(_) => {
+                        let _ = std::fs::remove_file(&writable);
+                        "可写 ✓".to_string()
+                    }
+                    Err(e) => format!("不可写 ✗ ({e})"),
+                };
+                extra.push_str(&format!("数据目录可写性: {w}\n"));
+                let notes = store
+                    .data_dir()
+                    .join("notes")
+                    .read_dir()
+                    .map(|d| d.count())
+                    .unwrap_or(0);
+                extra.push_str(&format!("笔记数量(文件): {notes}\n"));
+            }
+            Err(e) => extra.push_str(&format!("数据目录获取失败: {e}\n")),
         }
-        Err(e) => extra.push_str(&format!("数据目录获取失败: {e}\n")),
-    }
 
-    // 同步状态与诊断日志。
-    if let Some(rt) = app.try_state::<sync_app::SyncRuntime>() {
-        let s = rt.get_settings();
-        extra.push_str(&format!("同步开关: {}\n", s.enabled));
-        extra.push_str(&format!("去抖(ms): {}\n", s.debounce_ms));
-        extra.push_str(&format!(
-            "低频兜底: {}\n",
-            if s.fallback_poll_secs == 0 {
-                "关闭（纯事件驱动）".to_string()
-            } else {
-                format!("每 {} 秒", s.fallback_poll_secs)
-            }
-        ));
-        extra.push_str("局域网端口: UDP 17320 / TCP 17321（入站）\n");
-        extra.push_str("若长期搜不到设备: 请检查 Windows 防火墙是否已放行上述端口入站\n");
-        extra.push_str(&format!("已自动连接: {}\n", rt.is_paired()));
-        extra.push_str(&format!("设备名称: {}\n", rt.device_name()));
-        extra.push_str(&format!("设备 ID: {}\n", rt.device_id()));
-        let trusted_infos = rt.trusted_device_infos();
-        extra.push_str(&format!(
-            "已信任设备: {}\n",
-            if trusted_infos.is_empty() {
-                "（无）".to_string()
-            } else {
-                trusted_infos
-                    .iter()
-                    .map(|p| {
-                        let label = if !p.alias.is_empty() {
-                            p.alias.as_str()
-                        } else if !p.name.is_empty() {
-                            p.name.as_str()
-                        } else {
-                            ""
-                        };
-                        if label.is_empty() {
-                            p.id.clone()
-                        } else {
-                            format!("{label} ({})", p.id)
-                        }
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        ));
-        extra.push_str("\n===== 同步诊断日志 =====\n");
-        for e in rt.recent_logs(100) {
+        // 同步状态与诊断日志。
+        if let Some(rt) = app.try_state::<sync_app::SyncRuntime>() {
+            let s = rt.get_settings();
+            extra.push_str(&format!("同步开关: {}\n", s.enabled));
+            extra.push_str(&format!("去抖(ms): {}\n", s.debounce_ms));
             extra.push_str(&format!(
-                "[{}] [{}] [{}] {}\n",
-                e.at, e.level, e.phase, e.message
+                "低频兜底: {}\n",
+                if s.fallback_poll_secs == 0 {
+                    "关闭（纯事件驱动）".to_string()
+                } else {
+                    format!("每 {} 秒", s.fallback_poll_secs)
+                }
             ));
+            extra.push_str("局域网端口: UDP 17320 / TCP 17321（入站）\n");
+            extra.push_str("若长期搜不到设备: 请检查 Windows 防火墙是否已放行上述端口入站\n");
+            extra.push_str(&format!("已自动连接: {}\n", rt.is_paired()));
+            extra.push_str(&format!("设备名称: {}\n", rt.device_name()));
+            extra.push_str(&format!("设备 ID: {}\n", rt.device_id()));
+            let trusted_infos = rt.trusted_device_infos();
+            extra.push_str(&format!(
+                "已信任设备: {}\n",
+                if trusted_infos.is_empty() {
+                    "（无）".to_string()
+                } else {
+                    trusted_infos
+                        .iter()
+                        .map(|p| {
+                            let label = if !p.alias.is_empty() {
+                                p.alias.as_str()
+                            } else if !p.name.is_empty() {
+                                p.name.as_str()
+                            } else {
+                                ""
+                            };
+                            if label.is_empty() {
+                                p.id.clone()
+                            } else {
+                                format!("{label} ({})", p.id)
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ));
+            extra.push_str("\n===== 同步诊断日志 =====\n");
+            for e in rt.recent_logs(100) {
+                extra.push_str(&format!(
+                    "[{}] [{}] [{}] {}\n",
+                    e.at, e.level, e.phase, e.message
+                ));
+            }
         }
-    }
 
-    app_log::report(&extra)
-}
-
-#[tauri::command]
-fn config_get() -> Result<AppConfig, AppError> {
-    default_store()?.load_config()
-}
-
-#[tauri::command]
-fn copy_background_image(_app: AppHandle, source_path: String) -> Result<String, AppError> {
-    let source = PathBuf::from(source_path.trim());
-    if !source.is_file() {
-        return Err(AppError {
-            code: "invalidSource".into(),
-            message: "background image source not found".into(),
-            details: Default::default(),
-        });
-    }
-
-    let store = default_store()?;
-    let dir = store.data_dir().join("backgrounds");
-    fs::create_dir_all(&dir)?;
-
-    let old_config = store.load_config()?;
-    if !old_config.background_image_path.is_empty() {
-        let old_path = PathBuf::from(&old_config.background_image_path);
-        if old_path.starts_with(&dir) && old_path.is_file() {
-            let _ = fs::remove_file(&old_path);
-        }
-    }
-
-    let ext = source
-        .extension()
-        .and_then(|value| value.to_str())
-        .filter(|value| !value.is_empty())
-        .unwrap_or("png");
-    let dest = dir.join(format!("bg-{}.{}", uuid::Uuid::new_v4(), ext));
-    fs::copy(&source, &dest)?;
-
-    dest.to_str().map(str::to_string).ok_or_else(|| AppError {
-        code: "path".into(),
-        message: "invalid destination path".into(),
-        details: Default::default(),
+        app_log::report(&extra)
     })
+    .await
+    .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn config_get() -> Result<AppConfig, AppError> {
+    run_blocking(|| default_store()?.load_config()).await
+}
+
+#[tauri::command]
+async fn copy_background_image(_app: AppHandle, source_path: String) -> Result<String, AppError> {
+    run_blocking(move || {
+        let source = PathBuf::from(source_path.trim());
+        if !source.is_file() {
+            return Err(AppError {
+                code: "invalidSource".into(),
+                message: "background image source not found".into(),
+                details: Default::default(),
+            });
+        }
+
+        let store = default_store()?;
+        let dir = store.data_dir().join("backgrounds");
+        fs::create_dir_all(&dir)?;
+
+        let old_config = store.load_config()?;
+        if !old_config.background_image_path.is_empty() {
+            let old_path = PathBuf::from(&old_config.background_image_path);
+            if old_path.starts_with(&dir) && old_path.is_file() {
+                let _ = fs::remove_file(&old_path);
+            }
+        }
+
+        let ext = source
+            .extension()
+            .and_then(|value| value.to_str())
+            .filter(|value| !value.is_empty())
+            .unwrap_or("png");
+        let dest = dir.join(format!("bg-{}.{}", uuid::Uuid::new_v4(), ext));
+        fs::copy(&source, &dest)?;
+
+        dest.to_str().map(str::to_string).ok_or_else(|| AppError {
+            code: "path".into(),
+            message: "invalid destination path".into(),
+            details: Default::default(),
+        })
+    })
+    .await
 }
 
 #[cfg(not(target_os = "android"))]
@@ -1002,8 +1080,15 @@ fn config_save(app: AppHandle, config: AppConfig) -> Result<AppConfig, AppError>
         }
     })?;
     let saved = store.save_config(config)?;
-    if let Err(error) = desktop::refresh_shell_state(&app, &saved) {
-        eprintln!("failed to refresh desktop shell state: {error}");
+    let shell_changed = previous.locale != saved.locale
+        || previous.close_to_tray != saved.close_to_tray
+        || previous.autostart != saved.autostart
+        || previous.global_shortcut != saved.global_shortcut
+        || previous.toggle_visibility_shortcut != saved.toggle_visibility_shortcut;
+    if shell_changed {
+        if let Err(error) = desktop::refresh_shell_state(&app, &saved) {
+            eprintln!("failed to refresh desktop shell state: {error}");
+        }
     }
     let _ = app.emit("config-changed", &saved);
     Ok(saved)
@@ -1011,11 +1096,19 @@ fn config_save(app: AppHandle, config: AppConfig) -> Result<AppConfig, AppError>
 
 #[cfg(not(target_os = "android"))]
 #[tauri::command]
-fn config_migrate_data_dir(app: AppHandle, new_data_dir: String) -> Result<AppConfig, AppError> {
-    let store = default_store()?;
-    let selected = PathBuf::from(new_data_dir.trim());
-    let new_store = store.switch_or_migrate_data_to(&selected)?;
-    let actual_dir = new_store.data_dir().to_path_buf();
+async fn config_migrate_data_dir(
+    app: AppHandle,
+    new_data_dir: String,
+) -> Result<AppConfig, AppError> {
+    let (actual_dir, config) = run_blocking(move || {
+        let store = default_store()?;
+        let selected = PathBuf::from(new_data_dir.trim());
+        let new_store = store.switch_or_migrate_data_to(&selected)?;
+        let actual_dir = new_store.data_dir().to_path_buf();
+        let config = new_store.load_config()?;
+        Ok((actual_dir, config))
+    })
+    .await?;
 
     let scope = app.asset_protocol_scope();
     let _ = scope.allow_directory(actual_dir.join("images"), true);
@@ -1023,7 +1116,6 @@ fn config_migrate_data_dir(app: AppHandle, new_data_dir: String) -> Result<AppCo
     let _ = scope.allow_directory(actual_dir.join("attachments"), true);
     let _ = scope.allow_directory(actual_dir.join("audio"), true);
 
-    let config = new_store.load_config()?;
     let _ = app.emit("config-changed", &config);
     Ok(config)
 }

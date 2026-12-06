@@ -105,6 +105,15 @@ pub trait SyncDataStore: Send + Sync {
         Ok(false)
     }
 
+    /// 开启 `commit_merge` 批量提交窗口：合并多次 `metadata.json` 写盘与 UI 刷新通知。
+    /// 默认空操作，兼容内存 mock。
+    async fn begin_commit_batch(&self) {}
+
+    /// 结束并刷盘 `commit_merge` 批量提交窗口（单次落盘 + 单次 UI 刷新）。
+    async fn finish_commit_batch(&self) -> Result<(), SyncError> {
+        Ok(())
+    }
+
     /// 当前时间（Unix 毫秒）。可注入以便单测确定性。
     fn now_ms(&self) -> i64;
 }

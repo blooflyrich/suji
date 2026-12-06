@@ -14,7 +14,7 @@ use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use async_trait::async_trait;
@@ -22,9 +22,25 @@ use chrono::Utc;
 
 use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState, SyncState};
 use crate::data::state::{apply_local_change, SyncStateStore};
-use crate::services::notes::NoteStore;
+use crate::services::notes::{MetadataFile, NoteStore};
 use crate::sync::error::SyncError;
 use crate::sync::store::SyncDataStore;
+
+struct PendingSyncBatch {
+    metadata: MetadataFile,
+    meta_dirty: bool,
+    ui_changed: bool,
+}
+
+async fn run_blocking<T, F>(f: F) -> Result<T, SyncError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, SyncError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| SyncError::new("io", format!("后台磁盘任务中断: {e}")))?
+}
 
 pub struct FsSyncStore {
     sync_dir: PathBuf,
@@ -32,6 +48,8 @@ pub struct FsSyncStore {
     note_store: NoteStore,
     /// 合并结果落盘后通知 UI 刷新笔记列表（单测里为 None）。
     on_change: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// `commit_merge` 期间开启的批量提交缓冲，把 N 次 `metadata.json` 写盘与 N 次 UI 刷新合并为 1 次。
+    pending_batch: Arc<Mutex<Option<PendingSyncBatch>>>,
 }
 
 impl FsSyncStore {
@@ -44,6 +62,7 @@ impl FsSyncStore {
             state_store,
             note_store,
             on_change: None,
+            pending_batch: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -85,123 +104,148 @@ impl FsSyncStore {
 
 #[async_trait]
 impl SyncDataStore for FsSyncStore {
-    /// 读取状态表，并做一次「磁盘 → 状态表」对账。
-    ///
-    /// 这是本地编辑进入同步管道的唯一入口：无论笔记来自编辑器、导入、
-    /// 图片迁移还是旧版本遗留，只要正文哈希与状态表不一致就
-    /// `apply_local_change`（rev +1、刷新哈希），diff 阶段才能识别待推送项。
-    /// 哈希未变时不写盘，保证幂等、不制造虚假变更。
+    /// 读取状态表，并做一次「磁盘 → 状态表」对账（在 `spawn_blocking` 中单遍完成，不阻塞 Tokio worker）。
     async fn load_state(&self) -> Result<SyncState, SyncError> {
-        let mut state = self.state_store.load_or_init()?;
-        let snapshot = self
-            .note_store
-            .sync_snapshot()
-            .map_err(|e| SyncError::new("data", e.message))?;
-        let now = Utc::now().timestamp_millis();
-        let mut changed = false;
+        let state_store = self.state_store.clone();
+        let note_store = self.note_store.clone();
+        run_blocking(move || {
+            let mut state = state_store.load_or_init()?;
+            let inputs = note_store
+                .sync_state_inputs()
+                .map_err(|e| SyncError::new("data", e.message))?;
+            let now = Utc::now().timestamp_millis();
+            let mut changed = false;
 
-        // 状态表有、磁盘却没有的「非墓碑」条目，绝不推断为用户删除。
-        // 它可能来自并发写入、旧版本脏状态或同步中途失败；若留给
-        // self_heal 静默转成墓碑，删除会被扩散到对端造成真实数据丢失。
-        // 真正的删除由 notes_delete 显式写入墓碑（见 lib.rs）。
-        let disk_ids: BTreeSet<String> = snapshot.iter().map(|(id, _)| id.clone()).collect();
-        let before = state.docs.len();
-        state
-            .docs
-            .retain(|id, doc| doc.deleted || disk_ids.contains(id));
-        if state.docs.len() != before {
-            changed = true;
-        }
-
-        // v1.2.9：元数据 LWW 时钟参与对账。用户只改标题时正文哈希不变，
-        // 若状态表不记录这个时钟，两端会判 in_sync，标题永远同步不过去。
-        // 这里**静默对齐、不制造 rev**：同步写入胜者元数据后，两端状态表
-        // 各自贴着磁盘时钟，靠 diff_states 比较 meta_updated_at 触发
-        // 「只改标题」的 needs_merge，再由字段级 LWW 一轮收敛。
-        let meta_clocks = self.note_store.sync_meta_clocks();
-        let category_hashes = self.note_store.sync_category_hashes();
-        for (id, content) in &snapshot {
-            let hash = crate::data::hash::content_hash(content);
-            let stale = match state.docs.get(id) {
-                None => true,
-                Some(doc) => doc.deleted || doc.content_hash != hash,
-            };
-            if stale {
-                apply_local_change(&mut state, id, &hash, now);
-                // 文件重新出现（例如对端撤销删除）：撤销墓碑，避免被当删除继续扩散。
-                if let Some(doc) = state.docs.get_mut(id) {
-                    doc.deleted = false;
-                    doc.deleted_at = None;
-                    doc.deleted_clock = None;
-                }
+            // 状态表有、磁盘却没有的「非墓碑」条目，绝不推断为用户删除。
+            let disk_ids: BTreeSet<&str> = inputs.entries.iter().map(|e| e.id.as_str()).collect();
+            let before = state.docs.len();
+            state
+                .docs
+                .retain(|id, doc| doc.deleted || disk_ids.contains(id.as_str()));
+            if state.docs.len() != before {
                 changed = true;
             }
-            if let Some(doc) = state.docs.get_mut(id) {
-                let clock = meta_clocks.get(id).copied().unwrap_or(0);
-                if doc.meta_updated_at != clock {
-                    doc.meta_updated_at = clock;
+
+            for entry in &inputs.entries {
+                let stale = match state.docs.get(&entry.id) {
+                    None => true,
+                    Some(doc) => doc.deleted || doc.content_hash != entry.content_hash,
+                };
+                if stale {
+                    apply_local_change(&mut state, &entry.id, &entry.content_hash, now);
+                    // 文件重新出现（例如对端撤销删除）：撤销墓碑，避免被当删除继续扩散。
+                    if let Some(doc) = state.docs.get_mut(&entry.id) {
+                        doc.deleted = false;
+                        doc.deleted_at = None;
+                        doc.deleted_clock = None;
+                    }
                     changed = true;
                 }
-                // v1.3.0：分类指纹静默对齐，不制造 rev。两端分类不同时靠
-                // diff_states 判 needs_merge，再由合并层用「非空优先」收敛。
-                let cat = category_hashes.get(id).copied().unwrap_or(0);
-                if doc.meta_category_hash != cat {
-                    doc.meta_category_hash = cat;
-                    changed = true;
+                if let Some(doc) = state.docs.get_mut(&entry.id) {
+                    if doc.meta_updated_at != entry.meta_updated_at {
+                        doc.meta_updated_at = entry.meta_updated_at;
+                        changed = true;
+                    }
+                    if doc.meta_category_hash != entry.meta_category_hash {
+                        doc.meta_category_hash = entry.meta_category_hash;
+                        changed = true;
+                    }
                 }
             }
-        }
-        let (disk_pub_pins, disk_vault_pins) = self.note_store.sync_pinned_tags();
-        if state.pinned_tags != disk_pub_pins {
-            state.pinned_tags = disk_pub_pins;
-            changed = true;
-        }
-        if state.vault_pinned_tags != disk_vault_pins {
-            state.vault_pinned_tags = disk_vault_pins;
-            changed = true;
-        }
-        if changed {
-            self.state_store.save(&state)?;
-        }
-        Ok(state)
+            if state.pinned_tags != inputs.public_pinned_tags {
+                state.pinned_tags = inputs.public_pinned_tags;
+                changed = true;
+            }
+            if state.vault_pinned_tags != inputs.vault_pinned_tags {
+                state.vault_pinned_tags = inputs.vault_pinned_tags;
+                changed = true;
+            }
+            if changed {
+                state_store.save(&state)?;
+            }
+            Ok(state)
+        })
+        .await
     }
 
     async fn save_state(&self, state: &SyncState) -> Result<(), SyncError> {
-        Ok(self.state_store.save_preserving_newer_tombstones(state)?)
+        let state_store = self.state_store.clone();
+        let state_owned = state.clone();
+        run_blocking(move || Ok(state_store.save_preserving_newer_tombstones(&state_owned)?)).await
     }
 
     async fn disk_doc_ids(&self) -> Result<BTreeSet<String>, SyncError> {
-        Ok(self
-            .note_store
-            .sync_doc_ids()
-            .map_err(|e| SyncError::new("data", e.message))?
-            .into_iter()
-            .collect())
+        let note_store = self.note_store.clone();
+        run_blocking(move || {
+            Ok(note_store
+                .sync_doc_ids()
+                .map_err(|e| SyncError::new("data", e.message))?
+                .into_iter()
+                .collect())
+        })
+        .await
     }
 
     async fn load_note(&self, doc_id: &str) -> Result<Option<String>, SyncError> {
-        let name = Self::safe_name(doc_id)?;
-        self.note_store
-            .sync_read(name)
-            .map_err(|e| SyncError::new("data", e.message))
+        let name = Self::safe_name(doc_id)?.to_string();
+        let note_store = self.note_store.clone();
+        run_blocking(move || {
+            note_store
+                .sync_read(&name)
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
     }
 
     async fn save_note(&self, doc_id: &str, content: &str) -> Result<(), SyncError> {
-        let name = Self::safe_name(doc_id)?;
-        self.note_store
-            .sync_write(name, content)
-            .map_err(|e| SyncError::new("data", e.message))?;
-        self.notify_ui();
+        let name = Self::safe_name(doc_id)?.to_string();
+        let content_owned = content.to_string();
+        let note_store = self.note_store.clone();
+        let pending_batch = self.pending_batch.clone();
+        let should_notify = run_blocking(move || {
+            let mut guard = pending_batch.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(batch) = guard.as_mut() {
+                let (meta_dirty, ui_changed) = note_store
+                    .sync_apply_write_in_memory(&mut batch.metadata, &name, &content_owned, None)
+                    .map_err(|e| SyncError::new("data", e.message))?;
+                batch.meta_dirty |= meta_dirty;
+                batch.ui_changed |= ui_changed;
+                return Ok(false);
+            }
+            drop(guard);
+            note_store
+                .sync_write(&name, &content_owned)
+                .map_err(|e| SyncError::new("data", e.message))?;
+            Ok(true)
+        })
+        .await?;
+        if should_notify {
+            self.notify_ui();
+        }
         Ok(())
     }
 
     async fn delete_note(&self, doc_id: &str) -> Result<(), SyncError> {
-        let name = Self::safe_name(doc_id)?;
-        let removed = self
-            .note_store
-            .sync_delete(name)
-            .map_err(|e| SyncError::new("data", e.message))?;
-        if removed {
+        let name = Self::safe_name(doc_id)?.to_string();
+        let note_store = self.note_store.clone();
+        let pending_batch = self.pending_batch.clone();
+        let should_notify = run_blocking(move || {
+            let mut guard = pending_batch.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(batch) = guard.as_mut() {
+                let removed = note_store
+                    .sync_apply_delete_in_memory(&mut batch.metadata, &name)
+                    .map_err(|e| SyncError::new("data", e.message))?;
+                batch.meta_dirty |= removed;
+                batch.ui_changed |= removed;
+                return Ok(false);
+            }
+            drop(guard);
+            note_store
+                .sync_delete(&name)
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await?;
+        if should_notify {
             self.notify_ui();
         }
         Ok(())
@@ -213,80 +257,103 @@ impl SyncDataStore for FsSyncStore {
         content: &str,
         peer_id: &str,
     ) -> Result<(), SyncError> {
-        let name = Self::safe_name(doc_id)?;
+        let name = Self::safe_name(doc_id)?.to_string();
         let safe_peer: String = peer_id
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
             .collect();
         let dir = self.conflicts_dir();
-        fs::create_dir_all(&dir).map_err(|e| SyncError::new("io", e.to_string()))?;
-        let stamp = Utc::now().format("%Y%m%d-%H%M%S");
-        let path = dir.join(format!("{name}_conflict_{safe_peer}_{stamp}.md"));
-        fs::write(path, content).map_err(|e| SyncError::new("io", e.to_string()))?;
-        Ok(())
+        let content_owned = content.to_string();
+        run_blocking(move || {
+            fs::create_dir_all(&dir).map_err(|e| SyncError::new("io", e.to_string()))?;
+            let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+            let path = dir.join(format!("{name}_conflict_{safe_peer}_{stamp}.md"));
+            fs::write(path, content_owned).map_err(|e| SyncError::new("io", e.to_string()))?;
+            Ok(())
+        })
+        .await
     }
 
     async fn load_base(&self, doc_id: &str) -> Result<Option<String>, SyncError> {
-        let name = Self::safe_name(doc_id)?;
+        let name = Self::safe_name(doc_id)?.to_string();
         let path = self.base_dir().join(format!("{name}.md"));
-        if !path.exists() {
-            return Ok(None);
-        }
-        Ok(Some(
-            fs::read_to_string(path).map_err(|e| SyncError::new("io", e.to_string()))?,
-        ))
+        run_blocking(move || {
+            if !path.exists() {
+                return Ok(None);
+            }
+            Ok(Some(
+                fs::read_to_string(path).map_err(|e| SyncError::new("io", e.to_string()))?,
+            ))
+        })
+        .await
     }
 
     async fn save_base(&self, doc_id: &str, content: &str) -> Result<(), SyncError> {
-        let name = Self::safe_name(doc_id)?;
+        let name = Self::safe_name(doc_id)?.to_string();
         let dir = self.base_dir();
-        fs::create_dir_all(&dir).map_err(|e| SyncError::new("io", e.to_string()))?;
-        let path = dir.join(format!("{name}.md"));
-        fs::write(path, content).map_err(|e| SyncError::new("io", e.to_string()))?;
-        Ok(())
+        let content_owned = content.to_string();
+        run_blocking(move || {
+            fs::create_dir_all(&dir).map_err(|e| SyncError::new("io", e.to_string()))?;
+            let path = dir.join(format!("{name}.md"));
+            fs::write(path, content_owned).map_err(|e| SyncError::new("io", e.to_string()))?;
+            Ok(())
+        })
+        .await
     }
 
     async fn cleanup_conflict_copies(&self, max_age_days: u64) -> Result<Vec<String>, SyncError> {
         let dir = self.conflicts_dir();
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
-        let max_age = std::time::Duration::from_secs(max_age_days.saturating_mul(24 * 3600));
-        let now = std::time::SystemTime::now();
-        let mut removed = Vec::new();
-        for entry in fs::read_dir(&dir).map_err(|e| SyncError::new("io", e.to_string()))? {
-            let entry = entry.map_err(|e| SyncError::new("io", e.to_string()))?;
-            let path = entry.path();
-            if !path.is_file() {
-                continue;
+        run_blocking(move || {
+            if !dir.exists() {
+                return Ok(Vec::new());
             }
-            let age = path
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|m| now.duration_since(m).ok());
-            if let Some(age) = age {
-                if age >= max_age {
-                    let name = entry.file_name().to_string_lossy().to_string();
-                    if fs::remove_file(&path).is_ok() {
-                        removed.push(name);
+            let max_age = std::time::Duration::from_secs(max_age_days.saturating_mul(24 * 3600));
+            let now = std::time::SystemTime::now();
+            let mut removed = Vec::new();
+            for entry in fs::read_dir(&dir).map_err(|e| SyncError::new("io", e.to_string()))? {
+                let entry = entry.map_err(|e| SyncError::new("io", e.to_string()))?;
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let age = path
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|m| now.duration_since(m).ok());
+                if let Some(age) = age {
+                    if age >= max_age {
+                        let name = entry.file_name().to_string_lossy().to_string();
+                        if fs::remove_file(&path).is_ok() {
+                            removed.push(name);
+                        }
                     }
                 }
             }
-        }
-        Ok(removed)
+            Ok(removed)
+        })
+        .await
     }
 
     async fn list_attachments(&self) -> Result<Vec<AttachmentMeta>, SyncError> {
-        self.note_store
-            .sync_list_media()
-            .map_err(|e| SyncError::new("data", e.message))
+        let note_store = self.note_store.clone();
+        run_blocking(move || {
+            note_store
+                .sync_list_media()
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
     }
 
     async fn read_attachment(&self, path: &str) -> Result<Vec<u8>, SyncError> {
-        self.note_store
-            .sync_read_media(path)
-            .map_err(|e| SyncError::new("data", e.message))
+        let note_store = self.note_store.clone();
+        let path_owned = path.to_string();
+        run_blocking(move || {
+            note_store
+                .sync_read_media(&path_owned)
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
     }
 
     async fn write_attachment(
@@ -294,26 +361,46 @@ impl SyncDataStore for FsSyncStore {
         meta: &AttachmentMeta,
         bytes: &[u8],
     ) -> Result<bool, SyncError> {
-        self.note_store
-            .sync_write_media(meta, bytes)
-            .map_err(|e| SyncError::new("data", e.message))
+        let note_store = self.note_store.clone();
+        let meta_owned = meta.clone();
+        let bytes_owned = bytes.to_vec();
+        run_blocking(move || {
+            note_store
+                .sync_write_media(&meta_owned, &bytes_owned)
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
     }
 
     async fn note_kind(&self, doc_id: &str) -> String {
-        self.note_store.sync_get_kind(doc_id)
+        let note_store = self.note_store.clone();
+        let id = doc_id.to_string();
+        tokio::task::spawn_blocking(move || note_store.sync_get_kind(&id))
+            .await
+            .unwrap_or_else(|_| "markdown".to_string())
     }
 
     async fn save_note_kind(&self, doc_id: &str, kind: &str) -> Result<(), SyncError> {
-        self.note_store
-            .sync_set_kind(doc_id, kind)
-            .map_err(|e| SyncError::new("data", e.message))
+        let note_store = self.note_store.clone();
+        let id = doc_id.to_string();
+        let kind_owned = kind.to_string();
+        run_blocking(move || {
+            note_store
+                .sync_set_kind(&id, &kind_owned)
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
     }
 
     async fn note_meta(&self, doc_id: &str) -> NoteSyncMeta {
-        match Self::safe_name(doc_id) {
-            Ok(name) => self.note_store.sync_get_meta(name),
-            Err(_) => NoteSyncMeta::default(),
-        }
+        let Ok(name) = Self::safe_name(doc_id) else {
+            return NoteSyncMeta::default();
+        };
+        let note_store = self.note_store.clone();
+        let id = name.to_string();
+        tokio::task::spawn_blocking(move || note_store.sync_get_meta(&id))
+            .await
+            .unwrap_or_default()
     }
 
     async fn save_note_with_meta(
@@ -322,13 +409,34 @@ impl SyncDataStore for FsSyncStore {
         content: &str,
         meta: &NoteSyncMeta,
     ) -> Result<(), SyncError> {
-        let name = Self::safe_name(doc_id)?;
-        let changed = self
-            .note_store
-            .sync_write_with_meta(name, content, Some(meta))
-            .map_err(|e| SyncError::new("data", e.message))?;
-        // 只在真的改了正文或元数据时通知 UI，避免后台每 12s 打断编辑。
-        if changed {
+        let name = Self::safe_name(doc_id)?.to_string();
+        let content_owned = content.to_string();
+        let meta_owned = meta.clone();
+        let note_store = self.note_store.clone();
+        let pending_batch = self.pending_batch.clone();
+        let should_notify = run_blocking(move || {
+            let mut guard = pending_batch.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(batch) = guard.as_mut() {
+                let (meta_dirty, ui_changed) = note_store
+                    .sync_apply_write_in_memory(
+                        &mut batch.metadata,
+                        &name,
+                        &content_owned,
+                        Some(&meta_owned),
+                    )
+                    .map_err(|e| SyncError::new("data", e.message))?;
+                batch.meta_dirty |= meta_dirty;
+                batch.ui_changed |= ui_changed;
+                return Ok(false);
+            }
+            drop(guard);
+            note_store
+                .sync_write_with_meta(&name, &content_owned, Some(&meta_owned))
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await?;
+        // 只在真的改了正文或元数据时通知 UI，避免后台打断编辑。
+        if should_notify {
             self.notify_ui();
         }
         Ok(())
@@ -339,14 +447,74 @@ impl SyncDataStore for FsSyncStore {
         public_state: Option<&PinnedTagsState>,
         vault_state: Option<&PinnedTagsState>,
     ) -> Result<bool, SyncError> {
-        let changed = self
-            .note_store
-            .sync_apply_pinned_tags(public_state, vault_state)
-            .map_err(|e| SyncError::new("data", e.message))?;
-        if changed {
+        let note_store = self.note_store.clone();
+        let pub_owned = public_state.cloned();
+        let vault_owned = vault_state.cloned();
+        let pending_batch = self.pending_batch.clone();
+        let (changed, should_notify) = run_blocking(move || {
+            let mut guard = pending_batch.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(batch) = guard.as_mut() {
+                let changed = NoteStore::sync_apply_pinned_tags_in_memory(
+                    &mut batch.metadata,
+                    pub_owned.as_ref(),
+                    vault_owned.as_ref(),
+                );
+                batch.meta_dirty |= changed;
+                batch.ui_changed |= changed;
+                return Ok((changed, false));
+            }
+            drop(guard);
+            let changed = note_store
+                .sync_apply_pinned_tags(pub_owned.as_ref(), vault_owned.as_ref())
+                .map_err(|e| SyncError::new("data", e.message))?;
+            Ok((changed, changed))
+        })
+        .await?;
+        if should_notify {
             self.notify_ui();
         }
         Ok(changed)
+    }
+
+    async fn begin_commit_batch(&self) {
+        let note_store = self.note_store.clone();
+        let pending_batch = self.pending_batch.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            if let Ok(metadata) = note_store.load_metadata() {
+                let mut guard = pending_batch.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(PendingSyncBatch {
+                    metadata,
+                    meta_dirty: false,
+                    ui_changed: false,
+                });
+            }
+        })
+        .await;
+    }
+
+    async fn finish_commit_batch(&self) -> Result<(), SyncError> {
+        let note_store = self.note_store.clone();
+        let pending_batch = self.pending_batch.clone();
+        let should_notify = run_blocking(move || {
+            let batch = pending_batch
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .take();
+            let Some(batch) = batch else {
+                return Ok(false);
+            };
+            if batch.meta_dirty {
+                note_store
+                    .save_metadata(&batch.metadata)
+                    .map_err(|e| SyncError::new("data", e.message))?;
+            }
+            Ok(batch.ui_changed)
+        })
+        .await?;
+        if should_notify {
+            self.notify_ui();
+        }
+        Ok(())
     }
 
     fn now_ms(&self) -> i64 {

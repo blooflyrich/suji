@@ -1166,7 +1166,10 @@ pub fn setup_desktop(app: &mut App) -> Result<(), Box<dyn Error>> {
 
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
     if matches!(event, WindowEvent::Focused(true)) {
-        if let Some(rt) = window.app_handle().try_state::<crate::sync_app::SyncRuntime>() {
+        if let Some(rt) = window
+            .app_handle()
+            .try_state::<crate::sync_app::SyncRuntime>()
+        {
             rt.notify_foreground_or_network_resume("foreground");
         }
         return;
@@ -1553,15 +1556,6 @@ pub fn recycle_notepad_window(app: &AppHandle, label: &str) -> Result<(), AppErr
 }
 
 fn save_surface_size(window: &tauri::WebviewWindow) {
-    let Ok(store) = default_store() else {
-        return;
-    };
-    let Ok(mut config) = store.load_config() else {
-        return;
-    };
-    if !config.remember_surface_size {
-        return;
-    }
     let Ok(size) = window.inner_size() else {
         return;
     };
@@ -1572,12 +1566,23 @@ fn save_surface_size(window: &tauri::WebviewWindow) {
     if w == 0 || h == 0 {
         return;
     }
-    if config.surface_width == Some(w) && config.surface_height == Some(h) {
-        return;
-    }
-    config.surface_width = Some(w);
-    config.surface_height = Some(h);
-    let _ = store.save_config(config);
+    tauri::async_runtime::spawn_blocking(move || {
+        let Ok(store) = default_store() else {
+            return;
+        };
+        let Ok(mut config) = store.load_config() else {
+            return;
+        };
+        if !config.remember_surface_size {
+            return;
+        }
+        if config.surface_width == Some(w) && config.surface_height == Some(h) {
+            return;
+        }
+        config.surface_width = Some(w);
+        config.surface_height = Some(h);
+        let _ = store.save_config(config);
+    });
 }
 
 fn should_save_surface_size_before_close(label: &str) -> bool {

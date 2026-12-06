@@ -20,8 +20,9 @@ pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> Result<(), App
             .write(true)
             .truncate(true)
             .open(&temp_path)?;
-        serde_json::to_writer_pretty(&mut temp_file, value)?;
-        temp_file.write_all(b"\n")?;
+        let mut bytes = serde_json::to_vec_pretty(value)?;
+        bytes.push(b'\n');
+        temp_file.write_all(&bytes)?;
         temp_file.sync_all()?;
         drop(temp_file);
         fs::rename(&temp_path, path)?;

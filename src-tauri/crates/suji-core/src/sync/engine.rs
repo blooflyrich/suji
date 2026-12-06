@@ -23,8 +23,7 @@ use crate::data::{
 };
 use crate::sync::{
     attachments::{
-        self, default_frame_budget, missing_paths, plan_frames, wire_from_meta,
-        MAX_SINGLE_ATTACHMENT_BYTES,
+        self, default_frame_budget, missing_paths, wire_from_meta, MAX_SINGLE_ATTACHMENT_BYTES,
     },
     diag::DiagLog,
     envelope::{self, Envelope, NotePayload},
@@ -177,34 +176,25 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         }
 
         if verbose {
-            self.diag.log(SyncPhase::SelfHeal, "info", "开始一轮同步");
+            self.diag.log(SyncPhase::Connect, "info", "开始一轮同步");
         }
 
-        // ---------- 阶段 1：同步前自愈 ----------
-        let mut local = match self.data.load_state().await {
-            Ok(s) => s,
-            Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
+        // 先发现并按白名单过滤对端，离线（NoPeer）或无已配对设备时零磁盘扫描/哈希。
+        let discover_first = !self.local_device_id.is_empty();
+        let mut preloaded_local: Option<SyncState> = None;
+        let filter_id = if discover_first {
+            self.local_device_id.clone()
+        } else {
+            let s = match self.data.load_state().await {
+                Ok(s) => s,
+                Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
+            };
+            let id = s.device_id.clone();
+            preloaded_local = Some(s);
+            id
         };
-        let disk_ids = match self.data.disk_doc_ids().await {
-            Ok(ids) => ids,
-            Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
-        };
-        let fixes = self_heal(&mut local, &disk_ids, self.data.now_ms());
-        if !fixes.is_empty() {
-            if let Err(e) = self.data.save_state(&local).await {
-                return self.fail(SyncPhase::SelfHeal, &e);
-            }
-            self.diag.log(
-                SyncPhase::SelfHeal,
-                "warn",
-                format!("自愈修复 {} 处: {}", fixes.len(), fixes.join("; ")),
-            );
-        } else if verbose {
-            self.diag
-                .log(SyncPhase::SelfHeal, "info", "本机状态健康，无需修复");
-        }
 
-        // ---------- 阶段 2：连接与交换 ----------
+        // ---------- 阶段 1：快速发现与白名单过滤 ----------
         if verbose {
             self.diag.log(SyncPhase::Connect, "info", "开始发现对端");
         }
@@ -218,12 +208,11 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 )
             }
         };
-        let local_id = local.device_id.clone();
         // v1.4.0：安全白名单过滤 —— 只有已完成首次 6 位配对码认证、位于 trusted_devices
         // 的设备才允许主动同步，避免公共/办公室 WiFi 下误连陌生人的同款软件。
         let non_self_peers: Vec<Peer> = peers
             .into_iter()
-            .filter(|p| p.device_id != local_id && !p.device_id.is_empty())
+            .filter(|p| p.device_id != filter_id && !p.device_id.is_empty())
             .collect();
         if non_self_peers.is_empty() {
             if verbose {
@@ -258,6 +247,39 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             return SyncResult::NotTrusted {
                 reason: "发现局域网设备但尚未配对，请在设置中使用 6 位配对码完成首次配对".into(),
             };
+        }
+
+        // ---------- 阶段 2：同步前自愈 ----------
+        let mut local = match preloaded_local {
+            Some(s) => s,
+            None => match self.data.load_state().await {
+                Ok(s) => s,
+                Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
+            },
+        };
+        if local.device_id != filter_id {
+            candidate_peers.retain(|p| p.device_id != local.device_id);
+            if candidate_peers.is_empty() {
+                return SyncResult::NoPeer;
+            }
+        }
+        let disk_ids = match self.data.disk_doc_ids().await {
+            Ok(ids) => ids,
+            Err(e) => return self.fail(SyncPhase::SelfHeal, &e),
+        };
+        let fixes = self_heal(&mut local, &disk_ids, self.data.now_ms());
+        if !fixes.is_empty() {
+            if let Err(e) = self.data.save_state(&local).await {
+                return self.fail(SyncPhase::SelfHeal, &e);
+            }
+            self.diag.log(
+                SyncPhase::SelfHeal,
+                "warn",
+                format!("自愈修复 {} 处: {}", fixes.len(), fixes.join("; ")),
+            );
+        } else if verbose {
+            self.diag
+                .log(SyncPhase::SelfHeal, "info", "本机状态健康，无需修复");
         }
 
         // 单对端保持原有精确返回语义（兼容全部单测与双设备场景）。
@@ -735,17 +757,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         current_local: SyncState,
         verbose: bool,
     ) -> Result<(usize, usize), SyncResult> {
-        // 写前 CAS：另一条（主动/被动）会话可能已经改过状态表。
-        let latest = match self.data.load_state().await {
-            Ok(s) => s,
-            Err(e) => return Err(self.fail(SyncPhase::Commit, &e)),
-        };
-        if state_fingerprint(&latest) != state_fingerprint(&current_local) {
-            return Err(SyncResult::Aborted {
-                reason: "提交前状态又变，跳过落盘等待下一轮".into(),
-            });
-        }
-        let mut new_state = latest;
+        // 调用方（主动端 L646 / 被动端 L1390）已在 `round_lock` 保护下紧邻调用过 `load_state()`
+        // 且中间无任何 `.await`，直接复用避免每轮多扫一遍磁盘与 SHA-256。
+        let mut new_state = current_local;
         let mut merged = 0usize;
         let mut conflicts = 0usize;
 
@@ -767,8 +781,27 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
 
         // 只保留「本轮仍分叉」的熔断计数。已收敛文档不进入下面的循环，
         // 若不在这里衰减，计数会跨无关的历次冲突累积（真机验证发现）。
+        let streak_before = new_state.merge_streak.len();
         prune_merge_streak(&mut new_state, &ids);
+        let streak_changed = new_state.merge_streak.len() != streak_before;
 
+        // v4.0.1：提前裁决置顶印签，与正文批量落盘共用同一次 `metadata.json` 原子写盘与单次 UI 通知。
+        let win_pub_pins = crate::data::model::PinnedTagsState::pick_winner(
+            &new_state.pinned_tags,
+            &remote_state.pinned_tags,
+        );
+        let win_vault_pins = crate::data::model::PinnedTagsState::pick_winner(
+            &new_state.vault_pinned_tags,
+            &remote_state.vault_pinned_tags,
+        );
+        let pub_pins_changed = win_pub_pins != new_state.pinned_tags;
+        let vault_pins_changed = win_vault_pins != new_state.vault_pinned_tags;
+        let use_batch = !ids.is_empty() || pub_pins_changed || vault_pins_changed;
+        if use_batch {
+            self.data.begin_commit_batch().await;
+        }
+
+        let batch_result: Result<(), SyncResult> = async {
         for doc_id in &ids {
             let m = mine.get(doc_id.as_str()).copied();
             let t = theirs.get(doc_id.as_str()).copied();
@@ -1006,6 +1039,33 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     .insert(doc_id.clone(), streak.saturating_add(1));
             }
         }
+        if pub_pins_changed || vault_pins_changed {
+            if let Err(e) = self
+                .data
+                .save_pinned_tags_sync(
+                    pub_pins_changed.then_some(&win_pub_pins),
+                    vault_pins_changed.then_some(&win_vault_pins),
+                )
+                .await
+            {
+                return Err(self.fail(SyncPhase::Commit, &e));
+            }
+            new_state.pinned_tags = win_pub_pins;
+            new_state.vault_pinned_tags = win_vault_pins;
+        }
+        Ok(())
+        }
+        .await;
+
+        if use_batch {
+            let flush_res = self.data.finish_commit_batch().await;
+            batch_result?;
+            if let Err(e) = flush_res {
+                return Err(self.fail(SyncPhase::Commit, &e));
+            }
+        } else {
+            batch_result?;
+        }
 
         if verbose || !ids.is_empty() {
             self.diag.log(
@@ -1020,6 +1080,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             );
         }
 
+        let has_tombstones = new_state.docs.values().any(|d| d.deleted)
+            || remote_state.docs.values().any(|d| d.deleted);
+        let had_local_wm = new_state.watermarks.contains_key(local_id);
         let my_clock = new_state.watermarks.get(local_id).copied().unwrap_or(0) + 1;
         crate::data::tombstone::advance_watermark(&mut new_state, local_id, my_clock);
         if let Some(clock) = remote_state.watermarks.get(peer_id).copied() {
@@ -1038,34 +1101,17 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             );
         }
 
-        // v4.0.1：置顶印签有序列表确定性 LWW 同步（公开 / 暗匣分桶收敛，旧端缺省字段绝不覆盖新端）。
-        let win_pub_pins = crate::data::model::PinnedTagsState::pick_winner(
-            &new_state.pinned_tags,
-            &remote_state.pinned_tags,
-        );
-        let win_vault_pins = crate::data::model::PinnedTagsState::pick_winner(
-            &new_state.vault_pinned_tags,
-            &remote_state.vault_pinned_tags,
-        );
-        let pub_pins_changed = win_pub_pins != new_state.pinned_tags;
-        let vault_pins_changed = win_vault_pins != new_state.vault_pinned_tags;
-        if pub_pins_changed || vault_pins_changed {
-            if let Err(e) = self
-                .data
-                .save_pinned_tags_sync(
-                    pub_pins_changed.then_some(&win_pub_pins),
-                    vault_pins_changed.then_some(&win_vault_pins),
-                )
-                .await
-            {
+        let should_save_state = !ids.is_empty()
+            || !purged.is_empty()
+            || pub_pins_changed
+            || vault_pins_changed
+            || streak_changed
+            || has_tombstones
+            || !had_local_wm;
+        if should_save_state {
+            if let Err(e) = self.data.save_state(&new_state).await {
                 return Err(self.fail(SyncPhase::Commit, &e));
             }
-            new_state.pinned_tags = win_pub_pins;
-            new_state.vault_pinned_tags = win_vault_pins;
-        }
-
-        if let Err(e) = self.data.save_state(&new_state).await {
-            return Err(self.fail(SyncPhase::Commit, &e));
         }
         match self.data.cleanup_conflict_copies(30).await {
             Ok(removed) if !removed.is_empty() => {
@@ -1533,11 +1579,15 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             .await?;
             let pulled = self.receive_attachment_data(channel).await?;
             let requested = recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
-            let pushed = self.send_attachment_data(channel, requested).await?;
+            let pushed = self
+                .send_attachment_data(channel, &local_catalog, requested)
+                .await?;
             (pulled, pushed)
         } else {
             let requested = recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
-            let pushed = self.send_attachment_data(channel, requested).await?;
+            let pushed = self
+                .send_attachment_data(channel, &local_catalog, requested)
+                .await?;
             self.send_env(
                 channel,
                 &Envelope::AttachmentRequest { paths: needed },
@@ -1564,14 +1614,29 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
     async fn send_attachment_data(
         &self,
         channel: &mut dyn crate::transport::channel::Channel,
+        catalog: &[AttachmentMeta],
         requested: Vec<String>,
     ) -> Result<usize, SyncResult> {
-        let catalog = self.data.list_attachments().await.unwrap_or_default();
+        if requested.is_empty() {
+            self.send_env(
+                channel,
+                &Envelope::AttachmentData {
+                    items: Vec::new(),
+                    remaining: 0,
+                },
+                SyncPhase::Merge,
+            )
+            .await?;
+            return Ok(0);
+        }
         let by_path: std::collections::BTreeMap<&str, &AttachmentMeta> =
             catalog.iter().map(|m| (m.path.as_str(), m)).collect();
-        let mut wires = Vec::new();
+        let max_encoded_bytes = default_frame_budget();
+        let mut planned_batches: Vec<Vec<&AttachmentMeta>> = Vec::new();
+        let mut current_batch: Vec<&AttachmentMeta> = Vec::new();
+        let mut current_bytes = 0usize;
         for path in &requested {
-            let Some(meta) = by_path.get(path.as_str()) else {
+            let Some(&meta) = by_path.get(path.as_str()) else {
                 self.diag.log(
                     SyncPhase::Merge,
                     "warn",
@@ -1590,32 +1655,61 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 );
                 continue;
             }
-            let bytes = match self.data.read_attachment(&meta.path).await {
-                Ok(b) => b,
-                Err(e) => {
+            let encoded = ((meta.size as usize).saturating_add(2) / 3).saturating_mul(4);
+            if !current_batch.is_empty()
+                && current_bytes.saturating_add(encoded) > max_encoded_bytes
+            {
+                planned_batches.push(std::mem::take(&mut current_batch));
+                current_bytes = 0;
+            }
+            current_bytes = current_bytes.saturating_add(encoded);
+            current_batch.push(meta);
+        }
+        if !current_batch.is_empty() {
+            planned_batches.push(current_batch);
+        }
+        if planned_batches.is_empty() {
+            self.send_env(
+                channel,
+                &Envelope::AttachmentData {
+                    items: Vec::new(),
+                    remaining: 0,
+                },
+                SyncPhase::Merge,
+            )
+            .await?;
+            return Ok(0);
+        }
+
+        // 按帧预算逐批读取、复核哈希、base64 编码并发送后立即释放内存，避免大库首次同步 OOM。
+        let total = planned_batches.len();
+        let mut count = 0usize;
+        for (i, batch) in planned_batches.into_iter().enumerate() {
+            let mut items = Vec::with_capacity(batch.len());
+            for meta in batch {
+                let bytes = match self.data.read_attachment(&meta.path).await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.diag.log(
+                            SyncPhase::Merge,
+                            "warn",
+                            format!("读取附件 {} 失败，跳过: {e}", meta.path),
+                        );
+                        continue;
+                    }
+                };
+                // 枚举之后本地文件可能又被改动，发送前复核一次，避免把对端写坏。
+                if bytes.len() as u64 != meta.size || sha256_hex(&bytes) != meta.hash {
                     self.diag.log(
                         SyncPhase::Merge,
                         "warn",
-                        format!("读取附件 {} 失败，跳过: {e}", meta.path),
+                        format!("附件 {} 发送前哈希复核不一致，跳过", meta.path),
                     );
                     continue;
                 }
-            };
-            // 枚举之后本地文件可能又被改动，发送前复核一次，避免把对端写坏。
-            if bytes.len() as u64 != meta.size || sha256_hex(&bytes) != meta.hash {
-                self.diag.log(
-                    SyncPhase::Merge,
-                    "warn",
-                    format!("附件 {} 发送前哈希复核不一致，跳过", meta.path),
-                );
-                continue;
+                items.push(wire_from_meta(meta, &bytes));
+                count += 1;
             }
-            wires.push(wire_from_meta(meta, &bytes));
-        }
-        let count = wires.len();
-        let frames = plan_frames(wires, default_frame_budget());
-        let total = frames.len();
-        for (i, items) in frames.into_iter().enumerate() {
             let remaining = (total - i - 1) as u32;
             self.send_env(
                 channel,
@@ -1738,6 +1832,12 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 _ => return None,
             }
         };
+        let meta = self.data.note_meta(doc_id).await;
+        let kind = if !meta.kind.is_empty() {
+            meta.kind.clone()
+        } else {
+            self.data.note_kind(doc_id).await
+        };
         Some(NotePayload {
             doc_id: doc_id.to_string(),
             content,
@@ -1748,9 +1848,9 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             updated_at: doc.updated_at,
             deleted: doc.deleted,
             deleted_clock: doc.deleted_clock,
-            kind: self.data.note_kind(doc_id).await,
+            kind,
             // v1.2.9：标题/分类/时间/类型随正文一起走，接收端不再猜标题。
-            meta: self.data.note_meta(doc_id).await,
+            meta,
             // 基准正文随帧带上，接收端用 content_hash 复核后才敢做块级合并；
             // 缺基准就降级为确定性 LWW，绝不拿脏 base 硬拼。
             base_content: if doc.deleted {

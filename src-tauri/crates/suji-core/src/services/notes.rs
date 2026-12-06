@@ -1,16 +1,94 @@
 use crate::data::attachments::AttachmentStore;
-use crate::data::hash::sha256_hex;
+use crate::data::hash::{invalidate_file_hash, sha256_file_cached, sha256_hex};
 use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState};
 use crate::data::state::SyncStateStore;
 use crate::json_io::write_json_atomic;
 use chrono::{DateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     env, fmt, fs, io,
     path::{Component, Path, PathBuf},
+    sync::{OnceLock, RwLock},
+    time::UNIX_EPOCH,
 };
 use uuid::Uuid;
+
+const MAX_STORE_CACHE_ENTRIES: usize = 64;
+const MAX_INLINE_COVER_DATA_URI_BYTES: usize = 8192;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    len: u64,
+    modified_ns: u128,
+}
+
+fn read_file_stamp(path: &Path) -> Option<FileStamp> {
+    let meta = fs::metadata(path).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some(FileStamp {
+        len: meta.len(),
+        modified_ns,
+    })
+}
+
+fn config_cache() -> &'static RwLock<HashMap<PathBuf, (FileStamp, AppConfig)>> {
+    static CACHE: OnceLock<RwLock<HashMap<PathBuf, (FileStamp, AppConfig)>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn metadata_cache() -> &'static RwLock<HashMap<PathBuf, (FileStamp, MetadataFile)>> {
+    static CACHE: OnceLock<RwLock<HashMap<PathBuf, (FileStamp, MetadataFile)>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn update_config_cache(path: &Path, config: &AppConfig) {
+    let Ok(mut cache) = config_cache().write() else {
+        return;
+    };
+    if let Some(stamp) = read_file_stamp(path) {
+        if cache.len() >= MAX_STORE_CACHE_ENTRIES && !cache.contains_key(path) {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (stamp, config.clone()));
+    } else {
+        cache.remove(path);
+    }
+}
+
+fn invalidate_metadata_cache(path: &Path) {
+    if let Ok(mut cache) = metadata_cache().write() {
+        cache.remove(path);
+    }
+}
+
+fn update_metadata_cache(path: &Path, metadata: &MetadataFile) {
+    let Ok(mut cache) = metadata_cache().write() else {
+        return;
+    };
+    if let Some(stamp) = read_file_stamp(path) {
+        if cache.len() >= MAX_STORE_CACHE_ENTRIES && !cache.contains_key(path) {
+            cache.clear();
+        }
+        cache.insert(path.to_path_buf(), (stamp, metadata.clone()));
+    } else {
+        cache.remove(path);
+    }
+}
+
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|win| win.eq_ignore_ascii_case(needle))
+}
 
 #[cfg(target_os = "macos")]
 const DEFAULT_MACOS_GLOBAL_SHORTCUT: &str = "Command+Option+N";
@@ -179,6 +257,9 @@ pub struct NoteMetadata {
     /// v4.0.1：标记该笔记已完成存量清单「待办」自动印签初始化（仅本地持久化，不影响跨端同步协议）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub todo_tag_initialized: bool,
+    /// v4.0.2：标记该笔记已完成首图封面与语音标记检测（仅本地持久化，避免 list_notes 每次全盘读 .md）。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub media_meta_initialized: bool,
     /// v3.0.0：笔记是否包含语音录音（用于瀑布流/列表卡片渲染音频小徽章与声波视觉标识）。
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_audio: bool,
@@ -299,12 +380,26 @@ impl From<serde_json::Error> for AppError {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct MetadataFile {
+pub(crate) struct MetadataFile {
     notes: Vec<NoteMetadata>,
     #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
     pinned_tags_state: PinnedTagsState,
     #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
     vault_pinned_tags_state: PinnedTagsState,
+}
+
+/// 单遍同步磁盘对账条目（避免把全部正文同时驻留内存及 4 次重复解析 metadata.json）。
+pub(crate) struct SyncDiskEntry {
+    pub id: String,
+    pub content_hash: String,
+    pub meta_updated_at: i64,
+    pub meta_category_hash: u64,
+}
+
+pub(crate) struct SyncStateInputs {
+    pub entries: Vec<SyncDiskEntry>,
+    pub public_pinned_tags: PinnedTagsState,
+    pub vault_pinned_tags: PinnedTagsState,
 }
 
 #[derive(Debug, Clone)]
@@ -380,7 +475,16 @@ fn resolve_data_dir(config_dir: &Path) -> Result<PathBuf, AppError> {
     }
 
     let config_path = config_dir.join("config.json");
-    if config_path.exists() {
+    if let Some(stamp) = read_file_stamp(&config_path) {
+        if let Ok(cache) = config_cache().read() {
+            if let Some((cached_stamp, cached_cfg)) = cache.get(&config_path) {
+                if *cached_stamp == stamp {
+                    if let Some(ref data_dir) = cached_cfg.data_dir {
+                        return Ok(PathBuf::from(data_dir));
+                    }
+                }
+            }
+        }
         if let Ok(content) = fs::read_to_string(&config_path) {
             if let Ok(partial) = serde_json::from_str::<PartialConfig>(strip_utf8_bom(&content)) {
                 if let Some(dir) = data_dir_from_partial(&partial) {
@@ -868,8 +972,22 @@ impl NoteStore {
     }
 
     pub fn load_config(&self) -> Result<AppConfig, AppError> {
-        self.ensure_config_dir()?;
         let path = self.config_path();
+        let expected_data_dir = self.data_dir.to_string_lossy().to_string();
+        if let Some(stamp) = read_file_stamp(&path) {
+            if let Ok(cache) = config_cache().read() {
+                if let Some((cached_stamp, cached_cfg)) = cache.get(&path) {
+                    if *cached_stamp == stamp
+                        && cached_cfg.data_dir.as_deref() == Some(expected_data_dir.as_str())
+                        && self.data_dir.join("notes").is_dir()
+                    {
+                        return Ok(cached_cfg.clone());
+                    }
+                }
+            }
+        }
+
+        self.ensure_config_dir()?;
         if !path.exists() {
             self.migrate_config_from_legacy()?;
         }
@@ -887,11 +1005,10 @@ impl NoteStore {
         // config 中记录的 dataDir 是上次运行时数据所在位置；若本次 resolve 出的
         // self.data_dir 与之不同（如 FLORAL_NOTEPAPER_DATA_DIR 被改），尝试搬运旧数据
         self.migrate_data_dir_if_relocated(&mut config);
-        let expected_data_dir = Some(self.data_dir.to_string_lossy().to_string());
-        config.data_dir = expected_data_dir.clone();
+        let expected_opt = Some(expected_data_dir);
+        config.data_dir = expected_opt.clone();
         config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
-        let mut dirty =
-            orig_data_dir != expected_data_dir || orig_tab_indent != config.tab_indent_size;
+        let mut dirty = orig_data_dir != expected_opt || orig_tab_indent != config.tab_indent_size;
         fs::create_dir_all(self.data_dir.join("notes"))?;
         if self.migrate_macos_shortcut_default(&mut config)? {
             dirty = true;
@@ -899,6 +1016,7 @@ impl NoteStore {
         if dirty {
             write_json_atomic(&path, &config)?;
         }
+        update_config_cache(&path, &config);
         Ok(config)
     }
 
@@ -908,17 +1026,21 @@ impl NoteStore {
         config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
         is_safe_data_dir(&self.data_dir)?;
         fs::create_dir_all(self.data_dir.join("notes"))?;
-        write_json_atomic(&self.config_path(), &config)?;
+        let path = self.config_path();
+        write_json_atomic(&path, &config)?;
+        update_config_cache(&path, &config);
         Ok(config)
     }
 
     pub fn list_notes(&self) -> Result<Vec<NoteMetadata>, AppError> {
-        self.ensure_storage()?;
-        let mut metadata_file = self.load_metadata()?;
+        let mut metadata_file = self.ensure_storage_and_load_metadata()?;
         let mut metadata_dirty = false;
-        // v1.6.0 / v1.9.1 / v3.0.0 / v4.0.1：对存量旧 metadata.json 自动补齐首图封面、语音标记、正文 `#标签` 与未完成清单「待办」印签。
-        // 仅在完整 metadata_file 上原地补标（完整保留回收站条目）且不推进 updated_at，避免老笔记排序跳动或引发跨端 LWW 冲突。
-        for note in &mut metadata_file.notes {
+        let mut existing = vec![false; metadata_file.notes.len()];
+        // v1.6.0 / v1.9.1 / v3.0.0 / v4.0.1 / v4.0.2：对存量旧 metadata.json 一次性被动补齐
+        // 首图封面、语音标记、正文 `#标签` 与未完成清单「待办」印签。
+        // 仅在完整 metadata_file 上原地补标（完整保留回收站条目）且不推进 updated_at，
+        // 补齐后置位 media_meta_initialized / tags_initialized / todo_tag_initialized，避免后续重复读盘。
+        for (idx, note) in metadata_file.notes.iter_mut().enumerate() {
             if note.deleted_at.is_some() {
                 continue;
             }
@@ -926,26 +1048,38 @@ impl NoteStore {
             if !path.exists() {
                 continue;
             }
+            existing[idx] = true;
+            let needs_media = !note.media_meta_initialized;
             let needs_tags = !note.tags_initialized && note.tags.is_empty();
             let needs_todo_init = !note.todo_tag_initialized;
-            if note.cover_image.is_none() || needs_tags || !note.has_audio || needs_todo_init {
+            if needs_media || needs_tags || needs_todo_init {
                 if let Ok(raw) = fs::read_to_string(&path) {
-                    if note.cover_image.is_none() {
-                        note.cover_image = extract_cover_image(&raw);
+                    if needs_media {
+                        if note.cover_image.is_none() {
+                            note.cover_image = extract_cover_image(&raw);
+                        }
+                        if !note.has_audio && extract_has_audio(&raw) {
+                            note.has_audio = true;
+                        }
+                        note.media_meta_initialized = true;
+                        metadata_dirty = true;
                     }
-                    if !note.has_audio && extract_has_audio(&raw) {
-                        note.has_audio = true;
-                    }
+                    let mut cached_inline: Option<Vec<String>> = None;
                     if needs_tags {
                         let inline = extract_inline_tags(&raw);
                         if !inline.is_empty() {
-                            note.tags = inline;
+                            note.tags = inline.clone();
                         }
+                        cached_inline = Some(inline);
+                        note.tags_initialized = true;
+                        metadata_dirty = true;
                     }
                     if needs_todo_init {
                         let stats = extract_checklist_stats(&raw, &note.kind);
-                        let inline_has_todo =
-                            extract_inline_tags(&raw).iter().any(|t| t == AUTO_TODO_TAG);
+                        let inline_has_todo = match &cached_inline {
+                            Some(inline) => inline.iter().any(|t| t == AUTO_TODO_TAG),
+                            None => extract_inline_tags(&raw).iter().any(|t| t == AUTO_TODO_TAG),
+                        };
                         if stats.has_unchecked() {
                             if !note.tags.iter().any(|t| t == AUTO_TODO_TAG) {
                                 note.tags.push(AUTO_TODO_TAG.to_string());
@@ -968,13 +1102,12 @@ impl NoteStore {
         if metadata_dirty {
             let _ = self.save_metadata(&metadata_file);
         }
-        let mut metadata = metadata_file.notes;
-        metadata.retain(|note| {
-            note.deleted_at.is_none()
-                && self
-                    .note_path_in_category(&note.file_name, &note.category)
-                    .exists()
-        });
+        let mut metadata: Vec<NoteMetadata> = metadata_file
+            .notes
+            .into_iter()
+            .zip(existing)
+            .filter_map(|(note, exists)| (note.deleted_at.is_none() && exists).then_some(note))
+            .collect();
         metadata.sort_by(|a, b| {
             b.pinned
                 .cmp(&a.pinned)
@@ -1243,14 +1376,11 @@ impl NoteStore {
         }
     }
 
-    /// 供 `FsSyncStore` 落盘对端胜出的置顶印签状态（按确定性 LWW 复核，返回是否发生实际变更）。
-    pub fn sync_apply_pinned_tags(
-        &self,
+    pub(crate) fn sync_apply_pinned_tags_in_memory(
+        metadata_file: &mut MetadataFile,
         public_state: Option<&PinnedTagsState>,
         vault_state: Option<&PinnedTagsState>,
-    ) -> Result<bool, AppError> {
-        self.ensure_storage()?;
-        let mut metadata_file = self.load_metadata()?;
+    ) -> bool {
         let mut changed = false;
         if let Some(incoming) = public_state {
             let mut normalized = incoming.clone();
@@ -1272,6 +1402,18 @@ impl NoteStore {
                 changed = true;
             }
         }
+        changed
+    }
+
+    /// 供 `FsSyncStore` 落盘对端胜出的置顶印签状态（按确定性 LWW 复核，返回是否发生实际变更）。
+    pub fn sync_apply_pinned_tags(
+        &self,
+        public_state: Option<&PinnedTagsState>,
+        vault_state: Option<&PinnedTagsState>,
+    ) -> Result<bool, AppError> {
+        let mut metadata_file = self.load_metadata()?;
+        let changed =
+            Self::sync_apply_pinned_tags_in_memory(&mut metadata_file, public_state, vault_state);
         if changed {
             self.save_metadata(&metadata_file)?;
         }
@@ -1353,8 +1495,12 @@ impl NoteStore {
     }
 
     pub fn read_note(&self, id: &str) -> Result<Note, AppError> {
-        self.ensure_storage()?;
-        let metadata = self.find_metadata(id)?;
+        let metadata_file = self.ensure_storage_and_load_metadata()?;
+        let metadata = metadata_file
+            .notes
+            .into_iter()
+            .find(|note| note.id == id)
+            .ok_or_else(|| AppError::note_not_found(id))?;
         let content = fs::read_to_string(
             self.note_path_in_category(&metadata.file_name, &metadata.category),
         )?;
@@ -1392,7 +1538,7 @@ impl NoteStore {
     }
 
     pub fn create_note(&self, request: SaveNoteRequest) -> Result<Note, AppError> {
-        self.ensure_storage()?;
+        let mut metadata_file = self.ensure_storage_and_load_metadata()?;
         let id = Uuid::new_v4().to_string();
         let now = Utc::now();
         let file_name = self.file_name_for(&id, &request.title);
@@ -1420,12 +1566,13 @@ impl NoteStore {
             tags: initial_tags.clone(),
             tags_initialized: true,
             todo_tag_initialized: true,
+            media_meta_initialized: true,
             has_audio: extract_has_audio(&request.content),
             privacy: String::new(),
         };
 
         fs::write(&note_path, &request.content)?;
-        let mut metadata_file = self.load_metadata()?;
+        invalidate_file_hash(&note_path);
         metadata_file.notes.push(metadata.clone());
         self.save_metadata(&metadata_file)?;
 
@@ -1446,8 +1593,7 @@ impl NoteStore {
     }
 
     pub fn update_note(&self, id: &str, request: SaveNoteRequest) -> Result<Note, AppError> {
-        self.ensure_storage()?;
-        let mut metadata_file = self.load_metadata()?;
+        let mut metadata_file = self.ensure_storage_and_load_metadata()?;
         let note = metadata_file
             .notes
             .iter_mut()
@@ -1484,6 +1630,7 @@ impl NoteStore {
             fs::create_dir_all(parent)?;
         }
         fs::write(&new_path, &request.content)?;
+        invalidate_file_hash(&new_path);
         let replaced_path =
             (old_file_name != new_file_name || old_category != new_category).then_some(old_path);
 
@@ -1506,6 +1653,7 @@ impl NoteStore {
         );
         note.tags_initialized = true;
         note.todo_tag_initialized = true;
+        note.media_meta_initialized = true;
         // 旧前端不传 kind（空串），此时保持原类型，避免把普通笔记降级成 Markdown。
         note.kind = next_kind;
 
@@ -1534,14 +1682,14 @@ impl NoteStore {
         if let Some(old_path) = replaced_path {
             if old_path.exists() && !paths_refer_to_same_entry(&old_path, &new_path) {
                 let _ = recycle_path(&old_path);
+                invalidate_file_hash(&old_path);
             }
         }
         Ok(result)
     }
 
     pub fn delete_note(&self, id: &str) -> Result<(), AppError> {
-        self.ensure_storage()?;
-        let mut metadata_file = self.load_metadata()?;
+        let mut metadata_file = self.ensure_storage_and_load_metadata()?;
         let index = metadata_file
             .notes
             .iter()
@@ -1551,6 +1699,7 @@ impl NoteStore {
         let path = self.note_path_in_category(&metadata.file_name, &metadata.category);
         if path.exists() {
             recycle_path(&path)?;
+            invalidate_file_hash(&path);
         }
         self.save_metadata(&metadata_file)?;
         let _ = self.delete_note_images(id);
@@ -1764,7 +1913,8 @@ impl NoteStore {
     // 刻意不调用 ensure_storage()：它会读写 config.json 并可能触发目录迁移，
     // 同步后台每 12s 一轮，不应产生这类副作用。
 
-    /// 列出磁盘上真实存在的笔记 (doc_id, 正文)，供同步层做内容哈希对账。
+    /// 列出磁盘上真实存在的笔记 (doc_id, 正文)，供单测与兼容调用使用。
+    #[cfg(test)]
     pub(crate) fn sync_snapshot(&self) -> Result<Vec<(String, String)>, AppError> {
         let metadata = self.load_metadata()?;
         let mut out = Vec::with_capacity(metadata.notes.len());
@@ -1775,6 +1925,30 @@ impl NoteStore {
             }
         }
         Ok(out)
+    }
+
+    /// 单遍收集同步对账所需的全部磁盘状态：仅解析一次 `metadata.json`，
+    /// 按 `(len, mtime_ns)` 缓存流式计算 `.md` 内容 SHA-256，不把全部正文同时驻留内存。
+    pub(crate) fn sync_state_inputs(&self) -> Result<SyncStateInputs, AppError> {
+        let metadata = self.load_metadata()?;
+        let mut entries = Vec::with_capacity(metadata.notes.len());
+        for note in metadata.notes {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            let Ok((content_hash, _)) = sha256_file_cached(&path) else {
+                continue;
+            };
+            entries.push(SyncDiskEntry {
+                id: note.id,
+                content_hash,
+                meta_updated_at: note.updated_at.timestamp_millis(),
+                meta_category_hash: crate::data::model::category_fingerprint(&note.category),
+            });
+        }
+        Ok(SyncStateInputs {
+            entries,
+            public_pinned_tags: metadata.pinned_tags_state,
+            vault_pinned_tags: metadata.vault_pinned_tags_state,
+        })
     }
 
     /// 读取单篇正文；笔记不存在时返回 None（区别于读取失败）。
@@ -1814,14 +1988,32 @@ impl NoteStore {
         content: &str,
         meta: Option<&NoteSyncMeta>,
     ) -> Result<bool, AppError> {
+        let mut metadata_file = self.load_metadata()?;
+        let (meta_dirty, ui_changed) =
+            self.sync_apply_write_in_memory(&mut metadata_file, id, content, meta)?;
+        if meta_dirty || ui_changed {
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(ui_changed)
+    }
+
+    /// 在调用方持有的 `MetadataFile` 上执行单篇同步写盘（正文原子写盘 + 内存元数据更新），
+    /// 返回 `(metadata_dirty, ui_visible_changed)`，供批量 `commit_merge` 末尾合并写一次 `metadata.json`。
+    pub(crate) fn sync_apply_write_in_memory(
+        &self,
+        metadata_file: &mut MetadataFile,
+        id: &str,
+        content: &str,
+        meta: Option<&NoteSyncMeta>,
+    ) -> Result<(bool, bool), AppError> {
         let notes_dir = self.notes_dir();
         fs::create_dir_all(&notes_dir)?;
-        let mut metadata_file = self.load_metadata()?;
         let now = Utc::now();
         let plain = sync_plain_text(content);
         let winner = meta.filter(|m| m.updated_at > 0);
 
         let mut dirty_metadata = false;
+        let mut ui_meta_changed = false;
         let path = if let Some(note) = metadata_file.notes.iter_mut().find(|n| n.id == id) {
             // 分类决定文件所在子目录，必须在改任何元数据前按原值定路径。
             let mut path = self.note_path_in_category(&note.file_name, &note.category);
@@ -1832,17 +2024,25 @@ impl NoteStore {
             if note.word_count != new_word_count {
                 note.word_count = new_word_count;
                 dirty_metadata = true;
+                ui_meta_changed = true;
             }
             if note.preview != new_preview {
                 note.preview = new_preview;
                 dirty_metadata = true;
+                ui_meta_changed = true;
             }
             if note.cover_image != new_cover {
                 note.cover_image = new_cover;
                 dirty_metadata = true;
+                ui_meta_changed = true;
             }
             if note.has_audio != new_has_audio {
                 note.has_audio = new_has_audio;
+                dirty_metadata = true;
+                ui_meta_changed = true;
+            }
+            if !note.media_meta_initialized {
+                note.media_meta_initialized = true;
                 dirty_metadata = true;
             }
 
@@ -1854,34 +2054,43 @@ impl NoteStore {
                 if note.title != title {
                     note.title = title;
                     dirty_metadata = true;
+                    ui_meta_changed = true;
                 }
                 if note.kind != kind {
                     note.kind = kind;
                     dirty_metadata = true;
+                    ui_meta_changed = true;
                 }
                 if note.created_at != created {
                     note.created_at = created;
                     dirty_metadata = true;
+                    ui_meta_changed = true;
                 }
                 if note.updated_at != updated {
                     note.updated_at = updated;
                     dirty_metadata = true;
+                    ui_meta_changed = true;
                 }
                 // v1.3.0：回收站状态随字段级 LWW 一起同步，胜者时钟即删除/恢复时钟。
                 let deleted_at = (m.deleted_at > 0).then_some(m.deleted_at);
                 if note.deleted_at != deleted_at {
                     note.deleted_at = deleted_at;
                     dirty_metadata = true;
+                    ui_meta_changed = true;
                 }
                 // v1.6.0：置顶状态随字段级 LWW 一起同步。
                 if note.pinned != m.pinned {
                     note.pinned = m.pinned;
                     dirty_metadata = true;
+                    ui_meta_changed = true;
                 }
                 // v1.9.1：印签（标签）随字段级 LWW 完整同步，尊重显式清空（不再把空集合重新复活为正文旧标签）。
                 let synced_tags = normalize_tags(m.tags.clone());
                 if note.tags != synced_tags || !note.tags_initialized || !note.todo_tag_initialized
                 {
+                    if note.tags != synced_tags {
+                        ui_meta_changed = true;
+                    }
                     note.tags = synced_tags;
                     note.tags_initialized = true;
                     note.todo_tag_initialized = true;
@@ -1892,6 +2101,7 @@ impl NoteStore {
                 if note.privacy != synced_privacy {
                     note.privacy = synced_privacy;
                     dirty_metadata = true;
+                    ui_meta_changed = true;
                 }
                 // v1.3.0：分类跨端同步。只改 metadata 不搬文件会让下一篇正文
                 // 读不到，因此这里把正文从旧目录迁到胜者分类对应目录。
@@ -1907,15 +2117,17 @@ impl NoteStore {
                         }
                         if fs::rename(&old_path, &new_path).is_err() {
                             // 跨设备/占用导致 rename 失败时退回复制 + 删除。
-                            if let Ok(bytes) = fs::read(&old_path) {
-                                let _ = fs::write(&new_path, &bytes);
+                            if fs::copy(&old_path, &new_path).is_ok() {
                                 let _ = fs::remove_file(&old_path);
                             }
                         }
+                        invalidate_file_hash(&old_path);
+                        invalidate_file_hash(&new_path);
                     }
                     path = new_path;
                     note.category = m.category.clone();
                     dirty_metadata = true;
+                    ui_meta_changed = true;
                 }
             } else if note.title.contains('<')
                 || note.title.contains("![](")
@@ -1924,6 +2136,7 @@ impl NoteStore {
                 // 旧端 / 无元数据：只自愈历史脏标题，不推进 LWW 时钟。
                 note.title = Self::fallback_title("", &plain);
                 dirty_metadata = true;
+                ui_meta_changed = true;
             }
             path
         } else {
@@ -1961,22 +2174,21 @@ impl NoteStore {
                     .unwrap_or_else(|| extract_initial_tags(content, &synced_kind)),
                 tags_initialized: true,
                 todo_tag_initialized: true,
+                media_meta_initialized: true,
                 has_audio: extract_has_audio(content),
                 privacy: winner
                     .map(|m| normalize_privacy(&m.privacy))
                     .unwrap_or_default(),
             });
             dirty_metadata = true;
+            ui_meta_changed = true;
             self.note_path_in_category(&file_name, &category)
         };
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        // 无变化时不写盘、不触发 notes-changed，避免后台同步每 12s 刷新 UI。
-        // **文件不存在必须视为有变化**：空正文的新笔记 `old_content` 与
-        // `content` 都是空串，若只比内容就会跳过创建文件；主存储里没有
-        // 正文文件 → sync_snapshot 读不到 → 状态表被自愈清掉 → 每轮重新
-        // 拉取，形成新的 push/pull 振荡（v1.2.9 真机验证抓到）。
+        // 无变化时不写盘、不触发 notes-changed，避免后台同步刷新 UI。
+        // **文件不存在必须视为有变化**：空正文的新笔记也必须真实创建正文文件。
         let file_exists = path.exists();
         let old_content = if file_exists {
             fs::read_to_string(&path).unwrap_or_default()
@@ -1999,11 +2211,9 @@ impl NoteStore {
                 let _ = fs::remove_file(&tmp);
                 return Err(err.into());
             }
+            invalidate_file_hash(&path);
         }
-        if dirty_metadata || body_changed {
-            self.save_metadata(&metadata_file)?;
-        }
-        Ok(dirty_metadata || body_changed)
+        Ok((dirty_metadata, ui_meta_changed || body_changed))
     }
 
     /// 同步侧读取完整元数据（含 LWW 时钟）。
@@ -2021,30 +2231,6 @@ impl NoteStore {
                 pinned: n.pinned,
                 tags: n.tags,
                 privacy: normalize_privacy(&n.privacy),
-            })
-            .unwrap_or_default()
-    }
-
-    /// 全量元数据 LWW 时钟，供 `FsSyncStore::load_state` 做「只改标题」对账。
-    pub(crate) fn sync_meta_clocks(&self) -> BTreeMap<String, i64> {
-        self.load_metadata()
-            .map(|m| {
-                m.notes
-                    .into_iter()
-                    .map(|n| (n.id, n.updated_at.timestamp_millis()))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// v1.3.0：全量分类指纹，供 `FsSyncStore::load_state` 做「只改分类」对账。
-    pub(crate) fn sync_category_hashes(&self) -> BTreeMap<String, u64> {
-        self.load_metadata()
-            .map(|m| {
-                m.notes
-                    .into_iter()
-                    .map(|n| (n.id, crate::data::model::category_fingerprint(&n.category)))
-                    .collect()
             })
             .unwrap_or_default()
     }
@@ -2119,6 +2305,18 @@ impl NoteStore {
     /// 返回 `Ok(true)` 表示本机确实移除了该笔记，`Ok(false)` 表示本机原本就已不存在。
     pub(crate) fn sync_delete(&self, id: &str) -> Result<bool, AppError> {
         let mut metadata_file = self.load_metadata()?;
+        let removed = self.sync_apply_delete_in_memory(&mut metadata_file, id)?;
+        if removed {
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(removed)
+    }
+
+    pub(crate) fn sync_apply_delete_in_memory(
+        &self,
+        metadata_file: &mut MetadataFile,
+        id: &str,
+    ) -> Result<bool, AppError> {
         let Some(index) = metadata_file.notes.iter().position(|n| n.id == id) else {
             return Ok(false);
         };
@@ -2126,8 +2324,8 @@ impl NoteStore {
         let path = self.note_path_in_category(&note.file_name, &note.category);
         if path.exists() {
             fs::remove_file(&path)?;
+            invalidate_file_hash(&path);
         }
-        self.save_metadata(&metadata_file)?;
         let _ = self.delete_note_images(id);
         Ok(true)
     }
@@ -2186,6 +2384,11 @@ impl NoteStore {
     /// 两步都是幂等纯转换，两端各自迁移后正文一致，不会制造同步冲突。
     pub fn migrate_note_images(&self, id: &str) -> Result<Note, AppError> {
         let note = self.read_note(id)?;
+        self.migrate_note_images_from_note(note)
+    }
+
+    /// 复用已读取的 `Note` 执行幂等图片引用迁移，避免 `notes_get` 二次读盘与多次解析 `metadata.json`。
+    pub fn migrate_note_images_from_note(&self, note: Note) -> Result<Note, AppError> {
         // v1.2.8：普通笔记的正文就是富文本 HTML 片段，`<p>/<img>/<audio>`
         // 是内容而不是需要清理的编辑器残留。绝不能走 Markdown 化迁移，
         // 否则用户打开一次笔记，内联图片和排版就被改坏并写回磁盘。
@@ -2205,10 +2408,11 @@ impl NoteStore {
         if normalized == note.content {
             return Ok(note);
         }
+        let id = note.id.clone();
         self.update_note(
-            id,
+            &id,
             SaveNoteRequest {
-                kind: note.kind.clone(),
+                kind: note.kind,
                 title: note.title,
                 content: normalized,
                 category: note.category,
@@ -2261,6 +2465,44 @@ impl NoteStore {
         Ok(format!("audio/{note_id}/{file_name}"))
     }
 
+    /// 从本地文件路径直拷录音到 `audio/<note_id>/`，避免整文件读入内存。
+    pub fn save_audio_from_path(
+        &self,
+        note_id: &str,
+        source_path: &Path,
+        extension: &str,
+    ) -> Result<String, AppError> {
+        let metadata_file = self.ensure_storage_and_load_metadata()?;
+        if !metadata_file.notes.iter().any(|note| note.id == note_id) {
+            return Err(AppError::note_not_found(note_id));
+        }
+        if note_id.is_empty()
+            || note_id.len() > 200
+            || !note_id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        {
+            return Err(AppError::new("invalidNoteId", "非法笔记 ID"));
+        }
+        const ALLOWED_EXTENSIONS: &[&str] = &[
+            "webm", "m4a", "mp3", "wav", "ogg", "oga", "opus", "aac", "3gp", "amr", "mp4",
+        ];
+        let ext = extension.to_ascii_lowercase();
+        if !ALLOWED_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(AppError::new(
+                "unsupportedAudioFormat",
+                format!("不支持的音频格式: {ext}"),
+            ));
+        }
+        let dir = self.audio_dir(note_id);
+        fs::create_dir_all(&dir)?;
+        let file_name = format!("{}.{}", Uuid::new_v4(), ext);
+        let dest = dir.join(&file_name);
+        fs::copy(source_path, &dest)?;
+        invalidate_file_hash(&dest);
+        Ok(format!("audio/{note_id}/{file_name}"))
+    }
+
     pub fn save_image(
         &self,
         note_id: &str,
@@ -2283,8 +2525,38 @@ impl NoteStore {
         fs::create_dir_all(&dir)?;
 
         let file_name = format!("{}.{}", Uuid::new_v4(), ext);
-        fs::write(dir.join(&file_name), data)?;
+        let dest = dir.join(&file_name);
+        fs::write(&dest, data)?;
+        invalidate_file_hash(&dest);
 
+        Ok(format!("images/{note_id}/{file_name}"))
+    }
+
+    /// 从本地文件路径直拷图片到 `images/<note_id>/`，避免整文件读入内存。
+    pub fn save_image_from_path(
+        &self,
+        note_id: &str,
+        source_path: &Path,
+        extension: &str,
+    ) -> Result<String, AppError> {
+        let metadata_file = self.ensure_storage_and_load_metadata()?;
+        if !metadata_file.notes.iter().any(|note| note.id == note_id) {
+            return Err(AppError::note_not_found(note_id));
+        }
+        const ALLOWED_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "bmp", "svg"];
+        let ext = extension.to_ascii_lowercase();
+        if !ALLOWED_EXTENSIONS.contains(&ext.as_str()) {
+            return Err(AppError::new(
+                "unsupportedImageFormat",
+                format!("不支持的图片格式: {ext}"),
+            ));
+        }
+        let dir = self.images_dir(note_id);
+        fs::create_dir_all(&dir)?;
+        let file_name = format!("{}.{}", Uuid::new_v4(), ext);
+        let dest = dir.join(&file_name);
+        fs::copy(source_path, &dest)?;
+        invalidate_file_hash(&dest);
         Ok(format!("images/{note_id}/{file_name}"))
     }
 
@@ -2402,8 +2674,8 @@ impl NoteStore {
                     if self.safe_media_path(&rel).is_err() {
                         continue;
                     }
-                    let bytes = match fs::read(&path) {
-                        Ok(b) => b,
+                    let (hash, size) = match sha256_file_cached(&path) {
+                        Ok(v) => v,
                         Err(_) => continue,
                     };
                     let ext = name
@@ -2412,8 +2684,8 @@ impl NoteStore {
                         .unwrap_or_default();
                     out.push(AttachmentMeta {
                         path: rel,
-                        hash: sha256_hex(&bytes),
-                        size: bytes.len() as u64,
+                        hash,
+                        size,
                         ext,
                     });
                 }
@@ -2462,8 +2734,8 @@ impl NoteStore {
             ));
         }
         if path.exists() {
-            let existing = fs::read(&path)?;
-            if sha256_hex(&existing) == meta.hash {
+            let (existing_hash, _) = sha256_file_cached(&path)?;
+            if existing_hash == meta.hash {
                 return Ok(false);
             }
             return Err(AppError::new(
@@ -2484,6 +2756,7 @@ impl NoteStore {
             let _ = fs::remove_file(&tmp);
             return Err(err.into());
         }
+        invalidate_file_hash(&path);
         Ok(true)
     }
 
@@ -2891,20 +3164,28 @@ impl NoteStore {
     }
 
     fn ensure_storage(&self) -> Result<(), AppError> {
+        self.ensure_storage_and_load_metadata().map(|_| ())
+    }
+
+    fn ensure_storage_and_load_metadata(&self) -> Result<MetadataFile, AppError> {
         self.ensure_data_dir()?;
         let _config = self.load_config()?;
-        fs::create_dir_all(self.notes_dir())?;
+        let notes_dir = self.notes_dir();
+        if !notes_dir.is_dir() {
+            fs::create_dir_all(&notes_dir)?;
+        }
         if !self.metadata_path().exists() {
             let metadata = self.rebuild_metadata()?;
             self.save_metadata(&metadata)?;
-        } else {
-            let metadata = self.load_metadata()?;
-            if metadata.notes.is_empty() && self.notes_dir_has_md_files() {
-                let rebuilt = self.rebuild_metadata()?;
-                self.save_metadata(&rebuilt)?;
-            }
+            return Ok(metadata);
         }
-        Ok(())
+        let metadata = self.load_metadata()?;
+        if metadata.notes.is_empty() && self.notes_dir_has_md_files() {
+            let rebuilt = self.rebuild_metadata()?;
+            self.save_metadata(&rebuilt)?;
+            return Ok(rebuilt);
+        }
+        Ok(metadata)
     }
 
     fn notes_dir(&self) -> PathBuf {
@@ -2944,6 +3225,12 @@ impl NoteStore {
     /// 反复触发 `push/pull` 振荡。去重保留「文件存在 > 更新时间更新 > 非空分类 > 标题更长」
     /// 的唯一权威条目。
     fn dedup_metadata_notes(&self, notes: Vec<NoteMetadata>) -> (Vec<NoteMetadata>, bool) {
+        let mut seen: HashSet<&str> = HashSet::with_capacity(notes.len());
+        if notes.iter().all(|n| seen.insert(n.id.as_str())) {
+            return (notes, false);
+        }
+        drop(seen);
+
         let mut by_id: BTreeMap<String, usize> = BTreeMap::new();
         let mut out: Vec<NoteMetadata> = Vec::with_capacity(notes.len());
         let mut changed = false;
@@ -2977,13 +3264,21 @@ impl NoteStore {
         (out, changed)
     }
 
-    fn load_metadata(&self) -> Result<MetadataFile, AppError> {
+    pub(crate) fn load_metadata(&self) -> Result<MetadataFile, AppError> {
         self.ensure_data_dir()?;
         let path = self.metadata_path();
-        if !path.exists() {
+        let Some(stamp) = read_file_stamp(&path) else {
+            invalidate_metadata_cache(&path);
             let rebuilt = self.rebuild_metadata()?;
             self.save_metadata(&rebuilt)?;
             return Ok(rebuilt);
+        };
+        if let Ok(cache) = metadata_cache().read() {
+            if let Some((cached_stamp, cached)) = cache.get(&path) {
+                if *cached_stamp == stamp {
+                    return Ok(cached.clone());
+                }
+            }
         }
 
         let raw = fs::read_to_string(&path)?;
@@ -2994,10 +3289,13 @@ impl NoteStore {
                 if changed {
                     // 自愈一次落盘：后续读取 changed=false，不产生额外写盘。
                     let _ = self.save_metadata(&metadata);
+                } else {
+                    update_metadata_cache(&path, &metadata);
                 }
                 Ok(metadata)
             }
             Err(_) => {
+                invalidate_metadata_cache(&path);
                 // 备份损坏文件再重建：rebuild 从文件系统推断 created_at / 分类，
                 // 与原始数据可能不一致，保留原件供事后取证分析
                 let corrupt_name = format!(
@@ -3017,9 +3315,17 @@ impl NoteStore {
         }
     }
 
-    fn save_metadata(&self, metadata: &MetadataFile) -> Result<(), AppError> {
+    pub(crate) fn save_metadata(&self, metadata: &MetadataFile) -> Result<(), AppError> {
         self.ensure_data_dir()?;
-        write_json_atomic(&self.metadata_path(), metadata)
+        let path = self.metadata_path();
+        write_json_atomic(&path, metadata)?;
+        let mut seen: HashSet<&str> = HashSet::with_capacity(metadata.notes.len());
+        if metadata.notes.iter().all(|n| seen.insert(n.id.as_str())) {
+            update_metadata_cache(&path, metadata);
+        } else {
+            invalidate_metadata_cache(&path);
+        }
+        Ok(())
     }
 
     fn notes_dir_has_md_files(&self) -> bool {
@@ -3104,6 +3410,7 @@ impl NoteStore {
                 tags: extract_initial_tags(&content, "markdown"),
                 tags_initialized: true,
                 todo_tag_initialized: true,
+                media_meta_initialized: true,
                 has_audio: extract_has_audio(&content),
                 privacy: String::new(),
             });
@@ -3195,6 +3502,7 @@ impl NoteStore {
         }
 
         // 第二阶段：切换配置指向新目录（提交点）
+        invalidate_metadata_cache(&self.metadata_path());
         let new_store = NoteStore::new(self.config_dir.clone(), new_data_dir.to_path_buf());
         let mut config = new_store.load_config()?;
         config.background_image_path =
@@ -3835,11 +4143,16 @@ fn extract_cover_image(content: &str) -> Option<String> {
             return None;
         }
         let lower = url.to_ascii_lowercase();
+        if lower.starts_with("data:image/") {
+            if url.len() > MAX_INLINE_COVER_DATA_URI_BYTES {
+                return None;
+            }
+            return Some(url.to_string());
+        }
         if lower.starts_with("images/")
             || lower.starts_with("/images/")
             || lower.starts_with("attachments/")
             || lower.starts_with("/attachments/")
-            || lower.starts_with("data:image/")
             || lower.starts_with("http://")
             || lower.starts_with("https://")
         {
@@ -3918,10 +4231,10 @@ fn extract_cover_image(content: &str) -> Option<String> {
                 continue;
             }
         }
-        // 2) HTML <img ...>
+        // 2) HTML <img ...>（按字节切片比对，避免 `<a中>` 落入多字节 UTF-8 中间引发 panic）
         if bytes[i] == b'<'
             && i + 4 < bytes.len()
-            && content[i + 1..i + 4].eq_ignore_ascii_case("img")
+            && bytes[i + 1..i + 4].eq_ignore_ascii_case(b"img")
             && bytes[i + 4].is_ascii_whitespace()
         {
             if let Some(rel_end) = content[i..].find('>') {
@@ -3944,8 +4257,8 @@ fn extract_cover_image(content: &str) -> Option<String> {
 
 /// v3.0.0：判断正文是否包含内嵌语音录音（`<audio ...>` 标签或 `audio/...` 本地录音引用）。
 fn extract_has_audio(content: &str) -> bool {
-    let lower = content.to_ascii_lowercase();
-    lower.contains("<audio") || lower.contains("audio/")
+    let bytes = content.as_bytes();
+    contains_ascii_ignore_case(bytes, b"<audio") || contains_ascii_ignore_case(bytes, b"audio/")
 }
 
 /// 统一规范化检索文本：转小写、全角空格转半角、去除零宽字符，避免中文/粘贴文本隐形字符阻断匹配。
@@ -4273,6 +4586,130 @@ fn isolate_markdown_images(content: &str) -> String {
 
 fn is_local_image_ref_token(image: &str) -> bool {
     image.contains("images/") || image.contains("attachments/") || image.contains("data:image/")
+}
+
+fn has_non_isolated_local_image(content: &str) -> bool {
+    for line in content.split('\n') {
+        if !line.contains("![") {
+            continue;
+        }
+        let mut cursor = 0usize;
+        let mut text_start = 0usize;
+        let mut count = 0usize;
+        let mut single_token = "";
+        while let Some(offset) = line[cursor..].find("![") {
+            let start = cursor + offset;
+            let Some(alt_offset) = line[start..].find("](") else {
+                break;
+            };
+            let alt_end = start + alt_offset;
+            let Some(paren_offset) = line[alt_end + 2..].find(')') else {
+                break;
+            };
+            let end = alt_end + 2 + paren_offset + 1;
+            let image = &line[start..end];
+            cursor = end;
+            if !is_local_image_ref_token(image) {
+                continue;
+            }
+            if !line[text_start..start].trim().is_empty() {
+                return true;
+            }
+            count += 1;
+            if count > 1 {
+                return true;
+            }
+            single_token = image;
+            text_start = end;
+        }
+        if count == 1 && (!line[text_start..].trim().is_empty() || line != single_token) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_legacy_cleanup_tag_name(name: &str) -> bool {
+    matches!(
+        name,
+        "br" | "p"
+            | "/p"
+            | "div"
+            | "/div"
+            | "section"
+            | "/section"
+            | "blockquote"
+            | "/blockquote"
+            | "hr"
+            | "h1"
+            | "/h1"
+            | "h2"
+            | "/h2"
+            | "h3"
+            | "/h3"
+            | "h4"
+            | "/h4"
+            | "h5"
+            | "/h5"
+            | "h6"
+            | "/h6"
+            | "span"
+            | "/span"
+            | "u"
+            | "/u"
+            | "b"
+            | "/b"
+            | "strong"
+            | "/strong"
+            | "i"
+            | "/i"
+            | "em"
+            | "/em"
+            | "font"
+            | "/font"
+            | "center"
+            | "/center"
+            | "mark"
+            | "/mark"
+    )
+}
+
+fn has_legacy_cleanup_html_tag(content: &str) -> bool {
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if let Some(rel) = content[i..].find('>') {
+                let tag = &content[i..=i + rel];
+                if is_legacy_cleanup_tag_name(html_tag_name(tag).as_str()) {
+                    return true;
+                }
+                i += rel + 1;
+                continue;
+            }
+            return false;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 精准判断 Markdown 笔记在 `notes_get` 打开时是否确实需要跑旧版图片/HTML 迁移，
+/// 避免每篇已含正常独立 `![](images/...)` 的笔记每次打开都二次读盘并跑 5 遍全文变换。
+pub fn needs_image_migration(kind: &str, content: &str) -> bool {
+    if kind == "plain" {
+        return false;
+    }
+    if content.contains("data:image/") || contains_ascii_ignore_case(content.as_bytes(), b"<img") {
+        return true;
+    }
+    if !(content.contains("images/") || content.contains("attachments/")) {
+        return false;
+    }
+    content.contains("&nbsp;")
+        || content.contains("\n\n\n")
+        || has_legacy_cleanup_html_tag(content)
+        || has_non_isolated_local_image(content)
 }
 
 /// 把 3 个及以上连续换行折叠成 2 个（空行规范化）。
@@ -5518,6 +5955,7 @@ mod tests {
                     tags: Vec::new(),
                     tags_initialized: false,
                     todo_tag_initialized: false,
+                    media_meta_initialized: false,
                     has_audio: false,
                     privacy: String::new(),
                 },
@@ -5537,6 +5975,7 @@ mod tests {
                     tags: Vec::new(),
                     tags_initialized: false,
                     todo_tag_initialized: false,
+                    media_meta_initialized: false,
                     has_audio: false,
                     privacy: String::new(),
                 },
@@ -5824,6 +6263,7 @@ mod tests {
                     tags: vec!["工作".into()],
                     tags_initialized: true,
                     todo_tag_initialized: false,
+                    media_meta_initialized: false,
                     has_audio: false,
                     privacy: String::new(),
                 },
@@ -5843,6 +6283,7 @@ mod tests {
                     tags: vec!["待办".into()],
                     tags_initialized: true,
                     todo_tag_initialized: false,
+                    media_meta_initialized: false,
                     has_audio: false,
                     privacy: String::new(),
                 },
@@ -5862,6 +6303,7 @@ mod tests {
                     tags: Vec::new(),
                     tags_initialized: true,
                     todo_tag_initialized: false,
+                    media_meta_initialized: false,
                     has_audio: false,
                     privacy: String::new(),
                 },
@@ -6039,5 +6481,141 @@ mod tests {
         assert_eq!(vault_renamed.affected_notes, 1);
         assert_eq!(vault_renamed.pinned_tags, vec!["私密计划"]);
         assert_eq!(store.get_pinned_tags(false).unwrap(), vec!["日常"]);
+    }
+
+    #[test]
+    fn list_notes_marks_media_and_empty_tags_initialized_without_advancing_clock() {
+        let dir = std::env::temp_dir().join(format!(
+            "suji-media-meta-init-{}-{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let store = NoteStore::new(dir.clone(), dir.clone());
+        fs::create_dir_all(store.notes_dir()).unwrap();
+
+        let id = "11111111-1111-4111-8111-111111111111";
+        let trash_id = "22222222-2222-4222-8222-222222222222";
+        let old_ts = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let file_name = format!("{id}_plain.md");
+        fs::write(
+            store.notes_dir().join(&file_name),
+            "纯文字笔记无图无音频无标签",
+        )
+        .unwrap();
+        fs::write(store.notes_dir().join(format!("{trash_id}_t.md")), "回收站").unwrap();
+        store
+            .save_metadata(&MetadataFile {
+                notes: vec![
+                    NoteMetadata {
+                        id: id.into(),
+                        title: "plain".into(),
+                        file_name,
+                        category: String::new(),
+                        created_at: old_ts,
+                        updated_at: old_ts,
+                        word_count: 10,
+                        preview: "纯文字".into(),
+                        kind: "markdown".into(),
+                        deleted_at: None,
+                        pinned: false,
+                        cover_image: None,
+                        tags: Vec::new(),
+                        tags_initialized: false,
+                        todo_tag_initialized: true,
+                        media_meta_initialized: false,
+                        has_audio: false,
+                        privacy: String::new(),
+                    },
+                    NoteMetadata {
+                        id: trash_id.into(),
+                        title: "trash".into(),
+                        file_name: format!("{trash_id}_t.md"),
+                        category: String::new(),
+                        created_at: old_ts,
+                        updated_at: old_ts,
+                        word_count: 3,
+                        preview: "回收站".into(),
+                        kind: "markdown".into(),
+                        deleted_at: Some(1_700_000_000_000),
+                        pinned: false,
+                        cover_image: None,
+                        tags: Vec::new(),
+                        tags_initialized: true,
+                        todo_tag_initialized: true,
+                        media_meta_initialized: false,
+                        has_audio: false,
+                        privacy: String::new(),
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let listed = store.list_notes().unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].updated_at, old_ts, "补标绝不能推进 updated_at");
+        assert!(listed[0].media_meta_initialized);
+        assert!(listed[0].tags_initialized);
+        assert_eq!(
+            store.list_trash_notes().unwrap().len(),
+            1,
+            "回收站条目必须完整保留"
+        );
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn extract_cover_image_handles_multibyte_utf8_and_caps_inline_data_uri() {
+        // 含 `<a中>` 时绝不能因 UTF-8 字节边界切片 panic
+        assert_eq!(extract_cover_image("测试 <a中> 和 <中文> 文本"), None);
+        assert_eq!(
+            extract_cover_image("前言\n<IMG src=\"images/n1/a.png\">\n"),
+            Some("images/n1/a.png".to_string())
+        );
+        let tiny_data = "data:image/png;base64,iVBORw0KGgo=";
+        assert_eq!(
+            extract_cover_image(&format!("![]({tiny_data})")),
+            Some(tiny_data.to_string())
+        );
+        let huge_data = format!("data:image/png;base64,{}", "A".repeat(9000));
+        assert_eq!(extract_cover_image(&format!("![]({huge_data})")), None);
+        assert!(extract_has_audio("听一段 <AUDIO src=\"x\">"));
+        assert!(extract_has_audio("![](AUDIO/n1/clip.m4a)"));
+        assert!(!extract_has_audio("普通纯文本"));
+    }
+
+    #[test]
+    fn needs_image_migration_skips_clean_markdown_images() {
+        assert!(!needs_image_migration(
+            "plain",
+            "<img src=\"images/a.png\">"
+        ));
+        assert!(!needs_image_migration(
+            "markdown",
+            "# 标题\n\n![](images/n1/photo.png)\n\n正文"
+        ));
+        assert!(!needs_image_migration(
+            "markdown",
+            "![说明](/attachments/abc.webp)"
+        ));
+        assert!(needs_image_migration(
+            "markdown",
+            "前文 ![](images/n1/photo.png) 后文"
+        ));
+        assert!(needs_image_migration(
+            "markdown",
+            "<IMG src=\"images/n1/a.png\" />"
+        ));
+        assert!(needs_image_migration(
+            "markdown",
+            "![](data:image/png;base64,abc)"
+        ));
+        assert!(needs_image_migration(
+            "markdown",
+            "<p>旧文</p>\n![](images/n1/a.png)"
+        ));
     }
 }

@@ -15,7 +15,13 @@ use chacha20poly1305::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, BTreeSet}, fs, path::{Path, PathBuf}};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::{Path, PathBuf},
+    sync::{Arc, RwLock},
+    time::UNIX_EPOCH,
+};
 use uuid::Uuid;
 
 use crate::transport::{channel::Channel, error::TransportError, peer::Peer};
@@ -106,7 +112,10 @@ pub fn decrypt(psk: &[u8; 32], framed: &[u8]) -> Result<Vec<u8>, TransportError>
     let cipher = ChaCha20Poly1305::new_from_slice(psk)
         .map_err(|_| TransportError::new("crypto", "无效的 PSK 长度"))?;
     cipher
-        .decrypt(Nonce::from_slice(&framed[..NONCE_LEN]), &framed[NONCE_LEN..])
+        .decrypt(
+            Nonce::from_slice(&framed[..NONCE_LEN]),
+            &framed[NONCE_LEN..],
+        )
         .map_err(|_| TransportError::new("auth", "设备校验失败：密钥不匹配或数据被篡改"))
 }
 
@@ -138,11 +147,7 @@ pub struct TrustedDeviceInfo {
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
+    crate::data::hash::encode_hex_lower(bytes)
 }
 
 fn hex_decode(s: &str) -> Option<[u8; 32]> {
@@ -156,15 +161,32 @@ fn hex_decode(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+type PairingFileStamp = Option<(u64, u128)>;
+
+fn read_pairing_stamp(path: &Path) -> PairingFileStamp {
+    let meta = fs::metadata(path).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
+    Some((meta.len(), modified_ns))
+}
+
 /// 配对凭据存储：PSK 与信任设备列表持久化到应用私有目录。
 #[derive(Clone)]
 pub struct PairingStore {
     path: PathBuf,
+    cache: Arc<RwLock<Option<(PairingFileStamp, Option<PairingRecord>)>>>,
 }
 
 impl PairingStore {
     pub fn new(path: PathBuf) -> Self {
-        Self { path }
+        Self {
+            path,
+            cache: Arc::new(RwLock::new(None)),
+        }
     }
 
     pub fn path(&self) -> &Path {
@@ -172,8 +194,21 @@ impl PairingStore {
     }
 
     pub fn load(&self) -> Option<PairingRecord> {
-        let bytes = fs::read(&self.path).ok()?;
-        serde_json::from_slice(&bytes).ok()
+        let stamp = read_pairing_stamp(&self.path);
+        if let Ok(guard) = self.cache.read() {
+            if let Some((cached_stamp, cached_record)) = guard.as_ref() {
+                if *cached_stamp == stamp {
+                    return cached_record.clone();
+                }
+            }
+        }
+        let loaded = stamp
+            .and_then(|_| fs::read(&self.path).ok())
+            .and_then(|bytes| serde_json::from_slice::<PairingRecord>(&bytes).ok());
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some((stamp, loaded.clone()));
+        }
+        loaded
     }
 
     pub fn save(&self, record: &PairingRecord) -> Result<(), TransportError> {
@@ -184,7 +219,12 @@ impl PairingStore {
         let bytes = serde_json::to_vec_pretty(record)
             .map_err(|e| TransportError::new("io", format!("序列化配对信息失败: {e}")))?;
         fs::write(&self.path, bytes)
-            .map_err(|e| TransportError::new("io", format!("写入配对信息失败: {e}")))
+            .map_err(|e| TransportError::new("io", format!("写入配对信息失败: {e}")))?;
+        let stamp = read_pairing_stamp(&self.path);
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some((stamp, Some(record.clone())));
+        }
+        Ok(())
     }
 
     /// 自动配对：局域网发现到对端后调用，无需任何用户输入。
@@ -282,7 +322,12 @@ impl PairingStore {
     }
 
     /// 兼容旧命令签名：忽略配对码，直接写入信任列表。
-    pub fn pair(&self, _pair_code: &str, local_id: &str, peer: &Peer) -> Result<[u8; 32], TransportError> {
+    pub fn pair(
+        &self,
+        _pair_code: &str,
+        local_id: &str,
+        peer: &Peer,
+    ) -> Result<[u8; 32], TransportError> {
         self.auto_pair(local_id, &peer.device_id)
     }
 
@@ -298,9 +343,11 @@ impl PairingStore {
     /// 必须先清干净，再由两端用同一个新码各自重建。
     pub fn reset(&self) -> Result<(), TransportError> {
         if self.path.exists() {
-            fs::remove_file(&self.path).map_err(|e| {
-                TransportError::new("io", format!("清除旧配对信息失败: {e}"))
-            })?;
+            fs::remove_file(&self.path)
+                .map_err(|e| TransportError::new("io", format!("清除旧配对信息失败: {e}")))?;
+        }
+        if let Ok(mut guard) = self.cache.write() {
+            *guard = Some((None, None));
         }
         Ok(())
     }
@@ -321,7 +368,11 @@ impl PairingStore {
     }
 
     /// 仅收集「已信任设备」对应的候选 PSK（不自动放行陌生设备）。
-    pub fn trusted_candidate_psks(&self, local_id: &str, hinted_peer_id: Option<&str>) -> Vec<[u8; 32]> {
+    pub fn trusted_candidate_psks(
+        &self,
+        local_id: &str,
+        hinted_peer_id: Option<&str>,
+    ) -> Vec<[u8; 32]> {
         let Some(record) = self.load() else {
             return Vec::new();
         };
@@ -409,7 +460,10 @@ impl<C: Channel> SecureChannel<C> {
         if peer_id != self.expected_peer {
             return Err(TransportError::new(
                 "auth",
-                format!("设备身份不符：期望 {}，实际 {}", self.expected_peer, peer_id),
+                format!(
+                    "设备身份不符：期望 {}，实际 {}",
+                    self.expected_peer, peer_id
+                ),
             ));
         }
         Ok(())
@@ -523,7 +577,9 @@ impl<C: Channel> Channel for MultiKeySecureChannel<C> {
                 Ok(plain) => {
                     self.locked_psk = Some(*psk);
                     self.matched_kind = Some(kind.clone());
-                    if let (InboundKeyKind::PairCode(id), Some(slot)) = (kind, &self.paired_peer_out) {
+                    if let (InboundKeyKind::PairCode(id), Some(slot)) =
+                        (kind, &self.paired_peer_out)
+                    {
                         if let Ok(mut guard) = slot.lock() {
                             *guard = Some(id.clone());
                         }
@@ -596,7 +652,10 @@ mod tests {
         assert!(decrypt(&psk, &tampered).is_err(), "篡改必须被认证标签检出");
 
         let wrong_psk = derive_psk("dev-a", "dev-c");
-        assert!(decrypt(&wrong_psk, &framed).is_err(), "错误密钥必须解密失败");
+        assert!(
+            decrypt(&wrong_psk, &framed).is_err(),
+            "错误密钥必须解密失败"
+        );
     }
 
     #[test]
@@ -672,7 +731,9 @@ mod tests {
         assert!(candidates.contains(&office));
         // 陌生设备不在信任列表，不进入候选密钥
         let stranger = derive_psk("phone", "stranger-pc");
-        assert!(!store.candidate_psks("phone", Some("stranger-pc")).contains(&stranger));
+        assert!(!store
+            .candidate_psks("phone", Some("stranger-pc"))
+            .contains(&stranger));
         // 移出办公室 PC 后保留家里 PC
         store.untrust_device("office-pc").unwrap();
         assert!(store.is_trusted("home-pc"));
