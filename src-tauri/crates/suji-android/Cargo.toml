@@ -1,6 +1,6 @@
 [package]
 name = "suji-android"
-version = "4.0.2"
+version = "4.0.3"
 description = "JNI native bridge exposing suji-core directly to pure-native Android Kotlin/Compose"
 authors = ["Suji Contributors"]
 edition = "2021"
