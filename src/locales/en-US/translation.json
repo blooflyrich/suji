@@ -510,7 +510,14 @@
       "label": "Typeface",
       "harmony": "HarmonyOS",
       "system": "System",
-      "serif": "Book Serif"
+      "serif": "Book Serif",
+      "custom": "Custom",
+      "customPlaceholder": "Enter or filter local font name (comma fallbacks ok)",
+      "customHint": "Applies to main window, sticky tiles and reader (keeps monospace code font).",
+      "loadingFonts": "Loading installed fonts…",
+      "systemFontsEmpty": "No matching local font found; press Enter to apply typed name",
+      "previewSample": "Suji Notes · Peaceful Paper 123456",
+      "reset": "Reset"
     },
     "floating": {
       "title": "Floating Bubble & Keep-Alive",
@@ -545,7 +552,11 @@
       "cleanTitle": "Clean Unused Images",
       "cleanDesc": "Scan all active notes and safely remove orphaned image files no longer referenced.",
       "cleanNow": "Clean Now",
-      "cleaning": "Scanning…"
+      "cleaning": "Scanning…",
+      "cleanResult": "Scanned {{scanned}} active note(s) and removed {{removed}} unused image(s)",
+      "cleanResultWithOrphans": "Scanned {{scanned}} active note(s) and removed {{removed}} unused image(s) (including {{orphans}} orphan folder(s))",
+      "cleanNone": "Scanned {{scanned}} active note(s); no unused images found",
+      "cleanFailed": "Failed to clean unused images: {{error}}"
     }
   },
   "tile": {

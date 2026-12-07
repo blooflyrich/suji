@@ -144,6 +144,10 @@ pub struct AppConfig {
     pub reading_width: String,
     #[serde(default = "default_font_size")]
     pub font_size: u32,
+    #[serde(default = "default_font_choice")]
+    pub font_choice: String,
+    #[serde(default)]
+    pub custom_font_family: String,
     #[serde(default = "default_surface_font_size")]
     pub surface_font_size: u32,
     #[serde(default = "default_tab_indent_size")]
@@ -303,6 +307,14 @@ pub struct NoteSearchHit {
 pub struct TagMutationResult {
     pub affected_notes: usize,
     pub pinned_tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanAllUnusedImagesResult {
+    pub scanned_notes: usize,
+    pub removed_count: usize,
+    pub removed_orphan_dirs: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -2803,6 +2815,125 @@ impl NoteStore {
         Ok(removed)
     }
 
+    /// 收集当前所有现存笔记（含活跃、回收站与暗匣）及附加正文中引用的相对媒体路径。
+    ///
+    /// 用于同步阶段过滤已废弃但尚未清理的磁盘图片，以及全库安全清理时识别跨笔记引用。
+    pub fn collect_referenced_media_paths(
+        &self,
+        extra_contents: &[String],
+    ) -> Result<BTreeSet<String>, AppError> {
+        let metadata_file = self.ensure_storage_and_load_metadata()?;
+        let mut referenced = BTreeSet::new();
+        for note in &metadata_file.notes {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if let Ok(content) = fs::read_to_string(&path) {
+                collect_referenced_media_into(&content, &mut referenced);
+            }
+        }
+        for content in extra_contents {
+            collect_referenced_media_into(content, &mut referenced);
+        }
+        Ok(referenced)
+    }
+
+    /// 扫描全库活跃笔记的 `images/<note_id>/` 目录与已彻底不存在笔记的孤立图片子目录，
+    /// 安全删除正文不再引用的残留图片，绝不触碰回收站笔记、跨笔记引用、`attachments/originals/` 与 `audio/`，
+    /// 且严禁推进任何笔记的 `updated_at`。
+    pub fn clean_all_unused_images(&self) -> Result<CleanAllUnusedImagesResult, AppError> {
+        let metadata_file = self.ensure_storage_and_load_metadata()?;
+        let mut known_ids: HashSet<String> = HashSet::with_capacity(metadata_file.notes.len());
+        let mut active_notes: Vec<(String, String)> = Vec::new();
+        let mut referenced = BTreeSet::new();
+
+        for note in &metadata_file.notes {
+            known_ids.insert(note.id.clone());
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            let content = fs::read_to_string(&path).unwrap_or_default();
+            if !content.is_empty() {
+                collect_referenced_media_into(&content, &mut referenced);
+            }
+            if note.deleted_at.is_none() {
+                active_notes.push((note.id.clone(), content));
+            }
+        }
+
+        let mut removed_count = 0usize;
+        let mut removed_orphan_dirs = 0usize;
+
+        for (note_id, content) in &active_notes {
+            let dir = self.images_dir(note_id);
+            if !dir.is_dir() {
+                continue;
+            }
+            let mut remaining = 0usize;
+            for entry in fs::read_dir(&dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let file_name = entry.file_name().to_string_lossy().to_string();
+                let relative = format!("images/{note_id}/{file_name}");
+                let is_used = referenced.contains(&relative) || content.contains(&relative);
+                if !is_used {
+                    fs::remove_file(&path)?;
+                    invalidate_file_hash(&path);
+                    removed_count += 1;
+                } else {
+                    remaining += 1;
+                }
+            }
+            if remaining == 0 {
+                let _ = fs::remove_dir(&dir);
+            }
+        }
+
+        let images_root = self.data_dir.join("images");
+        if images_root.is_dir() {
+            for entry in fs::read_dir(&images_root)? {
+                let entry = entry?;
+                let dir = entry.path();
+                if !dir.is_dir() {
+                    continue;
+                }
+                let dir_name = entry.file_name().to_string_lossy().to_string();
+                if dir_name == "_shared"
+                    || dir_name.starts_with('.')
+                    || known_ids.contains(&dir_name)
+                {
+                    continue;
+                }
+                let mut remaining = 0usize;
+                for file_entry in fs::read_dir(&dir)? {
+                    let file_entry = file_entry?;
+                    let path = file_entry.path();
+                    if !path.is_file() {
+                        remaining += 1;
+                        continue;
+                    }
+                    let file_name = file_entry.file_name().to_string_lossy().to_string();
+                    let relative = format!("images/{dir_name}/{file_name}");
+                    if !referenced.contains(&relative) {
+                        fs::remove_file(&path)?;
+                        invalidate_file_hash(&path);
+                        removed_count += 1;
+                    } else {
+                        remaining += 1;
+                    }
+                }
+                if remaining == 0 && fs::remove_dir(&dir).is_ok() {
+                    removed_orphan_dirs += 1;
+                }
+            }
+        }
+
+        Ok(CleanAllUnusedImagesResult {
+            scanned_notes: active_notes.len(),
+            removed_count,
+            removed_orphan_dirs,
+        })
+    }
+
     pub fn import_markdown_file(&self, path: &Path, category: &str) -> Result<Note, AppError> {
         if !is_markdown_path(path) {
             return Err(AppError::unsupported_file());
@@ -3024,6 +3155,8 @@ impl NoteStore {
             default_note_kind: default_note_kind(),
             reading_width: default_reading_width(),
             font_size: default_font_size(),
+            font_choice: default_font_choice(),
+            custom_font_family: String::new(),
             surface_font_size: default_surface_font_size(),
             tab_indent_size: default_tab_indent_size(),
             external_file_auto_save: default_external_file_auto_save(),
@@ -3979,6 +4112,96 @@ fn merge_manual_and_inline_tags(
     normalize_tags(merged)
 }
 
+fn percent_decode_utf8(input: &str) -> Option<String> {
+    if !input.contains('%') {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let mut changed = false;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (
+                (bytes[i + 1] as char).to_digit(16),
+                (bytes[i + 2] as char).to_digit(16),
+            ) {
+                out.push(((hi << 4) | lo) as u8);
+                i += 3;
+                changed = true;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    if !changed {
+        return None;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn collect_referenced_media_into(content: &str, out: &mut BTreeSet<String>) {
+    const PREFIXES: &[&str] = &["images/", "attachments/", "audio/"];
+    if !PREFIXES.iter().any(|p| content.contains(p)) {
+        return;
+    }
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let Some(matched_prefix) = PREFIXES
+            .iter()
+            .find(|p| bytes[i..].starts_with(p.as_bytes()))
+        else {
+            i += 1;
+            continue;
+        };
+        let prev_ok = i == 0
+            || matches!(
+                bytes[i - 1],
+                b'/' | b'(' | b'<' | b'"' | b'\'' | b'=' | b':' | b' ' | b'\t' | b'\n' | b'\r'
+            );
+        if !prev_ok {
+            i += matched_prefix.len();
+            continue;
+        }
+        let mut end = i + matched_prefix.len();
+        while end < bytes.len()
+            && !matches!(
+                bytes[end],
+                b')' | b'"' | b'\'' | b'>' | b'<' | b'\r' | b'\n' | b'\t' | b';'
+            )
+        {
+            end += 1;
+        }
+        if let Ok(raw_slice) = std::str::from_utf8(&bytes[i..end]) {
+            let normalized = raw_slice
+                .trim_end()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+                .to_string();
+            if normalized.len() > matched_prefix.len() {
+                if let Some(decoded) = percent_decode_utf8(&normalized) {
+                    out.insert(decoded);
+                }
+                out.insert(normalized);
+            }
+        }
+        i = end;
+    }
+}
+
+/// 从多篇笔记正文中提取引用的相对媒体路径集合（`images/...`、`attachments/...`、`audio/...`）。
+pub fn collect_referenced_media_from_contents<'a>(
+    contents: impl IntoIterator<Item = &'a str>,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for content in contents {
+        collect_referenced_media_into(content, &mut out);
+    }
+    out
+}
+
 /// v4.0.1：未完成清单自动印签名称（与双端预置印签一致）。
 pub const AUTO_TODO_TAG: &str = "待办";
 
@@ -4402,6 +4625,10 @@ fn default_reading_width() -> String {
 
 fn default_font_size() -> u32 {
     14
+}
+
+fn default_font_choice() -> String {
+    "harmony".into()
 }
 
 fn default_surface_font_size() -> u32 {
@@ -5061,6 +5288,8 @@ mod tests {
             default_note_kind: "markdown".into(),
             reading_width: "comfortable".into(),
             font_size: 16,
+            font_choice: "harmony".into(),
+            custom_font_family: String::new(),
             surface_font_size: 16,
             tab_indent_size: 2,
             external_file_auto_save: true,
@@ -6617,5 +6846,128 @@ mod tests {
             "markdown",
             "<p>旧文</p>\n![](images/n1/a.png)"
         ));
+    }
+
+    #[test]
+    fn clean_all_unused_images_respects_trash_cross_refs_and_removes_orphans() {
+        let store = test_store("clean-all-unused");
+        let keep_note = store
+            .create_note(SaveNoteRequest {
+                title: "保留笔记".into(),
+                content: String::new(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let used_ref = store
+            .save_image(&keep_note.id, b"used-bytes", "png")
+            .unwrap();
+        let unused_ref = store
+            .save_image(&keep_note.id, b"unused-bytes", "png")
+            .unwrap();
+        let encoded_ref = format!("images/{}/space%20file.png", keep_note.id);
+        fs::write(
+            store.images_dir(&keep_note.id).join("space file.png"),
+            b"space-bytes",
+        )
+        .unwrap();
+        let updated_keep = store
+            .update_note(
+                &keep_note.id,
+                SaveNoteRequest {
+                    title: "保留笔记".into(),
+                    content: format!("![]({used_ref})\n![](<{encoded_ref}>)"),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .unwrap();
+
+        // 回收站笔记里的未引用/已引用图片均不可触碰
+        let trash_note = store
+            .create_note(SaveNoteRequest {
+                title: "回收站笔记".into(),
+                content: String::new(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let trash_unused = store
+            .save_image(&trash_note.id, b"trash-bytes", "png")
+            .unwrap();
+        store.soft_delete_note(&trash_note.id).unwrap();
+
+        // 跨笔记引用：目录归属于 other_id，但正文被 keep_note 或另一篇引用
+        let cross_ref_note = store
+            .create_note(SaveNoteRequest {
+                title: "引用者".into(),
+                content: String::new(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let cross_owner = store
+            .create_note(SaveNoteRequest {
+                title: "被引用原主".into(),
+                content: String::new(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let cross_img = store
+            .save_image(&cross_owner.id, b"cross-bytes", "png")
+            .unwrap();
+        store
+            .update_note(
+                &cross_ref_note.id,
+                SaveNoteRequest {
+                    title: "引用者".into(),
+                    content: format!("<img src=\"{cross_img}\">"),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .unwrap();
+
+        // 彻底不存在对应笔记的孤立图片目录
+        let orphan_dir = store.data_dir.join("images").join("deleted-forever-note");
+        fs::create_dir_all(&orphan_dir).unwrap();
+        fs::write(orphan_dir.join("ghost.png"), b"ghost").unwrap();
+
+        let res = store.clean_all_unused_images().unwrap();
+        assert_eq!(res.scanned_notes, 3);
+        assert_eq!(
+            res.removed_count, 2,
+            "仅删除活跃笔记的 unused_ref 与孤立 ghost.png"
+        );
+        assert_eq!(res.removed_orphan_dirs, 1);
+
+        assert!(store.data_dir.join(&used_ref).exists());
+        assert!(store
+            .images_dir(&keep_note.id)
+            .join("space file.png")
+            .exists());
+        assert!(!store.data_dir.join(&unused_ref).exists());
+        assert!(store.data_dir.join(&trash_unused).exists());
+        assert!(store.data_dir.join(&cross_img).exists());
+        assert!(!orphan_dir.exists());
+
+        // 绝不推进任何笔记的 updated_at
+        let after_keep = store.read_note(&keep_note.id).unwrap();
+        assert_eq!(after_keep.updated_at, updated_keep.updated_at);
+    }
+
+    #[test]
+    fn app_config_defaults_font_choice_when_missing_in_legacy_json() {
+        let legacy = r#"{
+            "locale":"zh-CN",
+            "globalShortcut":"Ctrl+Space",
+            "closeToTray":true,
+            "autostart":false,
+            "defaultViewMode":"split"
+        }"#;
+        let parsed: AppConfig = serde_json::from_str(legacy).unwrap();
+        assert_eq!(parsed.font_choice, "harmony");
+        assert_eq!(parsed.custom_font_family, "");
     }
 }

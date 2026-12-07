@@ -726,6 +726,15 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeImagesCleanUnus
 }
 
 #[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeImagesCleanAllUnused(
+    mut env: JNIEnv,
+    _cls: JClass,
+) -> jstring {
+    let res = (|| default_store()?.clean_all_unused_images())();
+    app_result_json(&mut env, res)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeAudioSaveBytes(
     mut env: JNIEnv,
     _cls: JClass,

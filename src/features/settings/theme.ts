@@ -1,4 +1,4 @@
-import type { PaperTexture, PaperThemeId, ThemeOption } from "./types";
+import type { FontChoice, PaperTexture, PaperThemeId, ThemeOption } from "./types";
 import { syncFloatingCardTheme, syncNativeThemeMode } from "../platform/floatingBubble";
 import {
   buildOrientalMonetPalette,
@@ -146,7 +146,10 @@ function getCurrentResolvedModeFallback(): "light" | "dark" {
     const attr = document.documentElement.getAttribute("data-theme");
     if (attr === "dark" || attr === "light") return attr;
   }
-  if (typeof window !== "undefined" && window.matchMedia?.("(prefers-color-scheme: dark)").matches) {
+  if (
+    typeof window !== "undefined" &&
+    window.matchMedia?.("(prefers-color-scheme: dark)").matches
+  ) {
     return "dark";
   }
   return "light";
@@ -302,8 +305,16 @@ export function applyTheme(
     }
     const [ar, ag, ab] = parseHexRgb(meta.accent);
     const [ah, as, al] = rgbToHsl(ar, ag, ab);
-    const [wr, wg, wb] = hslToRgb((ah + 28) % 360, Math.min(56, as + 8), resolvedMode === "dark" ? 62 : 50);
-    const [cr, cg, cb] = hslToRgb((ah + 332) % 360, Math.min(56, as + 8), resolvedMode === "dark" ? 60 : Math.max(44, al + 6));
+    const [wr, wg, wb] = hslToRgb(
+      (ah + 28) % 360,
+      Math.min(56, as + 8),
+      resolvedMode === "dark" ? 62 : 50,
+    );
+    const [cr, cg, cb] = hslToRgb(
+      (ah + 332) % 360,
+      Math.min(56, as + 8),
+      resolvedMode === "dark" ? 60 : Math.max(44, al + 6),
+    );
     root.style.setProperty("--suji-accent-rgb", `${ar}, ${ag}, ${ab}`);
     root.style.setProperty("--suji-prism-warm-rgb", `${wr}, ${wg}, ${wb}`);
     root.style.setProperty("--suji-prism-cool-rgb", `${cr}, ${cg}, ${cb}`);
@@ -378,4 +389,76 @@ export function watchSystemTheme(
   };
   systemListener = cleanup;
   return cleanup;
+}
+
+const SYSTEM_FONT_STACK =
+  '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
+const SERIF_FONT_STACK =
+  '"Source Han Serif SC", "Songti SC", "Noto Serif CJK SC", "STSong", "SimSun", Georgia, serif';
+const CSS_GENERIC_FONTS = new Set([
+  "serif",
+  "sans-serif",
+  "monospace",
+  "cursive",
+  "fantasy",
+  "system-ui",
+  "ui-sans-serif",
+  "ui-serif",
+  "ui-monospace",
+  "ui-rounded",
+]);
+
+export function sanitizeCustomFontList(raw: string | undefined): string {
+  const cleaned = (raw ?? "").replace(/[;{}\r\n]/g, "").trim();
+  if (!cleaned) return "";
+  const parts = cleaned
+    .split(",")
+    .map((item) =>
+      item
+        .trim()
+        .replace(/^["']+|["']+$/g, "")
+        .replace(/["'\\]/g, "")
+        .trim(),
+    )
+    .filter(Boolean);
+  if (parts.length === 0) return "";
+  return parts
+    .map((name) => {
+      const lower = name.toLowerCase();
+      if (CSS_GENERIC_FONTS.has(lower)) return lower;
+      return `"${name}"`;
+    })
+    .join(", ");
+}
+
+/** 计算指定字体选择对应的 CSS font-family；返回 null 表示使用默认鸿蒙黑体变量。 */
+export function resolveFontStack(
+  fontChoice: FontChoice | string | undefined,
+  customFontFamily?: string,
+): string | null {
+  if (fontChoice === "system") return SYSTEM_FONT_STACK;
+  if (fontChoice === "serif") return SERIF_FONT_STACK;
+  if (fontChoice === "custom") {
+    const custom = sanitizeCustomFontList(customFontFamily);
+    if (!custom) return null;
+    return `${custom}, ${SYSTEM_FONT_STACK}`;
+  }
+  return null;
+}
+
+/** 将全局字体偏好同步至根节点 CSS 变量（不覆盖代码块 --font-mono）。 */
+export function applyFontConfig(
+  fontChoice: FontChoice | string | undefined,
+  customFontFamily?: string,
+): void {
+  if (typeof document === "undefined") return;
+  const root = document.documentElement;
+  const stack = resolveFontStack(fontChoice, customFontFamily);
+  if (stack) {
+    root.style.setProperty("--font-body", stack);
+    root.style.setProperty("--font-display", stack);
+  } else {
+    root.style.removeProperty("--font-body");
+    root.style.removeProperty("--font-display");
+  }
 }

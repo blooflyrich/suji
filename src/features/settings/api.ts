@@ -86,3 +86,24 @@ export function normalizeViewMode(value: string): ViewMode {
 
   return "split";
 }
+
+let cachedSystemFonts: string[] | null = null;
+let inflightSystemFonts: Promise<string[]> | null = null;
+
+/** 枚举本机已安装字体（Windows GDI，带会话内缓存）。 */
+export function listSystemFonts(options?: { fresh?: boolean }): Promise<string[]> {
+  if (!options?.fresh) {
+    if (cachedSystemFonts) return Promise.resolve(cachedSystemFonts);
+    if (inflightSystemFonts) return inflightSystemFonts;
+  }
+  const req = invoke<string[]>("system_list_fonts")
+    .then((fonts) => {
+      cachedSystemFonts = fonts;
+      return fonts;
+    })
+    .finally(() => {
+      if (inflightSystemFonts === req) inflightSystemFonts = null;
+    });
+  inflightSystemFonts = req;
+  return req;
+}

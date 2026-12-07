@@ -1241,3 +1241,96 @@ async fn e2e_real_fs_syncs_pinned_tags_lww_and_respects_vault_scope_and_empty_cl
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn e2e_real_fs_filters_unreferenced_images_and_prevents_resurrection() {
+    let (dir, a_store, b_store) = fs_pair("unreferenced-filter");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_a = suji_lib::services::notes::NoteStore::new(dir.join("a"), dir.join("a"));
+    let note_store_b = suji_lib::services::notes::NoteStore::new(dir.join("b"), dir.join("b"));
+
+    let note = note_store_a
+        .create_note(suji_lib::services::notes::SaveNoteRequest {
+            title: "附图笔记".into(),
+            content: String::new(),
+            category: String::new(),
+            kind: "markdown".into(),
+        })
+        .unwrap();
+    let active_rel = note_store_a
+        .save_image(&note.id, b"active-image-bytes", "png")
+        .unwrap();
+    let waste_rel = note_store_a
+        .save_image(&note.id, b"waste-image-bytes", "png")
+        .unwrap();
+    note_store_a
+        .update_note(
+            &note.id,
+            suji_lib::services::notes::SaveNoteRequest {
+                title: "附图笔记".into(),
+                content: format!("![有效]({active_rel})"),
+                category: String::new(),
+                kind: "markdown".into(),
+            },
+        )
+        .unwrap();
+
+    // 1) A 端存在 1 张有效图 + 1 张未引用废图：同步后 B 端仅拉取有效图
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(
+        matches!(
+            ra,
+            SyncResult::Completed {
+                attachments_pushed: 1,
+                ..
+            }
+        ),
+        "{ra:?}"
+    );
+    assert!(
+        matches!(
+            rb,
+            SyncResult::Completed {
+                attachments_pulled: 1,
+                ..
+            }
+        ),
+        "{rb:?}"
+    );
+    assert!(dir.join("b").join(&active_rel).exists());
+    assert!(!dir.join("b").join(&waste_rel).exists());
+
+    // 2) 模拟历史场景：B 端磁盘曾残留废图但执行了清理，A 端未清理；再次同步绝不回流废图
+    let b_waste = dir.join("b").join(&waste_rel);
+    std::fs::create_dir_all(b_waste.parent().unwrap()).unwrap();
+    std::fs::write(&b_waste, b"waste-image-bytes").unwrap();
+    let cleaned = note_store_b.clean_all_unused_images().unwrap();
+    assert_eq!(cleaned.removed_count, 1);
+    assert!(!b_waste.exists());
+
+    let (ra2, rb2) = run_round_fs(a, b, &a_id, &hub).await;
+    assert!(
+        matches!(
+            ra2,
+            SyncResult::Completed {
+                attachments_pushed: 0,
+                ..
+            }
+        ),
+        "{ra2:?}"
+    );
+    assert!(
+        matches!(
+            rb2,
+            SyncResult::Completed {
+                attachments_pulled: 0,
+                ..
+            }
+        ),
+        "{rb2:?}"
+    );
+    assert!(!b_waste.exists(), "未引用图片绝不能再次同步回流");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

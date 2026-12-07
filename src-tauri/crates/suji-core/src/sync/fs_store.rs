@@ -345,6 +345,21 @@ impl SyncDataStore for FsSyncStore {
         .await
     }
 
+    async fn referenced_attachment_paths(
+        &self,
+        extra_contents: &[String],
+    ) -> Result<Option<BTreeSet<String>>, SyncError> {
+        let note_store = self.note_store.clone();
+        let extra_owned = extra_contents.to_vec();
+        run_blocking(move || {
+            note_store
+                .collect_referenced_media_paths(&extra_owned)
+                .map(Some)
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
+    }
+
     async fn read_attachment(&self, path: &str) -> Result<Vec<u8>, SyncError> {
         let note_store = self.note_store.clone();
         let path_owned = path.to_string();

@@ -114,6 +114,15 @@ pub trait SyncDataStore: Send + Sync {
         Ok(())
     }
 
+    /// 枚举当前所有现存笔记与附加正文中实际引用的媒体相对路径，用于过滤未引用废图。
+    /// 返回 `None` 表示当前存储不启用引用过滤（兼容内存 mock 测试）。
+    async fn referenced_attachment_paths(
+        &self,
+        _extra_contents: &[String],
+    ) -> Result<Option<BTreeSet<String>>, SyncError> {
+        Ok(None)
+    }
+
     /// 当前时间（Unix 毫秒）。可注入以便单测确定性。
     fn now_ms(&self) -> i64;
 }

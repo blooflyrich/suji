@@ -491,7 +491,14 @@
       "label": "正文與介面字體",
       "harmony": "鴻蒙黑體",
       "system": "系統字體",
-      "serif": "書卷宋體"
+      "serif": "書卷宋體",
+      "custom": "自訂",
+      "customPlaceholder": "輸入或篩選本機字體名稱（支援逗號後備字體）",
+      "customHint": "套用於主視窗、置頂便籤與閱讀區（保留程式碼等寬字體）。",
+      "loadingFonts": "正在讀取本機字體…",
+      "systemFontsEmpty": "未找到相符的本機字體，可直接輸入字體名後按 Enter 套用",
+      "previewSample": "素記 Suji · 山海皆可平 123456",
+      "reset": "恢復預設"
     },
     "floating": {
       "title": "懸浮速記與背景保活",
@@ -526,7 +533,11 @@
       "cleanTitle": "清理全庫未使用圖片",
       "cleanDesc": "掃描全部活躍筆記附件目錄，安全清除正文已不再引用的殘留圖片。",
       "cleanNow": "立即清理",
-      "cleaning": "掃描中…"
+      "cleaning": "掃描中…",
+      "cleanResult": "已掃描 {{scanned}} 篇活躍筆記，清理 {{removed}} 張未使用圖片",
+      "cleanResultWithOrphans": "已掃描 {{scanned}} 篇活躍筆記，清理 {{removed}} 張未使用圖片（含 {{orphans}} 個孤立目錄）",
+      "cleanNone": "已掃描 {{scanned}} 篇活躍筆記，未發現需要清理的殘留圖片",
+      "cleanFailed": "清理未使用圖片失敗：{{error}}"
     }
   },
   "tile": {

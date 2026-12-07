@@ -598,8 +598,12 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         // 放在正文合并之后、写保护之前：附件清单不进状态表，落盘也不改
         // 笔记状态，因此不会触发写保护指纹变化；即便本轮后续 Abort，
         // 已补齐的字节也是内容寻址的幂等文件，不会污染笔记数据。
+        let extra_contents: Vec<String> = remote_notes.iter().map(|n| n.content.clone()).collect();
         let (attachments_pulled, attachments_pushed) = if peer_attachments {
-            match self.exchange_attachments(channel, true).await {
+            match self
+                .exchange_attachments(channel, true, &extra_contents)
+                .await
+            {
                 Ok(v) => v,
                 Err(r) => return r,
             }
@@ -1354,8 +1358,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         }
 
         // 3b) 附件交换：与主动端严格镜像（被动端先应答对端请求，再请求本机缺失）。
+        let extra_contents: Vec<String> =
+            incoming_notes.iter().map(|n| n.content.clone()).collect();
         let (attachments_pulled, attachments_pushed) = if peer_attachments {
-            match self.exchange_attachments(channel, false).await {
+            match self
+                .exchange_attachments(channel, false, &extra_contents)
+                .await
+            {
                 Ok(v) => v,
                 Err(r) => return r,
             }
@@ -1505,6 +1514,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         &self,
         channel: &mut dyn crate::transport::channel::Channel,
         initiator: bool,
+        extra_contents: &[String],
     ) -> Result<(usize, usize), SyncResult> {
         let local_catalog = match self.data.list_attachments().await {
             Ok(v) => v,
@@ -1517,8 +1527,27 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 Vec::new()
             }
         };
+        let referenced = match self.data.referenced_attachment_paths(extra_contents).await {
+            Ok(v) => v,
+            Err(e) => {
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!("读取笔记媒体引用清单失败，跳过引用过滤: {e}"),
+                );
+                None
+            }
+        };
+        let advertised_catalog: Vec<AttachmentMeta> = match &referenced {
+            Some(ref_set) => local_catalog
+                .iter()
+                .filter(|item| ref_set.contains(&item.path))
+                .cloned()
+                .collect(),
+            None => local_catalog.clone(),
+        };
         let catalog_env = Envelope::AttachmentCatalog {
-            items: local_catalog.clone(),
+            items: advertised_catalog.clone(),
         };
         let recv_catalog = |env: Envelope, me: &Self| -> Result<Vec<AttachmentMeta>, SyncResult> {
             match env {
@@ -1544,7 +1573,14 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             items
         };
 
-        let (needed, conflicts) = missing_paths(&local_catalog, &remote_catalog);
+        let (raw_needed, conflicts) = missing_paths(&local_catalog, &remote_catalog);
+        let needed: Vec<String> = match &referenced {
+            Some(ref_set) => raw_needed
+                .into_iter()
+                .filter(|path| ref_set.contains(path))
+                .collect(),
+            None => raw_needed,
+        };
         if !conflicts.is_empty() {
             self.diag.log(
                 SyncPhase::Merge,
@@ -1580,13 +1616,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             let pulled = self.receive_attachment_data(channel).await?;
             let requested = recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
             let pushed = self
-                .send_attachment_data(channel, &local_catalog, requested)
+                .send_attachment_data(channel, &advertised_catalog, requested)
                 .await?;
             (pulled, pushed)
         } else {
             let requested = recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
             let pushed = self
-                .send_attachment_data(channel, &local_catalog, requested)
+                .send_attachment_data(channel, &advertised_catalog, requested)
                 .await?;
             self.send_env(
                 channel,

@@ -2,16 +2,21 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_TOOL,
   TOOL_ORDER,
+  TOOL_USAGE_STORAGE_KEY,
   applyObjectSelection,
   canRedo,
   canUndo,
   commitHistory,
   createHistory,
   deleteSelected,
+  getOrderedTools,
+  incrementToolUsage,
   isDrawingTool,
+  loadToolUsage,
   marqueeSelect,
   nextStepNumber,
   redoHistory,
+  saveToolUsage,
   shouldStartDrawing,
   toolAfterDraw,
   toolAfterEscape,
@@ -139,5 +144,38 @@ describe("撤销 / 重做历史", () => {
       h = commitHistory(h, [i]);
     }
     expect(h.past.length).toBe(HISTORY_LIMIT);
+  });
+});
+
+describe("工具栏按使用频率自动调整", () => {
+  it("「选择」永远固定在第一位，其余按频次降序且同频次维持默认顺序", () => {
+    expect(getOrderedTools({})).toEqual([...TOOL_ORDER]);
+    const ordered = getOrderedTools({ mosaic: 5, text: 5, arrow: 2 });
+    expect(ordered[0]).toBe("select");
+    expect(ordered.slice(1, 4)).toEqual(["text", "mosaic", "arrow"]);
+    expect(ordered.slice(4)).toEqual(["brush", "highlighter", "rect", "ellipse", "step"]);
+  });
+
+  it("选择工具不计次，绘制工具正常累加并支持本地持久化与损坏数据容错", () => {
+    const u0 = incrementToolUsage({}, "select");
+    expect(u0).toEqual({});
+    const u1 = incrementToolUsage(incrementToolUsage(u0, "rect"), "rect");
+    expect(u1.rect).toBe(2);
+
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, "localStorage", {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          store.set(k, v);
+        },
+      },
+    });
+    saveToolUsage(u1);
+    expect(loadToolUsage()).toEqual({ rect: 2 });
+
+    store.set(TOOL_USAGE_STORAGE_KEY, "{bad-json");
+    expect(loadToolUsage()).toEqual({});
   });
 });

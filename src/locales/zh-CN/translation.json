@@ -510,7 +510,14 @@
       "label": "正文与界面字体",
       "harmony": "鸿蒙黑体",
       "system": "系统字体",
-      "serif": "书卷宋体"
+      "serif": "书卷宋体",
+      "custom": "自定义",
+      "customPlaceholder": "输入或筛选本机字体名（支持逗号回退栈）",
+      "customHint": "作用于主窗口、置顶便签与阅读区（保留代码块等宽字体）。",
+      "loadingFonts": "正在读取本机字体…",
+      "systemFontsEmpty": "未找到匹配的本机字体，可直接输入字体名后回车应用",
+      "previewSample": "素记 Suji · 山海皆可平 123456",
+      "reset": "恢复默认"
     },
     "floating": {
       "title": "悬浮速记与后台保活",
@@ -545,7 +552,11 @@
       "cleanTitle": "清理全库未使用图片",
       "cleanDesc": "扫描全部活跃笔记附件目录，安全清除正文已不再引用的残留图片。",
       "cleanNow": "立即清理",
-      "cleaning": "扫描中…"
+      "cleaning": "扫描中…",
+      "cleanResult": "已扫描 {{scanned}} 篇活跃笔记，清理 {{removed}} 张未使用图片",
+      "cleanResultWithOrphans": "已扫描 {{scanned}} 篇活跃笔记，清理 {{removed}} 张未使用图片（含 {{orphans}} 个孤立目录）",
+      "cleanNone": "已扫描 {{scanned}} 篇活跃笔记，未发现需要清理的残留图片",
+      "cleanFailed": "清理未使用图片失败：{{error}}"
     }
   },
   "tile": {

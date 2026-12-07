@@ -16,6 +16,8 @@ export type DefaultNoteKind = "markdown" | "plain";
 
 export type ReadingWidth = "comfortable" | "full";
 
+export type FontChoice = "harmony" | "system" | "serif" | "custom";
+
 export type TileColorMode = "system" | "custom";
 export type BackgroundFit = "cover" | "contain" | "repeat";
 
@@ -39,6 +41,8 @@ export interface AppConfig {
   defaultNoteKind?: DefaultNoteKind;
   readingWidth?: ReadingWidth;
   fontSize: number;
+  fontChoice?: FontChoice;
+  customFontFamily?: string;
   surfaceFontSize: number;
   tabIndentSize: number;
   externalFileAutoSave: boolean;

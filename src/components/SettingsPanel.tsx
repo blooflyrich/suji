@@ -1,7 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { checkGlobalShortcut, chooseBackgroundImage } from "../features/settings/api";
+import {
+  checkGlobalShortcut,
+  chooseBackgroundImage,
+  listSystemFonts,
+} from "../features/settings/api";
+import { cleanAllUnusedImages } from "../features/images/api";
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
 import { SyncSettingsSection } from "../features/sync/SyncSettingsSection";
 import { exportFullBackup, formatByteSize } from "../features/backup/api";
@@ -21,6 +26,7 @@ import type {
   AppConfig,
   BackgroundFit,
   DefaultNoteKind,
+  FontChoice,
   PaperTexture,
   PaperThemeId,
   ReadingWidth,
@@ -38,12 +44,14 @@ import { useShortcutRecorder } from "../features/settings/useShortcutRecorder";
 import { DEFAULT_TILE_COLOR, normalizeTileColor } from "../features/settings/tileColor";
 import {
   PAPER_THEMES,
+  applyFontConfig,
   applyLiquidGlassCards,
   applyPaperTexture,
   applyTheme,
   getPaperThemeMeta,
   normalizePaperTexture,
   normalizePaperTheme,
+  resolveFontStack,
   resolvePaperThemeForMode,
   watchSystemTheme,
 } from "../features/settings/theme";
@@ -100,8 +108,15 @@ export const SettingsPanel = memo(function SettingsPanel({
   const [backupBusy, setBackupBusy] = useState(false);
   const [backupMessage, setBackupMessage] = useState<string | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
+  const [cleanBusy, setCleanBusy] = useState(false);
+  const [cleanMessage, setCleanMessage] = useState<string | null>(null);
+  const [cleanError, setCleanError] = useState<string | null>(null);
   const [wallpaperExpanded, setWallpaperExpanded] = useState(false);
   const [tileSettingsExpanded, setTileSettingsExpanded] = useState(false);
+  const [customFontDraft, setCustomFontDraft] = useState(() => config.customFontFamily ?? "");
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+  const [systemFontsLoading, setSystemFontsLoading] = useState(false);
+  const [systemFontsLoaded, setSystemFontsLoaded] = useState(false);
   const [monetSeedHex, setMonetSeedHex] = useState(() => getCachedMonetSeedHex());
   const [monetIsManual, setMonetIsManual] = useState(() => Boolean(getManualMonetSeedHex()));
   const [monetRefreshing, setMonetRefreshing] = useState(false);
@@ -134,6 +149,101 @@ export const SettingsPanel = memo(function SettingsPanel({
       setBackupBusy(false);
     }
   };
+
+  const handleCleanAllUnusedImages = async () => {
+    if (cleanBusy) return;
+    setCleanBusy(true);
+    setCleanError(null);
+    setCleanMessage(null);
+    try {
+      const res = await cleanAllUnusedImages();
+      if (res.removedCount > 0) {
+        setCleanMessage(
+          res.removedOrphanDirs > 0
+            ? t("settings.storage.cleanResultWithOrphans", {
+                scanned: res.scannedNotes,
+                removed: res.removedCount,
+                orphans: res.removedOrphanDirs,
+                defaultValue:
+                  "已扫描 {{scanned}} 篇活跃笔记，清理 {{removed}} 张未使用图片（含 {{orphans}} 个孤立目录）",
+              })
+            : t("settings.storage.cleanResult", {
+                scanned: res.scannedNotes,
+                removed: res.removedCount,
+                defaultValue: "已扫描 {{scanned}} 篇活跃笔记，清理 {{removed}} 张未使用图片",
+              }),
+        );
+      } else {
+        setCleanMessage(
+          t("settings.storage.cleanNone", {
+            scanned: res.scannedNotes,
+            defaultValue: "已扫描 {{scanned}} 篇活跃笔记，未发现需要清理的残留图片",
+          }),
+        );
+      }
+    } catch (error) {
+      const msg =
+        error instanceof Error
+          ? error.message
+          : typeof error === "object" && error !== null && "message" in error
+            ? String((error as { message?: unknown }).message ?? "")
+            : String(error);
+      setCleanError(
+        t("settings.storage.cleanFailed", {
+          error: msg,
+          defaultValue: "清理未使用图片失败：{{error}}",
+        }),
+      );
+    } finally {
+      setCleanBusy(false);
+    }
+  };
+
+  const activeFontChoice: FontChoice =
+    config.fontChoice === "system" ||
+    config.fontChoice === "serif" ||
+    config.fontChoice === "custom"
+      ? config.fontChoice
+      : "harmony";
+
+  useEffect(() => {
+    setCustomFontDraft(config.customFontFamily ?? "");
+  }, [config.customFontFamily]);
+
+  useEffect(() => {
+    if (
+      !active ||
+      activeFontChoice !== "custom" ||
+      !capabilities.desktopFeatures ||
+      systemFontsLoaded ||
+      systemFontsLoading
+    ) {
+      return;
+    }
+    let cancelled = false;
+    setSystemFontsLoading(true);
+    listSystemFonts()
+      .then((fonts) => {
+        if (cancelled) return;
+        setSystemFonts(fonts);
+        setSystemFontsLoaded(true);
+      })
+      .catch(() => {
+        if (!cancelled) setSystemFontsLoaded(true);
+      })
+      .finally(() => {
+        if (!cancelled) setSystemFontsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    active,
+    activeFontChoice,
+    capabilities.desktopFeatures,
+    systemFontsLoaded,
+    systemFontsLoading,
+  ]);
 
   useEffect(() => {
     if (!active) return;
@@ -242,6 +352,26 @@ export const SettingsPanel = memo(function SettingsPanel({
       })),
     [t],
   );
+  const fontChoiceOptions = useMemo<Array<{ value: FontChoice; label: string }>>(
+    () => [
+      { value: "harmony", label: t("settings.fontChoice.harmony", { defaultValue: "鸿蒙黑体" }) },
+      { value: "system", label: t("settings.fontChoice.system", { defaultValue: "系统字体" }) },
+      { value: "serif", label: t("settings.fontChoice.serif", { defaultValue: "书卷宋体" }) },
+      { value: "custom", label: t("settings.fontChoice.custom", { defaultValue: "自定义" }) },
+    ],
+    [t],
+  );
+  const filteredSystemFonts = useMemo(() => {
+    if (systemFonts.length === 0) return [];
+    const q = customFontDraft.trim().toLowerCase();
+    // 若当前值已精确命中某本机字体（或含逗号字体栈），仍展示列表方便继续切换
+    const exactMatch = systemFonts.some((f) => f.toLowerCase() === q);
+    const list =
+      !q || q.includes(",") || exactMatch
+        ? systemFonts
+        : systemFonts.filter((f) => f.toLowerCase().includes(q));
+    return list.slice(0, 80);
+  }, [systemFonts, customFontDraft]);
 
   const currentPaperTexture = normalizePaperTexture(config.paperTexture);
   const hasCustomWallpaper = Boolean(config.backgroundImagePath);
@@ -952,6 +1082,137 @@ export const SettingsPanel = memo(function SettingsPanel({
             />
           </div>
 
+          <div className="space-y-1.5">
+            <label className="block text-[11px] font-body text-ink-faint">
+              {t("settings.fontChoice.label", { defaultValue: "正文与界面字体" })}
+            </label>
+            <SlidingButtonGroup
+              options={fontChoiceOptions}
+              value={activeFontChoice}
+              buttonClassName="h-7 flex-1 min-w-0 text-[11px] px-1.5 whitespace-nowrap"
+              onChange={(next) => {
+                applyFontConfig(next, customFontDraft);
+                onChange({ ...config, fontChoice: next });
+              }}
+            />
+            {activeFontChoice === "custom" && (
+              <div className="space-y-2 rounded-xl border border-paper-deep/35 bg-paper/55 p-2.5 mt-1.5">
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="text"
+                    value={customFontDraft}
+                    onChange={(event) => {
+                      const next = event.target.value;
+                      setCustomFontDraft(next);
+                      applyFontConfig("custom", next);
+                    }}
+                    onBlur={() => {
+                      const trimmed = customFontDraft.trim();
+                      if (trimmed !== (config.customFontFamily ?? "")) {
+                        onChange({ ...config, fontChoice: "custom", customFontFamily: trimmed });
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.currentTarget.blur();
+                      }
+                    }}
+                    placeholder={t("settings.fontChoice.customPlaceholder", {
+                      defaultValue: "输入或筛选本机字体名（支持逗号回退栈）",
+                    })}
+                    className="min-w-0 flex-1 h-7 px-2 rounded-lg bg-cloud/85 border border-paper-deep/45 text-[11px] text-ink outline-none focus:border-bamboo/60"
+                  />
+                  {customFontDraft && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomFontDraft("");
+                        applyFontConfig("custom", "");
+                      }}
+                      className="h-7 px-2 rounded-lg border border-paper-deep/40 text-[10.5px] text-ink-ghost hover:text-ink-soft cursor-pointer shrink-0"
+                      title="清空"
+                    >
+                      ×
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setCustomFontDraft("");
+                      applyFontConfig("harmony", "");
+                      onChange({ ...config, fontChoice: "harmony", customFontFamily: "" });
+                    }}
+                    className="h-7 px-2 rounded-lg border border-paper-deep/45 text-[10.5px] text-ink-faint hover:text-bamboo hover:border-bamboo/45 cursor-pointer shrink-0 whitespace-nowrap"
+                  >
+                    {t("settings.fontChoice.reset", { defaultValue: "恢复默认" })}
+                  </button>
+                </div>
+
+                <div
+                  className="rounded-lg bg-paper-warm/55 border border-paper-deep/25 px-2.5 py-1.5 text-[12px] text-ink-soft truncate"
+                  style={{ fontFamily: resolveFontStack("custom", customFontDraft) ?? undefined }}
+                >
+                  {t("settings.fontChoice.previewSample", {
+                    defaultValue: "素记 Suji · 山海皆可平 123456",
+                  })}
+                </div>
+
+                {capabilities.desktopFeatures && (
+                  <div className="max-h-32 overflow-y-auto scrollbar-hidden rounded-lg border border-paper-deep/30 bg-cloud/65 divide-y divide-paper-deep/20">
+                    {systemFontsLoading ? (
+                      <div className="px-2.5 py-2 text-[10.5px] text-ink-ghost">
+                        {t("settings.fontChoice.loadingFonts", {
+                          defaultValue: "正在读取本机字体…",
+                        })}
+                      </div>
+                    ) : filteredSystemFonts.length === 0 ? (
+                      <div className="px-2.5 py-2 text-[10.5px] text-ink-ghost">
+                        {t("settings.fontChoice.systemFontsEmpty", {
+                          defaultValue: "未找到匹配的本机字体，可直接输入字体名后回车应用",
+                        })}
+                      </div>
+                    ) : (
+                      filteredSystemFonts.map((fontName) => {
+                        const selected =
+                          customFontDraft.trim().toLowerCase() === fontName.toLowerCase();
+                        return (
+                          <button
+                            key={fontName}
+                            type="button"
+                            onClick={() => {
+                              setCustomFontDraft(fontName);
+                              applyFontConfig("custom", fontName);
+                              onChange({
+                                ...config,
+                                fontChoice: "custom",
+                                customFontFamily: fontName,
+                              });
+                            }}
+                            className={`w-full text-left px-2.5 py-1 text-[11px] flex items-center justify-between gap-2 transition-colors cursor-pointer ${
+                              selected
+                                ? "bg-bamboo-mist/85 text-bamboo font-medium"
+                                : "text-ink-soft hover:bg-paper-warm/70"
+                            }`}
+                            style={{ fontFamily: `"${fontName}", sans-serif` }}
+                          >
+                            <span className="truncate">{fontName}</span>
+                            {selected && <span className="text-[10px] shrink-0">✓</span>}
+                          </button>
+                        );
+                      })
+                    )}
+                  </div>
+                )}
+
+                <p className="text-[10px] leading-relaxed text-ink-ghost">
+                  {t("settings.fontChoice.customHint", {
+                    defaultValue: "作用于主窗口、置顶便签与阅读区（保留代码块等宽字体）。",
+                  })}
+                </p>
+              </div>
+            )}
+          </div>
+
           <RangeRow
             label={t("settings.fontSize.editor", { defaultValue: "正文字号" })}
             value={config.fontSize ?? 14}
@@ -1328,6 +1589,37 @@ export const SettingsPanel = memo(function SettingsPanel({
             )}
             {backupError && (
               <p className="text-[10.5px] leading-relaxed text-red-500 break-all">{backupError}</p>
+            )}
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-paper-deep/35 bg-paper/60 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[12px] font-medium text-ink-soft">
+                  {t("settings.storage.cleanTitle", { defaultValue: "清理全库未使用图片" })}
+                </h3>
+                <p className="text-[10px] leading-relaxed text-ink-ghost mt-0.5">
+                  {t("settings.storage.cleanDesc", {
+                    defaultValue: "扫描全部活跃笔记附件目录，安全清除正文已不再引用的残留图片。",
+                  })}
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={cleanBusy}
+                onClick={() => void handleCleanAllUnusedImages()}
+                className="h-8 px-3 rounded-lg border border-paper-deep/55 bg-cloud/80 text-ink-soft text-[11px] font-medium hover:text-bamboo hover:border-bamboo/45 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50 shrink-0 whitespace-nowrap"
+              >
+                {cleanBusy
+                  ? t("settings.storage.cleaning", { defaultValue: "扫描中…" })
+                  : t("settings.storage.cleanNow", { defaultValue: "立即清理" })}
+              </button>
+            </div>
+            {cleanMessage && (
+              <p className="text-[10.5px] leading-relaxed text-bamboo break-all">{cleanMessage}</p>
+            )}
+            {cleanError && (
+              <p className="text-[10.5px] leading-relaxed text-red-500 break-all">{cleanError}</p>
             )}
           </div>
 

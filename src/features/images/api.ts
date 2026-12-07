@@ -31,9 +31,7 @@ export async function saveImage(
         dataB64: toBase64(data),
       });
     } catch (fallbackError) {
-      throw new Error(
-        `图片保存失败（raw: ${String(rawError)}；base64: ${String(fallbackError)}）`,
-      );
+      throw new Error(`图片保存失败（raw: ${String(rawError)}；base64: ${String(fallbackError)}）`);
     }
   }
 }
@@ -48,4 +46,14 @@ export function getImagesBaseDir(): Promise<string> {
 
 export function cleanUnusedImages(noteId: string, content: string): Promise<string[]> {
   return invoke("images_clean_unused", { noteId, content });
+}
+
+export interface CleanAllUnusedImagesResult {
+  scannedNotes: number;
+  removedCount: number;
+  removedOrphanDirs: number;
+}
+
+export function cleanAllUnusedImages(): Promise<CleanAllUnusedImagesResult> {
+  return invoke("images_clean_all_unused");
 }

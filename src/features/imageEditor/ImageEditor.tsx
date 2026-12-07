@@ -30,23 +30,27 @@ import {
 } from "react-konva";
 import {
   DEFAULT_TOOL,
-  TOOL_ORDER,
   applyObjectSelection,
   canRedo,
   canUndo,
   commitHistory,
   createHistory,
   deleteSelected,
+  getOrderedTools,
+  incrementToolUsage,
   isDrawingTool,
+  loadToolUsage,
   marqueeSelect,
   nextStepNumber,
   redoHistory,
+  saveToolUsage,
   toolAfterDraw,
   toolAfterEscape,
   undoHistory,
   type EditorTool,
   type History,
   type Point,
+  type ToolUsageCounts,
 } from "./tools";
 
 export interface EditorObject {
@@ -154,7 +158,13 @@ function buildMosaicCanvas(
       sctx.save();
       sctx.translate(stageSize.width / 2 - rect.x, stageSize.height / 2 - rect.y);
       sctx.rotate((rotation * Math.PI) / 180);
-      sctx.drawImage(image, -drawSize.width / 2, -drawSize.height / 2, drawSize.width, drawSize.height);
+      sctx.drawImage(
+        image,
+        -drawSize.width / 2,
+        -drawSize.height / 2,
+        drawSize.width,
+        drawSize.height,
+      );
       sctx.restore();
 
       const tiny = document.createElement("canvas");
@@ -186,46 +196,109 @@ function ToolIcon({ tool }: { tool: EditorTool }) {
   switch (tool) {
     case "select":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <path d="M5 3l14 9-7 2-3 7z" />
         </svg>
       );
     case "brush":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <path d="M12 20h9" />
           <path d="M16.5 3.5a2.121 2.121 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
         </svg>
       );
     case "highlighter":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <path d="M9 11l-6 6v3h9l3-3" />
           <path d="M22 12l-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
         </svg>
       );
     case "arrow":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <line x1="5" y1="19" x2="19" y2="5" />
           <polyline points="10 5 19 5 19 14" />
         </svg>
       );
     case "rect":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <rect x="4" y="5" width="16" height="14" rx="2" />
         </svg>
       );
     case "ellipse":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <ellipse cx="12" cy="12" rx="9" ry="6.5" />
         </svg>
       );
     case "text":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2.2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <polyline points="4 7 4 4 20 4 20 7" />
           <line x1="9" y1="20" x2="15" y2="20" />
           <line x1="12" y1="4" x2="12" y2="20" />
@@ -233,14 +306,32 @@ function ToolIcon({ tool }: { tool: EditorTool }) {
       );
     case "step":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="2"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <circle cx="12" cy="12" r="9" />
           <path d="M11 9l1.5-1.5V16" />
         </svg>
       );
     case "mosaic":
       return (
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+        <svg
+          width="14"
+          height="14"
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+          strokeLinejoin="round"
+        >
           <rect x="3" y="3" width="6" height="6" fill="currentColor" opacity="0.7" />
           <rect x="9" y="9" width="6" height="6" fill="currentColor" opacity="0.7" />
           <rect x="15" y="3" width="6" height="6" fill="currentColor" opacity="0.35" />
@@ -259,6 +350,16 @@ export function ImageEditor({
   onRestoreOriginal,
 }: ImageEditorProps) {
   const [tool, setTool] = useState<EditorTool>(DEFAULT_TOOL);
+  const [toolUsage, setToolUsage] = useState<ToolUsageCounts>(() => loadToolUsage());
+  const orderedTools = useMemo(() => getOrderedTools(toolUsage), [toolUsage]);
+  const recordToolUsage = useCallback((usedTool: EditorTool) => {
+    if (usedTool === "select") return;
+    setToolUsage((prev) => {
+      const next = incrementToolUsage(prev, usedTool);
+      saveToolUsage(next);
+      return next;
+    });
+  }, []);
   const [keepToolLocked, setKeepToolLocked] = useState(false);
   const [history, setHistory] = useState<History<EditorObject[]>>(() =>
     createHistory(initialObjects),
@@ -362,6 +463,7 @@ export function ImageEditor({
           strokeWidth,
         };
         commitObjects([...objects, obj]);
+        recordToolUsage("text");
         // 默认放完文字立刻切回「选择」指针并选中该文字（方便直接拖移/缩放），
         // 仅在显式开启「连续」锁定时保持文字工具并清空选中，杜绝调节框与新建输入框同时弹出。
         if (keepToolLocked) {
@@ -375,7 +477,7 @@ export function ImageEditor({
       }
       setTextEdit(null);
     },
-    [textEdit, tool, keepToolLocked, objects, stroke, strokeWidth, commitObjects],
+    [textEdit, tool, keepToolLocked, objects, stroke, strokeWidth, commitObjects, recordToolUsage],
   );
 
   // 加载底图
@@ -552,9 +654,7 @@ export function ImageEditor({
   const handleColorChange = (nextHex: string) => {
     setStroke(nextHex);
     if (selected.size > 0) {
-      commitObjects(
-        objects.map((o) => (selected.has(o.id) ? { ...o, stroke: nextHex } : o)),
-      );
+      commitObjects(objects.map((o) => (selected.has(o.id) ? { ...o, stroke: nextHex } : o)));
     }
   };
 
@@ -638,6 +738,7 @@ export function ImageEditor({
         strokeWidth,
       };
       commitObjects([...objects, obj]);
+      recordToolUsage("step");
       setSelected(new Set());
       if (!keepToolLocked) {
         setTool(toolAfterDraw(tool));
@@ -708,11 +809,7 @@ export function ImageEditor({
           Math.abs(drawing.height ?? 0) > 4);
       if (valid) {
         let finalized = drawing;
-        if (
-          drawing.kind === "rect" ||
-          drawing.kind === "ellipse" ||
-          drawing.kind === "mosaic"
-        ) {
+        if (drawing.kind === "rect" || drawing.kind === "ellipse" || drawing.kind === "mosaic") {
           const norm = normalizeRect(
             drawing.x ?? 0,
             drawing.y ?? 0,
@@ -722,6 +819,7 @@ export function ImageEditor({
           finalized = { ...drawing, ...norm };
         }
         commitObjects([...objects, finalized]);
+        recordToolUsage(drawing.kind);
         setSelected(new Set());
       }
       setDrawing(null);
@@ -744,9 +842,7 @@ export function ImageEditor({
       const target = e.target as HTMLElement | null;
       if (
         target &&
-        (target.tagName === "INPUT" ||
-          target.tagName === "TEXTAREA" ||
-          target.isContentEditable)
+        (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.isContentEditable)
       ) {
         return;
       }
@@ -854,7 +950,7 @@ export function ImageEditor({
       {/* 顶部悬浮主工具栏 */}
       <div className="image-editor-topbar">
         <div className="image-editor-tools" role="toolbar" aria-label="标注工具">
-          {TOOL_ORDER.map((t) => (
+          {orderedTools.map((t) => (
             <button
               type="button"
               key={t}
@@ -885,7 +981,16 @@ export function ImageEditor({
               setSelected(new Set());
             }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M3 7v6h6" />
               <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
             </svg>
@@ -901,7 +1006,16 @@ export function ImageEditor({
               setSelected(new Set());
             }}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M21 7v6h-6" />
               <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
             </svg>
@@ -914,7 +1028,16 @@ export function ImageEditor({
             disabled={selected.size === 0}
             onClick={handleDeleteSelected}
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <polyline points="3 6 5 6 21 6" />
               <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
             </svg>
@@ -929,7 +1052,16 @@ export function ImageEditor({
             title={`顺时针旋转 90°（当前 ${rotation}°）`}
             aria-label="旋转90°"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8" />
               <path d="M21 3v5h-5" />
             </svg>
@@ -942,7 +1074,16 @@ export function ImageEditor({
             title="裁剪图片区域"
             aria-label="裁剪"
           >
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
               <path d="M6.13 1L6 16a2 2 0 0 0 2 2h15" />
               <path d="M1 6.13L16 6a2 2 0 0 1 2 2v15" />
             </svg>
@@ -973,7 +1114,8 @@ export function ImageEditor({
       {crop && cropRect && (
         <div className="image-editor-crop-banner">
           <span>
-            裁剪模式 · {Math.round(cropRect.width)} × {Math.round(cropRect.height)} px（拖动边框调整，点保存生效）
+            裁剪模式 · {Math.round(cropRect.width)} × {Math.round(cropRect.height)}{" "}
+            px（拖动边框调整，点保存生效）
           </span>
           <button type="button" onClick={() => setCrop(false)}>
             退出裁剪
@@ -1338,7 +1480,14 @@ export function ImageEditor({
             </Layer>
             {crop && cropRect && (
               <Layer ref={cropLayerRef}>
-                <Rect x={0} y={0} width={stageSize.width} height={cropRect.y} fill="rgba(0,0,0,0.45)" listening={false} />
+                <Rect
+                  x={0}
+                  y={0}
+                  width={stageSize.width}
+                  height={cropRect.y}
+                  fill="rgba(0,0,0,0.45)"
+                  listening={false}
+                />
                 <Rect
                   x={0}
                   y={cropRect.y + cropRect.height}
@@ -1347,7 +1496,14 @@ export function ImageEditor({
                   fill="rgba(0,0,0,0.45)"
                   listening={false}
                 />
-                <Rect x={0} y={cropRect.y} width={cropRect.x} height={cropRect.height} fill="rgba(0,0,0,0.45)" listening={false} />
+                <Rect
+                  x={0}
+                  y={cropRect.y}
+                  width={cropRect.x}
+                  height={cropRect.height}
+                  fill="rgba(0,0,0,0.45)"
+                  listening={false}
+                />
                 <Rect
                   x={cropRect.x + cropRect.width}
                   y={cropRect.y}
@@ -1368,11 +1524,20 @@ export function ImageEditor({
                   draggable
                   dragBoundFunc={(pos) => ({
                     x: Math.min(Math.max(0, pos.x), Math.max(0, stageSize.width - cropRect.width)),
-                    y: Math.min(Math.max(0, pos.y), Math.max(0, stageSize.height - cropRect.height)),
+                    y: Math.min(
+                      Math.max(0, pos.y),
+                      Math.max(0, stageSize.height - cropRect.height),
+                    ),
                   })}
                   onDragEnd={(e) => {
-                    const nx = Math.min(Math.max(0, e.target.x()), Math.max(0, stageSize.width - cropRect.width));
-                    const ny = Math.min(Math.max(0, e.target.y()), Math.max(0, stageSize.height - cropRect.height));
+                    const nx = Math.min(
+                      Math.max(0, e.target.x()),
+                      Math.max(0, stageSize.width - cropRect.width),
+                    );
+                    const ny = Math.min(
+                      Math.max(0, e.target.y()),
+                      Math.max(0, stageSize.height - cropRect.height),
+                    );
                     setCropRect((prev) => (prev ? { ...prev, x: nx, y: ny } : prev));
                   }}
                   onTransformEnd={() => {
@@ -1481,7 +1646,16 @@ export function ImageEditor({
           }
           aria-pressed={keepToolLocked}
         >
-          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round">
+          <svg
+            width="12"
+            height="12"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="2.1"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          >
             {keepToolLocked ? (
               <>
                 <rect x="5" y="11" width="14" height="10" rx="2" />
@@ -1548,17 +1722,12 @@ export function ImageEditor({
                 }}
               />
               <div className="image-editor-text-footer">
-                <label
-                  className="image-editor-text-toggle"
-                  onMouseDown={(e) => e.preventDefault()}
-                >
+                <label className="image-editor-text-toggle" onMouseDown={(e) => e.preventDefault()}>
                   <input
                     type="checkbox"
                     checked={textEdit.textBg}
                     onChange={(e) =>
-                      setTextEdit((prev) =>
-                        prev ? { ...prev, textBg: e.target.checked } : prev,
-                      )
+                      setTextEdit((prev) => (prev ? { ...prev, textBg: e.target.checked } : prev))
                     }
                   />
                   <span>底色卡片</span>

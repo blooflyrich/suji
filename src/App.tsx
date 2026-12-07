@@ -4,7 +4,12 @@ import { ContextMenuProvider } from "./components/ContextMenu";
 import { ToastContainer } from "./components/Toast";
 import { tabToIndentListener } from "indent-textarea";
 import { getConfig, syncConfigCache } from "./features/settings/api";
-import { applyLiquidGlassCards, applyTheme, watchSystemTheme } from "./features/settings/theme";
+import {
+  applyFontConfig,
+  applyLiquidGlassCards,
+  applyTheme,
+  watchSystemTheme,
+} from "./features/settings/theme";
 import type { AppConfig, ThemeOption } from "./features/settings/types";
 import { getInitialRoute } from "./features/windows/windowRoutes";
 import { syncLanguage } from "./locales";
@@ -29,6 +34,7 @@ function App() {
         const theme = (config.theme || "system") as ThemeOption;
         applyTheme(theme, config.paperTheme, config.paperTexture);
         applyLiquidGlassCards(Boolean(config.liquidGlassCards));
+        applyFontConfig(config.fontChoice, config.customFontFamily);
         cleanup = watchSystemTheme(theme, config.paperTheme);
         document.documentElement.style.setProperty(
           "--tab-indent-size",
@@ -47,6 +53,7 @@ function App() {
       const theme = (event.payload.theme || "system") as ThemeOption;
       applyTheme(theme, event.payload.paperTheme, event.payload.paperTexture);
       applyLiquidGlassCards(Boolean(event.payload.liquidGlassCards));
+      applyFontConfig(event.payload.fontChoice, event.payload.customFontFamily);
       themeCleanup();
       themeCleanup = watchSystemTheme(theme, event.payload.paperTheme);
       document.documentElement.style.setProperty(

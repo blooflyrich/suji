@@ -34,6 +34,60 @@ export const TOOL_ORDER: readonly EditorTool[] = [
   "mosaic",
 ] as const;
 
+export const TOOL_USAGE_STORAGE_KEY = "suji_image_editor_tool_usage_v1";
+
+export type ToolUsageCounts = Partial<Record<Exclude<EditorTool, "select">, number>>;
+
+/** 返回按使用频率降序排列的工具顺序：「选择」永远排第 1，其余同频次保持默认顺序。 */
+export function getOrderedTools(usage: ToolUsageCounts): EditorTool[] {
+  const drawingTools = TOOL_ORDER.filter((t): t is Exclude<EditorTool, "select"> => t !== "select");
+  const defaultRank = new Map<EditorTool, number>(TOOL_ORDER.map((t, idx) => [t, idx]));
+  drawingTools.sort((a, b) => {
+    const ca = Math.max(0, Number(usage[a]) || 0);
+    const cb = Math.max(0, Number(usage[b]) || 0);
+    if (cb !== ca) return cb - ca;
+    return (defaultRank.get(a) ?? 0) - (defaultRank.get(b) ?? 0);
+  });
+  return ["select", ...drawingTools];
+}
+
+/** 仅在实际完成一次绘制/放置时累加绘制工具频次；忽略「选择」。 */
+export function incrementToolUsage(usage: ToolUsageCounts, tool: EditorTool): ToolUsageCounts {
+  if (tool === "select") return usage;
+  const prev = Math.max(0, Number(usage[tool]) || 0);
+  return { ...usage, [tool]: prev + 1 };
+}
+
+export function loadToolUsage(): ToolUsageCounts {
+  try {
+    if (typeof localStorage === "undefined") return {};
+    const raw = localStorage.getItem(TOOL_USAGE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const clean: ToolUsageCounts = {};
+    for (const tool of TOOL_ORDER) {
+      if (tool === "select") continue;
+      const val = (parsed as Record<string, unknown>)[tool];
+      if (typeof val === "number" && Number.isFinite(val) && val > 0) {
+        clean[tool] = Math.floor(val);
+      }
+    }
+    return clean;
+  } catch {
+    return {};
+  }
+}
+
+export function saveToolUsage(usage: ToolUsageCounts): void {
+  try {
+    if (typeof localStorage === "undefined") return;
+    localStorage.setItem(TOOL_USAGE_STORAGE_KEY, JSON.stringify(usage));
+  } catch {
+    // 无痕或受限环境下忽略 localStorage 异常
+  }
+}
+
 /** 计算下一个自动递增的序号标数字（取已有最大序号 + 1）。 */
 export function nextStepNumber(existingNumbers: readonly number[]): number {
   let max = 0;
@@ -80,10 +134,7 @@ export function toolAfterEscape(_tool: EditorTool): EditorTool {
 }
 
 /** Delete/Backspace：从选中集合删除对象，返回剩余对象 id 列表。 */
-export function deleteSelected(
-  allIds: readonly string[],
-  selected: ReadonlySet<string>,
-): string[] {
+export function deleteSelected(allIds: readonly string[], selected: ReadonlySet<string>): string[] {
   return allIds.filter((id) => !selected.has(id));
 }
 
