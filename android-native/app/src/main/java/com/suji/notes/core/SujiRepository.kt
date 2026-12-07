@@ -386,6 +386,19 @@ class SujiRepository(private val appContext: Context) {
             }
         }
 
+    suspend fun cleanAllUnusedImages(): Result<CleanAllUnusedImagesResult> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            decodeEnvelope(
+                SujiBridge.nativeImagesCleanAllUnused(),
+                CleanAllUnusedImagesResult.serializer()
+            ).onSuccess { res ->
+                if (res.removedCount > 0 || res.removedOrphanDirs > 0) {
+                    mediaResolver.clear()
+                }
+            }
+        }
+
     suspend fun saveAudioBytes(noteId: String, extension: String, bytes: ByteArray): Result<String> =
         withContext(Dispatchers.IO) {
             ensureInitialized()

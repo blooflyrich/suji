@@ -90,6 +90,7 @@ object SujiBridge {
     external fun nativeImagesSaveBytes(noteId: String, extension: String, data: ByteArray): String
     external fun nativeImagesSaveFromPath(noteId: String, filePath: String): String
     external fun nativeImagesCleanUnused(noteId: String, content: String): String
+    external fun nativeImagesCleanAllUnused(): String
 
     external fun nativeAudioSaveBytes(noteId: String, extension: String, data: ByteArray): String
     external fun nativeAudioSaveFromPath(noteId: String, filePath: String): String

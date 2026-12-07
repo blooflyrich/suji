@@ -1,5 +1,6 @@
 package com.suji.notes
 
+import com.suji.notes.core.CleanAllUnusedImagesResult
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.SyncSettings
 import com.suji.notes.ui.settings.SettingsSystemHelper
@@ -167,5 +168,22 @@ class Stage4ASettingsTrashAboutTests {
         assertFalse(isScrollSettleGuarded(isScrollInProgress = false, nowUptimeMs = 5000L, lastScrollEndUptimeMs = 0L))
         assertTrue(isScrollSettleGuarded(isScrollInProgress = false, nowUptimeMs = 5100L, lastScrollEndUptimeMs = 5000L))
         assertFalse(isScrollSettleGuarded(isScrollInProgress = false, nowUptimeMs = 5150L, lastScrollEndUptimeMs = 5000L))
+    }
+
+    @Test
+    fun cleanAllUnusedImagesResultDecodesRustCamelCaseAndDefaults() {
+        val json = Json { ignoreUnknownKeys = true }
+        val decoded = json.decodeFromString(
+            CleanAllUnusedImagesResult.serializer(),
+            """{"scannedNotes":18,"removedCount":5,"removedOrphanDirs":2}"""
+        )
+        assertEquals(18, decoded.scannedNotes)
+        assertEquals(5, decoded.removedCount)
+        assertEquals(2, decoded.removedOrphanDirs)
+
+        val empty = json.decodeFromString(CleanAllUnusedImagesResult.serializer(), """{}""")
+        assertEquals(0, empty.scannedNotes)
+        assertEquals(0, empty.removedCount)
+        assertEquals(0, empty.removedOrphanDirs)
     }
 }

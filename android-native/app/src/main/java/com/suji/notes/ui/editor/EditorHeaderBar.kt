@@ -46,7 +46,6 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -137,57 +136,15 @@ fun EditorMetaHeader(
             }
         )
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            FlowRow(
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                itemVerticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = formatUpdatedDateTime(updatedAt),
-                    style = sujiTightTextStyle(FontFamily.Monospace, 10.5.sp, 14.sp, colors.inkGhost),
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text("·", style = sujiTightTextStyle(fontFamily, 10.sp, 12.sp, colors.inkGhost.copy(alpha = 0.5f)))
-                EditorWordCountText(readWordCount = readWordCount, color = colors.inkGhost)
-                if (category.isNotBlank()) {
-                    Text("·", style = sujiTightTextStyle(fontFamily, 10.sp, 12.sp, colors.inkGhost.copy(alpha = 0.5f)))
-                    Text(
-                        text = category.substringAfterLast('/'),
-                        style = sujiTightTextStyle(fontFamily, 10.5.sp, 14.sp, colors.inkFaint),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-                if (pinned) {
-                    Row(
-                        modifier = Modifier
-                            .height(19.dp)
-                            .clip(RoundedCornerShape(50))
-                            .background(colors.accentMist.copy(alpha = 0.85f))
-                            .clickable(onClick = onTogglePin)
-                            .padding(horizontal = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Icon(Icons.Rounded.PushPin, null, tint = colors.accent, modifier = Modifier.size(10.dp))
-                        Text(
-                            text = "已置顶",
-                            style = sujiTightTextStyle(fontFamily, 9.5.sp, 12.sp, colors.accent, FontWeight.Medium),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                }
-            }
-            NotePrivacyPill(privacy = privacy, onClick = onOpenPrivacySheet)
-        }
+        EditorMetaInfoRow(
+            updatedAt = updatedAt,
+            readWordCount = readWordCount,
+            category = category,
+            pinned = pinned,
+            privacy = privacy,
+            onTogglePin = onTogglePin,
+            onOpenPrivacySheet = onOpenPrivacySheet
+        )
 
         NoteTagBar(
             tags = tags,
@@ -211,10 +168,86 @@ fun EditorMetaHeader(
 }
 
 @Composable
+private fun EditorMetaInfoRow(
+    updatedAt: String,
+    readWordCount: () -> Int,
+    category: String,
+    pinned: Boolean,
+    privacy: String,
+    onTogglePin: () -> Unit,
+    onOpenPrivacySheet: () -> Unit
+) {
+    val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FlowRow(
+            modifier = Modifier.weight(1f),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
+            itemVerticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = formatUpdatedDateTime(updatedAt),
+                style = sujiTightTextStyle(fontFamily, 11.sp, 11.sp, colors.inkGhost).copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = "·",
+                style = sujiTightTextStyle(fontFamily, 11.sp, 11.sp, colors.inkGhost.copy(alpha = 0.55f)),
+                maxLines = 1,
+                softWrap = false
+            )
+            EditorWordCountText(readWordCount = readWordCount, color = colors.inkGhost)
+            if (category.isNotBlank()) {
+                Text(
+                    text = "·",
+                    style = sujiTightTextStyle(fontFamily, 11.sp, 11.sp, colors.inkGhost.copy(alpha = 0.55f)),
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = category.substringAfterLast('/'),
+                    style = sujiTightTextStyle(fontFamily, 11.sp, 11.sp, colors.inkFaint),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (pinned) {
+                Row(
+                    modifier = Modifier
+                        .height(19.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.accentMist.copy(alpha = 0.85f))
+                        .clickable(onClick = onTogglePin)
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(Icons.Rounded.PushPin, null, tint = colors.accent, modifier = Modifier.size(10.dp))
+                    Text(
+                        text = "已置顶",
+                        style = sujiTightTextStyle(fontFamily, 10.sp, 10.sp, colors.accent, FontWeight.Medium),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+        NotePrivacyPill(privacy = privacy, onClick = onOpenPrivacySheet)
+    }
+}
+
+@Composable
 private fun EditorWordCountText(readWordCount: () -> Int, color: Color) {
+    val fontFamily = LocalSujiFontFamily.current
     Text(
         text = sujiString(R.string.tr_common_word_count, readWordCount()),
-        style = sujiTightTextStyle(FontFamily.Monospace, 10.5.sp, 14.sp, color),
+        style = sujiTightTextStyle(fontFamily, 11.sp, 11.sp, color).copy(fontFeatureSettings = "tnum"),
         maxLines = 1,
         softWrap = false
     )
@@ -267,7 +300,7 @@ private fun NotePrivacyPill(privacy: String, onClick: () -> Unit) {
         Icon(icon, null, tint = fg, modifier = Modifier.size(11.dp))
         Text(
             text = label,
-            style = sujiTightTextStyle(fontFamily, 10.5.sp, 13.sp, fg, FontWeight.Medium),
+            style = sujiTightTextStyle(fontFamily, 10.5.sp, 10.5.sp, fg, FontWeight.Medium),
             maxLines = 1,
             softWrap = false
         )

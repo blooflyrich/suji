@@ -26,7 +26,8 @@ import java.util.UUID
 
 data class UnusedImageCleanResult(
     val scannedNotes: Int,
-    val removedCount: Int
+    val removedCount: Int,
+    val removedOrphanDirs: Int = 0
 )
 
 sealed interface UpdateCheckResult {
@@ -207,19 +208,12 @@ object SettingsSystemHelper {
     }
 
     suspend fun cleanAllNotesUnusedImages(repo: SujiRepository): Result<UnusedImageCleanResult> =
-        withContext(Dispatchers.IO) {
-            runCatching {
-                val notes = repo.listNotes().getOrThrow()
-                var removedTotal = 0
-                for (meta in notes) {
-                    val imgDir = File(File(repo.dataDirPath, "images"), meta.id)
-                    if (!imgDir.isDirectory) continue
-                    val full = repo.getNote(meta.id).getOrNull() ?: continue
-                    val removed = repo.cleanUnusedImages(meta.id, full.content).getOrDefault(0)
-                    removedTotal += removed
-                }
-                UnusedImageCleanResult(scannedNotes = notes.size, removedCount = removedTotal)
-            }
+        repo.cleanAllUnusedImages().map { res ->
+            UnusedImageCleanResult(
+                scannedNotes = res.scannedNotes,
+                removedCount = res.removedCount,
+                removedOrphanDirs = res.removedOrphanDirs
+            )
         }
 
     fun formatByteSize(bytes: Long): String {

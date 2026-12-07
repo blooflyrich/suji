@@ -8,6 +8,7 @@ import com.suji.notes.ui.media.AnnotatorHistory
 import com.suji.notes.ui.media.AnnotatorObject
 import com.suji.notes.ui.media.AnnotatorSpec
 import com.suji.notes.ui.media.AnnotatorTool
+import com.suji.notes.ui.media.AnnotatorToolOrder
 import com.suji.notes.ui.media.NormalizedPoint
 import com.suji.notes.ui.media.SujiMediaExporter
 import com.suji.notes.ui.media.computeLightboxDismissProgress
@@ -143,6 +144,81 @@ class Stage4BMediaAndPosterTests {
         assertEquals("photo.png", AnnotatorSpec.basenameForImageRef("images/noteA/photo.png"))
         assertTrue(AnnotatorSpec.isLightColor(0xFFFFFFFF.toInt()))
         assertFalse(AnnotatorSpec.isLightColor(0xFF1F2421.toInt()))
+    }
+
+    @Test
+    fun annotatorToolOrderKeepsSelectFirstSortsByUsageAndPreservesTieOrder() {
+        assertEquals(AnnotatorTool.entries, AnnotatorToolOrder.orderedTools(emptyMap()))
+
+        // 「选择」即使传入极大计数也始终固定第 1 位，且 incrementUsage 对其为无操作
+        val afterSelect = AnnotatorToolOrder.incrementUsage(emptyMap(), AnnotatorTool.SELECT)
+        assertTrue(afterSelect.isEmpty())
+        val forcedSelectOrder = AnnotatorToolOrder.orderedTools(
+            mapOf(AnnotatorTool.SELECT to 999, AnnotatorTool.MOSAIC to 1)
+        )
+        assertEquals(
+            listOf(
+                AnnotatorTool.SELECT,
+                AnnotatorTool.MOSAIC,
+                AnnotatorTool.BRUSH,
+                AnnotatorTool.HIGHLIGHTER,
+                AnnotatorTool.ARROW,
+                AnnotatorTool.RECT,
+                AnnotatorTool.ELLIPSE,
+                AnnotatorTool.TEXT,
+                AnnotatorTool.STEP
+            ),
+            forcedSelectOrder
+        )
+
+        // 累加多次 + 同频严格保留默认顺序（ARROW 在 TEXT 之前）
+        var usage = emptyMap<AnnotatorTool, Int>()
+        usage = AnnotatorToolOrder.incrementUsage(usage, AnnotatorTool.TEXT)
+        usage = AnnotatorToolOrder.incrementUsage(usage, AnnotatorTool.TEXT)
+        usage = AnnotatorToolOrder.incrementUsage(usage, AnnotatorTool.ARROW)
+        usage = AnnotatorToolOrder.incrementUsage(usage, AnnotatorTool.ARROW)
+        usage = AnnotatorToolOrder.incrementUsage(usage, AnnotatorTool.STEP)
+        usage = AnnotatorToolOrder.incrementUsage(usage, AnnotatorTool.STEP)
+        usage = AnnotatorToolOrder.incrementUsage(usage, AnnotatorTool.STEP)
+        assertEquals(
+            listOf(
+                AnnotatorTool.SELECT,
+                AnnotatorTool.STEP,
+                AnnotatorTool.ARROW,
+                AnnotatorTool.TEXT,
+                AnnotatorTool.BRUSH,
+                AnnotatorTool.HIGHLIGHTER,
+                AnnotatorTool.RECT,
+                AnnotatorTool.ELLIPSE,
+                AnnotatorTool.MOSAIC
+            ),
+            AnnotatorToolOrder.orderedTools(usage)
+        )
+
+        // 负数归一化与 Int.MAX_VALUE 防溢出
+        val edge = AnnotatorToolOrder.orderedTools(
+            mapOf(AnnotatorTool.RECT to -3, AnnotatorTool.MOSAIC to Int.MAX_VALUE)
+        )
+        assertEquals(AnnotatorTool.MOSAIC, edge[1])
+        assertEquals(AnnotatorTool.entries.drop(1).filter { it != AnnotatorTool.MOSAIC }, edge.drop(2))
+        assertEquals(
+            Int.MAX_VALUE,
+            AnnotatorToolOrder.incrementUsage(mapOf(AnnotatorTool.MOSAIC to Int.MAX_VALUE), AnnotatorTool.MOSAIC)[AnnotatorTool.MOSAIC]
+        )
+
+        // SharedPreferences 原始键值对过滤（忽略 select、0/负数、非法值与未知键）
+        val parsed = AnnotatorToolOrder.parseRawCounts(
+            mapOf(
+                "tool_usage_select" to 50,
+                "tool_usage_brush" to 4L,
+                "tool_usage_step" to 2,
+                "tool_usage_rect" to 0,
+                "tool_usage_ellipse" to -5,
+                "tool_usage_text" to "bad",
+                "tool_usage_unknown" to 10
+            )
+        )
+        assertEquals(mapOf(AnnotatorTool.BRUSH to 4, AnnotatorTool.STEP to 2), parsed)
     }
 
     @Test

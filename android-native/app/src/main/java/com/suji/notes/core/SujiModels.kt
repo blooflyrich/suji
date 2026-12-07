@@ -81,6 +81,13 @@ data class TagMutationResult(
 )
 
 @Serializable
+data class CleanAllUnusedImagesResult(
+    val scannedNotes: Int = 0,
+    val removedCount: Int = 0,
+    val removedOrphanDirs: Int = 0
+)
+
+@Serializable
 data class AppConfig(
     val locale: String = "zh-CN",
     val dataDir: String? = null,

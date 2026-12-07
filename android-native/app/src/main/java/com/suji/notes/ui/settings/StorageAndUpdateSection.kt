@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.BuildConfig
 import com.suji.notes.R
+import com.suji.notes.core.LocalSujiResources
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiPill
@@ -47,6 +48,7 @@ fun StorageAndUpdateSection(
     onToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val localizedRes = LocalSujiResources.current ?: context.resources
     val colors = LocalSujiColors.current
     val scope = rememberCoroutineScope()
 
@@ -120,17 +122,32 @@ fun StorageAndUpdateSection(
                     scope.launch {
                         SettingsSystemHelper.cleanAllNotesUnusedImages(repo)
                             .onSuccess { res ->
-                                val msg = if (res.removedCount > 0) {
-                                    "已扫描 ${res.scannedNotes} 篇笔记，安全清理 ${res.removedCount} 张未使用图片"
-                                } else {
-                                    "已扫描 ${res.scannedNotes} 篇笔记，没有需要清理的图片"
+                                val msg = when {
+                                    res.removedOrphanDirs > 0 -> localizedRes.getString(
+                                        R.string.tr_settings_storage_clean_result_with_orphans,
+                                        res.scannedNotes.toString(),
+                                        res.removedCount.toString(),
+                                        res.removedOrphanDirs.toString()
+                                    )
+                                    res.removedCount > 0 -> localizedRes.getString(
+                                        R.string.tr_settings_storage_clean_result,
+                                        res.scannedNotes.toString(),
+                                        res.removedCount.toString()
+                                    )
+                                    else -> localizedRes.getString(
+                                        R.string.tr_settings_storage_clean_none,
+                                        res.scannedNotes.toString()
+                                    )
                                 }
                                 cleanStatus = msg
                                 onToast(msg)
-                                if (res.removedCount > 0) onNotesChanged()
+                                if (res.removedCount > 0 || res.removedOrphanDirs > 0) onNotesChanged()
                             }
                             .onFailure { err ->
-                                val msg = "清理图片失败：${err.message ?: "未知错误"}"
+                                val msg = localizedRes.getString(
+                                    R.string.tr_settings_storage_clean_failed,
+                                    err.message ?: "unknown"
+                                )
                                 cleanStatus = msg
                                 onToast(msg)
                             }

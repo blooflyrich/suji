@@ -1,5 +1,6 @@
 package com.suji.notes.ui.media
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -189,23 +192,18 @@ internal fun AnnotatorHintStrip(
 
 @Composable
 internal fun AnnotatorBottomToolbar(
-    activeTool: AnnotatorTool, activeColorArgb: Int, widthIndex: Int, keepLocked: Boolean,
-    onSelectTool: (AnnotatorTool) -> Unit, onSelectColor: (Int) -> Unit,
-    onSelectWidthIndex: (Int) -> Unit, onToggleLock: () -> Unit
+    activeTool: AnnotatorTool,
+    activeColorArgb: Int,
+    widthIndex: Int,
+    keepLocked: Boolean,
+    orderedTools: List<AnnotatorTool> = AnnotatorToolOrder.DEFAULT_ORDER,
+    onSelectTool: (AnnotatorTool) -> Unit,
+    onSelectColor: (Int) -> Unit,
+    onSelectWidthIndex: (Int) -> Unit,
+    onToggleLock: () -> Unit
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
-    val tools = listOf(
-        Triple(AnnotatorTool.SELECT, Icons.Rounded.NearMe, sujiString(R.string.tr_annotator_tool_select)),
-        Triple(AnnotatorTool.BRUSH, Icons.Rounded.Brush, sujiString(R.string.tr_annotator_tool_brush)),
-        Triple(AnnotatorTool.HIGHLIGHTER, Icons.Rounded.Draw, sujiString(R.string.tr_annotator_tool_highlighter)),
-        Triple(AnnotatorTool.ARROW, Icons.Rounded.NorthEast, sujiString(R.string.tr_annotator_tool_arrow)),
-        Triple(AnnotatorTool.RECT, Icons.Rounded.CropSquare, sujiString(R.string.tr_annotator_tool_rect)),
-        Triple(AnnotatorTool.ELLIPSE, Icons.Rounded.RadioButtonUnchecked, sujiString(R.string.tr_annotator_tool_ellipse)),
-        Triple(AnnotatorTool.TEXT, Icons.Rounded.Title, sujiString(R.string.tr_annotator_tool_text)),
-        Triple(AnnotatorTool.STEP, Icons.Rounded.FormatListNumbered, sujiString(R.string.tr_annotator_tool_step)),
-        Triple(AnnotatorTool.MOSAIC, Icons.Rounded.GridOn, sujiString(R.string.tr_annotator_tool_mosaic))
-    )
     Column(
         modifier = Modifier.fillMaxWidth().background(StudioBarBg).navigationBarsPadding().padding(horizontal = 12.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(9.dp)
@@ -239,22 +237,54 @@ internal fun AnnotatorBottomToolbar(
                 Text(sujiString(R.string.tr_annotator_continuous_lock), style = sujiTightTextStyle(fontFamily, 11.sp, 13.sp, Color.White, if (keepLocked) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1, softWrap = false)
             }
         }
-        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            for ((tool, icon, label) in tools) {
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(orderedTools, key = { it.name }) { tool ->
+                val (icon, labelRes) = annotatorToolUiSpec(tool)
                 val sel = tool == activeTool
                 Row(
-                    modifier = Modifier.height(33.dp).clip(RoundedCornerShape(50))
+                    modifier = Modifier
+                        .animateItem()
+                        .height(33.dp)
+                        .clip(RoundedCornerShape(50))
                         .background(if (sel) colors.accent else Color.White.copy(alpha = 0.09f))
-                        .clickable { onSelectTool(tool) }.padding(horizontal = 11.dp),
+                        .clickable { onSelectTool(tool) }
+                        .padding(horizontal = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Icon(icon, null, tint = Color.White, modifier = Modifier.size(14.5.dp))
-                    Text(label, style = sujiTightTextStyle(fontFamily, 11.5.sp, 14.sp, if (sel) Color.White else Color.White.copy(alpha = 0.82f), if (sel) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1, softWrap = false)
+                    Text(
+                        text = sujiString(labelRes),
+                        style = sujiTightTextStyle(
+                            fontFamily,
+                            11.5.sp,
+                            14.sp,
+                            if (sel) Color.White else Color.White.copy(alpha = 0.82f),
+                            if (sel) FontWeight.SemiBold else FontWeight.Normal
+                        ),
+                        maxLines = 1,
+                        softWrap = false
+                    )
                 }
             }
         }
     }
+}
+
+private fun annotatorToolUiSpec(tool: AnnotatorTool): Pair<ImageVector, Int> = when (tool) {
+    AnnotatorTool.SELECT -> Icons.Rounded.NearMe to R.string.tr_annotator_tool_select
+    AnnotatorTool.BRUSH -> Icons.Rounded.Brush to R.string.tr_annotator_tool_brush
+    AnnotatorTool.HIGHLIGHTER -> Icons.Rounded.Draw to R.string.tr_annotator_tool_highlighter
+    AnnotatorTool.ARROW -> Icons.Rounded.NorthEast to R.string.tr_annotator_tool_arrow
+    AnnotatorTool.RECT -> Icons.Rounded.CropSquare to R.string.tr_annotator_tool_rect
+    AnnotatorTool.ELLIPSE -> Icons.Rounded.RadioButtonUnchecked to R.string.tr_annotator_tool_ellipse
+    AnnotatorTool.TEXT -> Icons.Rounded.Title to R.string.tr_annotator_tool_text
+    AnnotatorTool.STEP -> Icons.Rounded.FormatListNumbered to R.string.tr_annotator_tool_step
+    AnnotatorTool.MOSAIC -> Icons.Rounded.GridOn to R.string.tr_annotator_tool_mosaic
 }
 
 /** 1:1 v3.2.2 多行文字批注弹窗（内置「底色卡片」开关，默认开启）。 */

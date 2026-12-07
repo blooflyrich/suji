@@ -1,5 +1,6 @@
 package com.suji.notes.ui.media
 
+import android.content.Context
 import android.graphics.Bitmap
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -28,6 +29,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.suji.notes.R
 import com.suji.notes.core.SujiRepository
@@ -62,6 +64,7 @@ internal interface AnnotatorPersistenceBackend {
 @Stable
 internal class AnnotatorSessionState(
     val sourceFile: File,
+    private val appContext: Context,
     private val backend: AnnotatorPersistenceBackend,
     private val scope: CoroutineScope,
     private val msgs: AnnotatorToastStrings,
@@ -76,6 +79,7 @@ internal class AnnotatorSessionState(
     var history by mutableStateOf(AnnotatorHistory())
     var selectedId by mutableStateOf<String?>(null)
     var activeTool by mutableStateOf(AnnotatorSpec.DEFAULT_TOOL)
+    var toolUsage by mutableStateOf<Map<AnnotatorTool, Int>>(emptyMap())
     var keepLocked by mutableStateOf(false)
     var activeColorArgb by mutableIntStateOf(AnnotatorSpec.PALETTE_ARGB.first())
     var widthIndex by mutableIntStateOf(1)
@@ -91,6 +95,7 @@ internal class AnnotatorSessionState(
 
     suspend fun loadInitial() {
         loading = true
+        toolUsage = withContext(Dispatchers.IO) { AnnotatorToolOrder.loadFromPrefs(appContext) }
         val bmp = AnnotatorBitmapIo.decodeBitmapWithExif(sourceFile)
         if (bmp == null) { onToast(msgs.loadFailed); onDismiss(); return }
         baseBitmap = bmp
@@ -185,6 +190,22 @@ internal class AnnotatorSessionState(
         history = history.commit(history.present.map { if (it.id == sid) it.copy(widthFraction = wf) else it })
     }
 
+    fun recordToolUsage(tool: AnnotatorTool) {
+        if (!tool.isDrawingTool) return
+        val next = AnnotatorToolOrder.incrementUsage(toolUsage, tool)
+        toolUsage = next
+        val nextCount = next[tool] ?: return
+        AnnotatorToolOrder.saveToolCount(appContext, tool, nextCount)
+    }
+
+    fun addNewObject(created: AnnotatorObject) {
+        history = history.push(created)
+        recordToolUsage(created.tool)
+        val nextTool = AnnotatorSpec.toolAfterDraw(activeTool, keepLocked)
+        activeTool = nextTool
+        selectedId = if (nextTool == AnnotatorTool.SELECT) created.id else null
+    }
+
     fun confirmTextEdit(text: String, textBg: Boolean) {
         val req = textEditReq ?: return
         textEditReq = null
@@ -202,6 +223,7 @@ internal class AnnotatorSessionState(
                 points = listOf(req.anchor), text = text, textBg = textBg
             )
             history = history.push(obj)
+            recordToolUsage(AnnotatorTool.TEXT)
             if (keepLocked) selectedId = null else { selectedId = obj.id; activeTool = AnnotatorTool.SELECT }
         } else if (!keepLocked) {
             activeTool = AnnotatorTool.SELECT
@@ -306,6 +328,7 @@ private fun ImageAnnotatorStudioBody(
     onDismiss: () -> Unit,
     onToast: (String) -> Unit
 ) {
+    val appContext = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
     val msgs = AnnotatorToastStrings(
         loadFailed = sujiString(R.string.tr_annotator_load_failed),
@@ -315,8 +338,9 @@ private fun ImageAnnotatorStudioBody(
         restoreFailed = sujiString(R.string.tr_annotator_restore_failed)
     )
     val s = remember(sessionKey) {
-        AnnotatorSessionState(sourceFile, backend, scope, msgs, onSavedResult, onDismiss, onToast)
+        AnnotatorSessionState(sourceFile, appContext, backend, scope, msgs, onSavedResult, onDismiss, onToast)
     }
+    val orderedTools = remember(s.toolUsage) { AnnotatorToolOrder.orderedTools(s.toolUsage) }
 
     LaunchedEffect(s) { s.loadInitial() }
     DisposableEffect(s) { onDispose { s.dispose() } }
@@ -360,12 +384,7 @@ private fun ImageAnnotatorStudioBody(
                     cropActive = s.cropActive, readCropRect = { s.cropRect }, readViewport = { s.viewport },
                     onViewportChange = { s.viewport = it }, onSelectObject = { s.selectedId = it },
                     onCommitObjects = { next, sel -> s.history = s.history.commit(next); s.selectedId = sel },
-                    onAddNewObject = { created ->
-                        s.history = s.history.push(created)
-                        val nextTool = AnnotatorSpec.toolAfterDraw(s.activeTool, s.keepLocked)
-                        s.activeTool = nextTool
-                        s.selectedId = if (nextTool == AnnotatorTool.SELECT) created.id else null
-                    },
+                    onAddNewObject = s::addNewObject,
                     onCropRectChange = { s.cropRect = it },
                     onRequestTextEdit = { s.textEditReq = it }
                 )
@@ -373,6 +392,7 @@ private fun ImageAnnotatorStudioBody(
         }
         AnnotatorBottomToolbar(
             activeTool = s.activeTool, activeColorArgb = s.activeColorArgb, widthIndex = s.widthIndex, keepLocked = s.keepLocked,
+            orderedTools = orderedTools,
             onSelectTool = { t -> s.cropActive = false; if (t != AnnotatorTool.SELECT) s.selectedId = null; s.activeTool = t },
             onSelectColor = s::applyColor,
             onSelectWidthIndex = s::applyWidthIndex,
