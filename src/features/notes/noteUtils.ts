@@ -127,8 +127,7 @@ export function countNoteChars(content: string): number {
 export function extractAllImageSrcs(content: string): string[] {
   if (!content) return [];
   const results: string[] = [];
-  const tokenRe =
-    /!\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)|<img\b[^>]*>/giu;
+  const tokenRe = /!\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)|<img\b[^>]*>/giu;
   const attrRe =
     /(?:^|\s)(data-floral-src|data-floral-image|src)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/giu;
 
@@ -148,10 +147,7 @@ export function extractAllImageSrcs(content: string): string[] {
         if (val && !attrs.has(key)) attrs.set(key, val);
       }
       raw =
-        attrs.get("data-floral-src") ??
-        attrs.get("data-floral-image") ??
-        attrs.get("src") ??
-        "";
+        attrs.get("data-floral-src") ?? attrs.get("data-floral-image") ?? attrs.get("src") ?? "";
     }
     if (!raw) continue;
     const lower = raw.toLowerCase();
@@ -170,11 +166,91 @@ export function extractAllImageSrcs(content: string): string[] {
   return results;
 }
 
+export const LEADING_COVER_CHAR_LIMIT = 30;
+export const TALL_PORTRAIT_COVER_ASPECT = 0.72;
+
+export function isTallPortraitAspect(aspect: number | null | undefined): boolean {
+  return (
+    typeof aspect === "number" &&
+    Number.isFinite(aspect) &&
+    aspect > 0 &&
+    aspect < TALL_PORTRAIT_COVER_ASPECT
+  );
+}
+
+const LEADING_IMG_TOKEN_RE = /!\[[^\]]*\]\(([^)\s]+)(?:\s+[^)]*)?\)|<img\b[^>]*>/iu;
+
+/**
+ * 1:1 对齐 Rust `extract_cover_meta` 与 Android `CoverMetaCache.isLeadingCoverInContent`：
+ * 仅当首张有效图片前实际非空白文字 ≤ 30 字（自动跳过与笔记标题重复的首行）时返回 true。
+ */
+export function isLeadingCoverInContent(rawContent: string, noteTitle = ""): boolean {
+  if (!rawContent || !rawContent.trim()) return false;
+  const srcs = extractAllImageSrcs(rawContent);
+  if (srcs.length === 0) return false;
+  const firstSrc = srcs[0];
+  let searchFrom = 0;
+  let matchOffset = -1;
+  while (searchFrom < rawContent.length) {
+    const slice = rawContent.slice(searchFrom);
+    const m = LEADING_IMG_TOKEN_RE.exec(slice);
+    if (!m) break;
+    const hitOffset = searchFrom + m.index;
+    const token = m[0];
+    if (token.includes(firstSrc) || extractAllImageSrcs(token).length > 0) {
+      matchOffset = hitOffset;
+      break;
+    }
+    searchFrom = hitOffset + Math.max(1, token.length);
+  }
+  if (matchOffset < 0) return false;
+
+  const prefix = rawContent.slice(0, matchOffset);
+  const cleanTitle = noteTitle.trim();
+  const lines = prefix
+    .replace(/<\/?(?:div|p|br|li|h[1-6])\b[^>]*>/giu, "\n")
+    .replace(/<[^>]+>/gu, " ")
+    .replace(/&nbsp;/gu, " ")
+    .replace(/&lt;/gu, "<")
+    .replace(/&gt;/gu, ">")
+    .replace(/&amp;/gu, "&")
+    .split(/\r?\n/u)
+    .map((line) =>
+      line
+        .trim()
+        .replace(/^[#>*\-+\s`]+/u, "")
+        .trim(),
+    )
+    .filter(Boolean);
+
+  const effectiveLines =
+    cleanTitle && lines[0]?.toLowerCase() === cleanTitle.toLowerCase() ? lines.slice(1) : lines;
+  let leadingChars = 0;
+  for (const line of effectiveLines) {
+    for (const ch of line) {
+      if (!/\s/u.test(ch)) leadingChars += 1;
+    }
+  }
+  return leadingChars <= LEADING_COVER_CHAR_LIMIT;
+}
+
+export function shouldShowNoteCover(
+  note: Pick<NoteMetadata, "privacy" | "coverImage" | "coverIsLeading" | "preview">,
+): boolean {
+  if (note.privacy === "masked" || !note.coverImage) return false;
+  if (typeof note.coverIsLeading === "boolean") return note.coverIsLeading;
+  const cleanPreview = displayPreview(note.preview);
+  if (!cleanPreview) return true;
+  const idx = cleanPreview.indexOf("[图片]");
+  return idx >= 0 && idx <= LEADING_COVER_CHAR_LIMIT;
+}
+
 export function extractFirstImageSrc(content: string): string | null {
   return extractAllImageSrcs(content)[0] ?? null;
 }
 
 export function metadataFromNote(note: Note): NoteMetadata {
+  const coverImage = extractFirstImageSrc(note.content);
   return {
     id: note.id,
     title: note.title,
@@ -187,22 +263,18 @@ export function metadataFromNote(note: Note): NoteMetadata {
     kind: note.kind,
     deletedAt: note.deletedAt ?? null,
     pinned: Boolean(note.pinned),
-    coverImage: extractFirstImageSrc(note.content),
+    coverImage,
+    coverIsLeading: coverImage ? isLeadingCoverInContent(note.content, note.title) : null,
     tags: note.tags ?? [],
     privacy: note.privacy ?? "",
   };
 }
 
 /** v1.3.0：按分类路径筛选，选中父分类时包含所有子分类。 */
-export function filterNotesByCategory(
-  notes: NoteMetadata[],
-  category: string,
-): NoteMetadata[] {
+export function filterNotesByCategory(notes: NoteMetadata[], category: string): NoteMetadata[] {
   if (!category) return notes;
   const prefix = `${category}/`;
-  return notes.filter(
-    (note) => note.category === category || note.category.startsWith(prefix),
-  );
+  return notes.filter((note) => note.category === category || note.category.startsWith(prefix));
 }
 
 /** v1.3.0：分类树节点。`A/B/C` 这类路径字符串按 `/` 拆成层级。 */
@@ -338,11 +410,7 @@ export function groupNotesByCategory(
 }
 
 export function filterNotes(notes: NoteMetadata[], query: string): NoteMetadata[] {
-  const terms = query
-    .trim()
-    .toLowerCase()
-    .split(/\s+/u)
-    .filter(Boolean);
+  const terms = query.trim().toLowerCase().split(/\s+/u).filter(Boolean);
   if (terms.length === 0) return notes;
 
   return notes.filter((note) => {

@@ -61,6 +61,7 @@
     <string name="tr_annotator_tool_step">序號</string>
     <string name="tr_annotator_tool_text">文字</string>
     <string name="tr_annotator_undo">撤銷</string>
+    <string name="tr_card_wall_load_more">已顯示 %1$s / %2$s 篇 · 點擊載入更多</string>
     <string name="tr_common_back">返回</string>
     <string name="tr_common_blank_note">空白筆記</string>
     <string name="tr_common_cancel">取消</string>

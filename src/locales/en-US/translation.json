@@ -776,5 +776,8 @@
     "toastMerged": "Merged into #{{tag}} ({{count}} notes)",
     "toastDeleted": "Removed #{{tag}} ({{count}} notes)",
     "actionFailed": "Tag action failed: {{reason}}"
+  },
+  "cardWall": {
+    "loadMore": "Showing {{shown}} of {{total}} · Load more"
   }
 }

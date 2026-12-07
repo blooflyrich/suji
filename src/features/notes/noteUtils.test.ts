@@ -12,7 +12,10 @@ import {
   flattenCategoryTree,
   getDisplayTitle,
   groupNotesByCategory,
+  isLeadingCoverInContent,
+  isTallPortraitAspect,
   metadataFromNote,
+  shouldShowNoteCover,
 } from "./noteUtils";
 import type { Note, NoteMetadata } from "./types";
 
@@ -54,17 +57,14 @@ describe("note utilities", () => {
   });
 
   it("keeps image placeholders instead of markdown code in previews", () => {
-    const content =
-      "![](images/90fdce1d-16d4-48f2-8ec4-8e536a3ac726/ae14119e.png)\n\n哈哈哈哈哈";
+    const content = "![](images/90fdce1d-16d4-48f2-8ec4-8e536a3ac726/ae14119e.png)\n\n哈哈哈哈哈";
 
     expect(buildPreview(content)).toBe("[图片] 哈哈哈哈哈");
-    expect(buildPreview("<p>正文</p><img src=\"images/a.png\">尾部")).toBe("正文尾部");
+    expect(buildPreview('<p>正文</p><img src="images/a.png">尾部')).toBe("正文尾部");
     expect(displayPreview("![](images/a.png) 哈哈哈哈哈")).toBe("[图片] 哈哈哈哈哈");
     expect(displayPreview("![](images/90fdce1d-16d4-48f2-8ec4")).toBe("[图片]");
     expect(displayPreview("<p>正文</p>")).toBe("正文");
-    expect(getDisplayTitle({ title: "", preview: "![](images/a.png) 标题" })).toBe(
-      "[图片] 标题",
-    );
+    expect(getDisplayTitle({ title: "", preview: "![](images/a.png) 标题" })).toBe("[图片] 标题");
   });
 
   it("does not turn [图片] back into code when a note is opened", () => {
@@ -76,8 +76,7 @@ describe("note utilities", () => {
       createdAt: "2026-11-20T13:23:27.742Z",
       updatedAt: "2026-11-21T14:11:36.835Z",
       wordCount: 94,
-      content:
-        "![](images/90fdce1d-16d4-48f2-8ec4-8e536a3ac726/ae14119e.png)\n\n哈哈哈哈哈",
+      content: "![](images/90fdce1d-16d4-48f2-8ec4-8e536a3ac726/ae14119e.png)\n\n哈哈哈哈哈",
     };
 
     const metadata = metadataFromNote(note);
@@ -192,5 +191,53 @@ describe("v1.3.0 多级分类", () => {
     expect(filterNotes([meta], "998877")).toHaveLength(0);
     expect(filterNotes([meta], "隐私")).toHaveLength(1);
     expect(filterNotes([meta], "#账户")).toHaveLength(1);
+  });
+
+  it("evaluates leading cover position and tall portrait aspect consistently with suji-core", () => {
+    expect(isLeadingCoverInContent("![](images/n1/a.png)", "笔记")).toBe(true);
+    expect(isLeadingCoverInContent("# 日记\n\n![](images/n1/a.png)", "日记")).toBe(true);
+    expect(
+      isLeadingCoverInContent(
+        "- [ ] pc这里为什么是空白的预览图。\n![](images/n1/a.png)",
+        "bug-12.7.1",
+      ),
+    ).toBe(true);
+    const trailing = [
+      "- [x] 经常性点击清理未使用图片，有20张",
+      "- [x] 图片编辑工具底下那一排，第一个【选择】可以固定第一个。",
+      "- [x] pc上设置里面增加字体自定义的选项",
+      "![](images/n1/trailing.jpg)",
+    ].join("\n");
+    expect(isLeadingCoverInContent(trailing, "bug-12.6.1")).toBe(false);
+
+    expect(
+      shouldShowNoteCover({
+        privacy: "",
+        coverImage: "images/n1/a.png",
+        coverIsLeading: false,
+        preview: "[图片]",
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowNoteCover({
+        privacy: "",
+        coverImage: "images/n1/a.png",
+        coverIsLeading: null,
+        preview: "先写一点短标题 [图片]",
+      }),
+    ).toBe(true);
+    expect(
+      shouldShowNoteCover({
+        privacy: "masked",
+        coverImage: "images/n1/a.png",
+        coverIsLeading: true,
+        preview: "[图片]",
+      }),
+    ).toBe(false);
+
+    expect(isTallPortraitAspect(9 / 20)).toBe(true);
+    expect(isTallPortraitAspect(4 / 3)).toBe(false);
+    expect(isTallPortraitAspect(1)).toBe(false);
+    expect(isTallPortraitAspect(null)).toBe(false);
   });
 });

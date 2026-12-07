@@ -28,6 +28,7 @@ data class NoteMetadata(
     val deletedAt: Long? = null,
     val pinned: Boolean = false,
     val coverImage: String? = null,
+    val coverIsLeading: Boolean? = null,
     val tags: List<String> = emptyList(),
     val tagsInitialized: Boolean = false,
     val todoTagInitialized: Boolean = false,

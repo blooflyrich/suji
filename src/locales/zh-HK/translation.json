@@ -757,5 +757,8 @@
     "toastMerged": "已合併到「#{{tag}}」（更新 {{count}} 篇）",
     "toastDeleted": "已移除印簽「#{{tag}}」（更新 {{count}} 篇）",
     "actionFailed": "印簽操作失敗：{{reason}}"
+  },
+  "cardWall": {
+    "loadMore": "已顯示 {{shown}} / {{total}} 篇 · 點擊載入更多"
   }
 }

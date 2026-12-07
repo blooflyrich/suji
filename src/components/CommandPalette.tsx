@@ -10,6 +10,7 @@ import {
   filterNotes,
   formatShortDate,
   getDisplayTitle,
+  shouldShowNoteCover,
 } from "../features/notes/noteUtils";
 import { resolveMarkdownImageSrc } from "../features/markdown/imageSrc";
 import { PAPER_THEMES, normalizePaperTheme } from "../features/settings/theme";
@@ -556,7 +557,7 @@ export function CommandPalette({
                               )}
                         </p>
                       </div>
-                      {entry.note.coverImage && entry.note.privacy !== "masked" && (
+                      {entry.note.coverImage && shouldShowNoteCover(entry.note) && (
                         <div className="w-8 h-8 rounded-md overflow-hidden shrink-0 bg-paper-warm ring-1 ring-paper-deep/50">
                           <img
                             src={resolveMarkdownImageSrc(

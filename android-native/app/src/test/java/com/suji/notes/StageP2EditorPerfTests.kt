@@ -20,6 +20,7 @@ import com.suji.notes.ui.home.CoverMetaCache
 import com.suji.notes.ui.state.LocalSaveStamp
 import com.suji.notes.ui.state.patchMetadataFromSavedNote
 import com.suji.notes.ui.state.shouldTriggerExternalReload
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -243,5 +244,64 @@ class StageP2EditorPerfTests {
         } finally {
             tmpDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun coverIsLeadingAuthoritativeSkipsDiskWarmAndDetectsTallPortrait() {
+        CoverMetaCache.clearForTest()
+        val json = Json { ignoreUnknownKeys = true }
+
+        val parsedFalse = json.decodeFromString(
+            NoteMetadata.serializer(),
+            """{"id":"n1","coverImage":"images/n1/a.jpg","coverIsLeading":false,"preview":"[图片]"}"""
+        )
+        assertEquals(false, parsedFalse.coverIsLeading)
+        assertFalse(CoverMetaCache.isCoverAtLeadingPosition(parsedFalse))
+
+        val parsedTrue = json.decodeFromString(
+            NoteMetadata.serializer(),
+            """{"id":"n2","coverImage":"images/n2/a.jpg","coverIsLeading":true,"preview":"${"长文".repeat(30)}[图片]"}"""
+        )
+        assertEquals(true, parsedTrue.coverIsLeading)
+        assertTrue(CoverMetaCache.isCoverAtLeadingPosition(parsedTrue))
+
+        val parsedLegacy = json.decodeFromString(
+            NoteMetadata.serializer(),
+            """{"id":"n3","coverImage":"images/n3/a.jpg"}"""
+        )
+        assertNull(parsedLegacy.coverIsLeading)
+
+        // warmLeadingCoverFlags 对 coverIsLeading != null 的条目不触发任何读盘且不影响结果
+        CoverMetaCache.warmLeadingCoverFlags(listOf(parsedFalse, parsedTrue), "Z:/nonexistent-suji-dir")
+        assertFalse(CoverMetaCache.isCoverAtLeadingPosition(parsedFalse))
+        assertTrue(CoverMetaCache.isCoverAtLeadingPosition(parsedTrue))
+
+        // 原始比例判定：9:20 竖屏截图识别为 tall portrait，4:3 与 1:1 不误判
+        assertTrue(CoverMetaCache.isTallPortraitRatio(1080, 2400))
+        assertFalse(CoverMetaCache.isTallPortraitRatio(1200, 900))
+        assertFalse(CoverMetaCache.isTallPortraitRatio(1000, 1000))
+        CoverMetaCache.putAspect("tall_key", 1080, 2400)
+        CoverMetaCache.putAspect("wide_key", 1200, 900)
+        assertTrue(CoverMetaCache.isTallPortrait("tall_key"))
+        assertFalse(CoverMetaCache.isTallPortrait("wide_key"))
+
+        // patchMetadataFromSavedNote 同步维护 coverIsLeading
+        val (patchedLeading, flagLeading) = patchMetadataFromSavedNote(
+            existing = NoteMetadata(id = "n4", title = "bug-12.7.1"),
+            updated = Note(id = "n4", title = "bug-12.7.1", content = "- [ ] 空白预览图\n![](images/n4/shot.png)")
+        )
+        assertEquals(true, flagLeading)
+        assertEquals(true, patchedLeading.coverIsLeading)
+
+        val (patchedTrailing, flagTrailing) = patchMetadataFromSavedNote(
+            existing = NoteMetadata(id = "n5", title = "bug-12.6.1"),
+            updated = Note(
+                id = "n5",
+                title = "bug-12.6.1",
+                content = "- [x] 这里有很多绝对超过三十个非空白字符的待办内容用来保证末尾附图不会被判定为首部封面图片\n![](images/n5/shot.png)"
+            )
+        )
+        assertEquals(false, flagTrailing)
+        assertEquals(false, patchedTrailing.coverIsLeading)
     }
 }

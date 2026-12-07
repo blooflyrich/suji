@@ -18,6 +18,8 @@ import {
   formatShortDate,
   formatTime,
   getDisplayTitle,
+  isTallPortraitAspect,
+  shouldShowNoteCover,
   type CategoryNode,
 } from "../features/notes/noteUtils";
 
@@ -110,14 +112,17 @@ export const NoteListCard = memo(function NoteListCard({
     t("common.blankNote", { defaultValue: "空白笔记" });
   const isPlain = note.kind === "plain";
   const [thumbFailed, setThumbFailed] = useState(false);
+  const [isTallThumb, setIsTallThumb] = useState(false);
+  const hasLeadingCover = shouldShowNoteCover(note);
 
   const coverUrl = useMemo(() => {
-    if (!note.coverImage) return "";
+    if (!hasLeadingCover || !note.coverImage) return "";
     return resolveMarkdownImageSrc(note.coverImage, imageBaseDir, convertFileSrc);
-  }, [note.coverImage, imageBaseDir]);
+  }, [hasLeadingCover, note.coverImage, imageBaseDir]);
 
   useEffect(() => {
     setThumbFailed(false);
+    setIsTallThumb(false);
   }, [coverUrl]);
 
   const swipeEnabled = Boolean(isMobile && onTogglePin && onRequestMoveCategory && onRequestDelete);
@@ -474,8 +479,16 @@ export const NoteListCard = memo(function NoteListCard({
               alt=""
               loading="lazy"
               decoding="async"
+              onLoad={(e) => {
+                const el = e.currentTarget;
+                if (el.naturalWidth > 0 && el.naturalHeight > 0) {
+                  setIsTallThumb(isTallPortraitAspect(el.naturalWidth / el.naturalHeight));
+                }
+              }}
               onError={() => setThumbFailed(true)}
-              className="w-full h-full object-cover block"
+              className={`w-full h-full object-cover block ${
+                isTallThumb ? "object-[50%_15%]" : "object-center"
+              }`}
             />
           </div>
         ) : null}

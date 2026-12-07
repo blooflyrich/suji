@@ -25,6 +25,7 @@ export function sanitizeNotesForSnapshot(notes: NoteMetadata[]): NoteMetadata[] 
         ...note,
         preview: "",
         coverImage: undefined,
+        coverIsLeading: undefined,
       });
     } else {
       out.push({

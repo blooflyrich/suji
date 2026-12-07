@@ -58,6 +58,7 @@ describe("snapshotCache", () => {
         title: "账户备注",
         preview: "敏感摘要",
         coverImage: "images/secret.png",
+        coverIsLeading: true,
       }),
     ]);
 
@@ -66,6 +67,7 @@ describe("snapshotCache", () => {
     expect(sanitized[0].coverImage).toBe("images/a.png");
     expect(sanitized[1].preview).toBe("");
     expect(sanitized[1].coverImage).toBeUndefined();
+    expect(sanitized[1].coverIsLeading).toBeUndefined();
   });
 
   it("round-trips sanitized notes and categories through localStorage", () => {

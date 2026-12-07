@@ -181,7 +181,7 @@ private fun WaterfallNoteCard(
     val scope = rememberCoroutineScope()
 
     // 按正文真实顺序判定：仅当首图出现在正文前部时才展示顶部封面预览
-    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.privacy) {
+    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.coverIsLeading, note.privacy) {
         if (CoverMetaCache.isCoverAtLeadingPosition(note)) note.coverImage else null
     }
     var imgFailed by remember(coverRef) { mutableStateOf(false) }
@@ -190,6 +190,9 @@ private fun WaterfallNoteCard(
             if (coverRef != null) CoverMetaCache.getAspect(coverRef) ?: CoverMetaCache.DEFAULT_ASPECT
             else CoverMetaCache.DEFAULT_ASPECT
         )
+    }
+    var isTallCover by remember(coverRef) {
+        mutableStateOf(coverRef != null && CoverMetaCache.isTallPortrait(coverRef))
     }
     var coverRawRgb by remember(coverRef) {
         mutableStateOf(if (coverRef != null) CoverMetaCache.getRawRgb(coverRef) else null)
@@ -240,12 +243,15 @@ private fun WaterfallNoteCard(
                         model = req,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
+                        alignment = CoverMetaCache.coverCropAlignment(isTallCover),
                         modifier = Modifier.fillMaxSize(),
                         onError = { imgFailed = true },
                         onSuccess = { result ->
                             val image = result.result.image
                             val lockedRatio = CoverMetaCache.putAspect(coverRef, image.width, image.height)
                             if (lockedRatio != coverAspect) coverAspect = lockedRatio
+                            val tall = CoverMetaCache.isTallPortraitRatio(image.width, image.height)
+                            if (tall != isTallCover) isTallCover = tall
                             if (coverRawRgb == null) {
                                 scope.launch {
                                     val sampled = withContext(Dispatchers.IO) {

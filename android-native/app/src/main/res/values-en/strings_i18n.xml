@@ -61,6 +61,7 @@
     <string name="tr_annotator_tool_step">Step</string>
     <string name="tr_annotator_tool_text">Text</string>
     <string name="tr_annotator_undo">Undo</string>
+    <string name="tr_card_wall_load_more">Showing %1$s of %2$s · Load more</string>
     <string name="tr_common_back">Back</string>
     <string name="tr_common_blank_note">Blank Note</string>
     <string name="tr_common_cancel">Cancel</string>

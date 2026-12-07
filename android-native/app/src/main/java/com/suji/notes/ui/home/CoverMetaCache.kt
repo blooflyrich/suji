@@ -2,6 +2,8 @@ package com.suji.notes.ui.home
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.graphics.Color
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.theme.MonetEngine
@@ -22,6 +24,7 @@ object CoverMetaCache {
 
     private const val MAX_ENTRIES = 240
     const val DEFAULT_ASPECT = 4f / 3f
+    const val TALL_PORTRAIT_ASPECT_THRESHOLD = 0.72f
     private const val LEADING_TEXT_CHAR_LIMIT = 30
     private const val HEAD_SCAN_BYTES = 3072
 
@@ -42,6 +45,11 @@ object CoverMetaCache {
             size > MAX_ENTRIES
     }
 
+    private val rawAspectMap = object : LinkedHashMap<String, Float>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Float>?): Boolean =
+            size > MAX_ENTRIES
+    }
+
     private val rawRgbMap = object : LinkedHashMap<String, IntArray>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, IntArray>?): Boolean =
             size > MAX_ENTRIES
@@ -56,10 +64,24 @@ object CoverMetaCache {
 
     fun putAspect(key: String, width: Int, height: Int): Float {
         if (width <= 0 || height <= 0) return DEFAULT_ASPECT
-        val clamped = (width.toFloat() / height.toFloat()).coerceIn(1.25f, 1.90f)
-        synchronized(lock) { aspectMap[key] = clamped }
+        val raw = width.toFloat() / height.toFloat()
+        val clamped = raw.coerceIn(1.25f, 1.90f)
+        synchronized(lock) {
+            aspectMap[key] = clamped
+            rawAspectMap[key] = raw
+        }
         return clamped
     }
+
+    fun isTallPortraitRatio(width: Int, height: Int): Boolean =
+        width > 0 && height > 0 && (width.toFloat() / height.toFloat()) < TALL_PORTRAIT_ASPECT_THRESHOLD
+
+    fun isTallPortrait(key: String): Boolean = synchronized(lock) {
+        rawAspectMap[key]?.let { it < TALL_PORTRAIT_ASPECT_THRESHOLD } ?: false
+    }
+
+    fun coverCropAlignment(isTallPortrait: Boolean): Alignment =
+        if (isTallPortrait) BiasAlignment(0f, -0.70f) else Alignment.Center
 
     fun getRawRgb(key: String): IntArray? = synchronized(lock) { rawRgbMap[key] }
 
@@ -105,7 +127,7 @@ object CoverMetaCache {
     fun warmLeadingCoverFlags(notes: List<NoteMetadata>, dataDirPath: String) {
         val notesRoot = File(dataDirPath, "notes")
         for (note in notes) {
-            if (note.isMasked || note.coverImage.isNullOrBlank()) continue
+            if (note.isMasked || note.coverImage.isNullOrBlank() || note.coverIsLeading != null) continue
             val hit = synchronized(lock) { leadingCoverMap[note.id]?.updatedAt == note.updatedAt }
             if (hit) continue
             val file = resolveNoteBodyFile(notesRoot, note)
@@ -132,6 +154,7 @@ object CoverMetaCache {
 
     fun isCoverAtLeadingPosition(note: NoteMetadata): Boolean {
         if (note.isMasked || note.coverImage.isNullOrBlank()) return false
+        note.coverIsLeading?.let { return it }
         val entry = synchronized(lock) { leadingCoverMap[note.id] }
         if (entry != null && entry.updatedAt == note.updatedAt) return entry.isLeading
         return fallbackLeadingHeuristic(note)
@@ -252,6 +275,7 @@ object CoverMetaCache {
     fun clearForTest() {
         synchronized(lock) {
             aspectMap.clear()
+            rawAspectMap.clear()
             rawRgbMap.clear()
             leadingCoverMap.clear()
         }

@@ -133,6 +133,16 @@ internal fun patchMetadataFromSavedNote(
     val hasAudio = plainBlocks?.any { it is PlainBlock.Audio }
         ?: updated.content.contains("<audio", ignoreCase = true)
     val preview = buildCompactPreview(updated, plainBlocks)
+    val isLeading = if (!existing.isMasked && updated.privacy != "masked" && !cover.isNullOrBlank()) {
+        val raw = updated.content
+        val cleanedForHead = if (raw.contains("data:image/", ignoreCase = true)) {
+            INLINE_DATA_IMAGE_RE.replace(raw, "")
+        } else raw
+        val head = if (cleanedForHead.length > HEAD_COVER_SCAN_CHARS) {
+            cleanedForHead.substring(0, HEAD_COVER_SCAN_CHARS)
+        } else cleanedForHead
+        CoverMetaCache.isLeadingCoverInContent(head, updated.title)
+    } else null
     val patched = existing.copy(
         title = updated.title,
         fileName = updated.fileName.ifBlank { existing.fileName },
@@ -143,19 +153,10 @@ internal fun patchMetadataFromSavedNote(
         kind = updated.kind,
         pinned = updated.pinned,
         coverImage = cover,
+        coverIsLeading = isLeading,
         tags = updated.tags,
         hasAudio = hasAudio,
         privacy = updated.privacy
     )
-    val isLeading = if (!patched.isMasked && !cover.isNullOrBlank()) {
-        val raw = updated.content
-        val cleanedForHead = if (raw.contains("data:image/", ignoreCase = true)) {
-            INLINE_DATA_IMAGE_RE.replace(raw, "")
-        } else raw
-        val head = if (cleanedForHead.length > HEAD_COVER_SCAN_CHARS) {
-            cleanedForHead.substring(0, HEAD_COVER_SCAN_CHARS)
-        } else cleanedForHead
-        CoverMetaCache.isLeadingCoverInContent(head, updated.title)
-    } else null
     return patched to isLeading
 }

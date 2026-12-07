@@ -261,6 +261,7 @@ function isSameNoteMetadata(a: NoteMetadata, b: NoteMetadata): boolean {
     (a.category ?? "") !== (b.category ?? "") ||
     (a.privacy ?? "") !== (b.privacy ?? "") ||
     (a.coverImage ?? "") !== (b.coverImage ?? "") ||
+    (a.coverIsLeading ?? null) !== (b.coverIsLeading ?? null) ||
     Boolean(a.hasAudio) !== Boolean(b.hasAudio) ||
     (a.kind ?? "markdown") !== (b.kind ?? "markdown")
   ) {

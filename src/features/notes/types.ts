@@ -21,6 +21,8 @@ export interface NoteMetadata {
   pinned?: boolean;
   /** v1.6.0 列表首图缩略图引用（如 `images/...` 或 `/attachments/...`）。 */
   coverImage?: string | null;
+  /** v4.0.4 首图是否位于正文头部（跳过重复首行标题后首图前非空白字符 ≤ 30 字）。 */
+  coverIsLeading?: boolean | null;
   /** v1.9.0 印签（标签）：支持显式增删与正文 `#标签` 自动解析，跨端同步。 */
   tags?: string[];
   /** v3.0.0 是否包含语音录音（用于列表与瀑布流卡片显示声波徽章）。 */
@@ -29,7 +31,7 @@ export interface NoteMetadata {
   privacy?: NotePrivacy;
 }
 
-export interface Note extends Omit<NoteMetadata, "preview" | "coverImage"> {
+export interface Note extends Omit<NoteMetadata, "preview" | "coverImage" | "coverIsLeading"> {
   content: string;
 }
 

@@ -4,7 +4,13 @@ import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import type { NoteMetadata } from "../features/notes/types";
 import { resolveMarkdownImageSrc } from "../features/markdown/imageSrc";
-import { displayPreview, formatShortDate, getDisplayTitle } from "../features/notes/noteUtils";
+import {
+  displayPreview,
+  formatShortDate,
+  getDisplayTitle,
+  isTallPortraitAspect,
+  shouldShowNoteCover,
+} from "../features/notes/noteUtils";
 import { getTagPigment, getTagStyleVars } from "../features/tags/tagUtils";
 import {
   deriveCardFallbackPrismRgb,
@@ -142,10 +148,11 @@ const WallCard = memo(function WallCard({
   onTagClick,
 }: WallCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
+  const hasLeadingCover = shouldShowNoteCover(note);
   const coverUrl = useMemo(() => {
-    if (!note.coverImage) return "";
+    if (!hasLeadingCover || !note.coverImage) return "";
     return resolveMarkdownImageSrc(note.coverImage, imageBaseDir, convertFileSrc);
-  }, [note.coverImage, imageBaseDir]);
+  }, [hasLeadingCover, note.coverImage, imageBaseDir]);
   const [coverRawRgb, setCoverRawRgb] = useState<[number, number, number] | null>(() =>
     coverUrl ? (coverRawRgbCache.get(coverUrl) ?? null) : null,
   );
@@ -325,7 +332,9 @@ const WallCard = memo(function WallCard({
               }
             }}
             onError={() => setImgFailed(true)}
-            className="w-full h-full object-cover block group-hover:scale-[1.02] transition-transform duration-300"
+            className={`w-full h-full object-cover block group-hover:scale-[1.02] transition-transform duration-300 ${
+              isTallPortraitAspect(coverAspect) ? "object-[50%_15%]" : "object-center"
+            }`}
           />
         </div>
       )}
@@ -533,10 +542,23 @@ interface NoteCardWallProps {
   onClearTags?: () => void;
 }
 
+export const PROGRESSIVE_WALL_THRESHOLD = 80;
+export const PROGRESSIVE_WALL_BATCH_STEP = 60;
+
+export function nextProgressiveLimit(
+  current: number,
+  total: number,
+  step = PROGRESSIVE_WALL_BATCH_STEP,
+): number {
+  if (total <= PROGRESSIVE_WALL_THRESHOLD) return total;
+  return Math.min(total, Math.max(PROGRESSIVE_WALL_THRESHOLD, current) + step);
+}
+
 /**
  * v1.9.0 双列图文卡片墙视图（真 GPU FLIP 丝滑重排 + 东方印签直达筛选）：
  * - 显式按「置顶优先 → 最新更新时间倒序」排列，再按预估高度均衡分配左右两列；
- * - 切换印签/分类筛选时，保留卡片以弹簧曲线从旧列位滑行至新列位，新入场卡片错峰轻柔浮现。
+ * - 切换印签/分类筛选时，保留卡片以弹簧曲线从旧列位滑行至新列位，新入场卡片错峰轻柔浮现；
+ * - 超过 80 篇时启用前缀切片 + 触底渐进挂载（每次 +60），大库冷启动不拖垮 WebView2 首帧。
  */
 export const NoteCardWall = memo(function NoteCardWall({
   notes,
@@ -556,11 +578,13 @@ export const NoteCardWall = memo(function NoteCardWall({
   onClearTags,
 }: NoteCardWallProps) {
   const containerRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
   const cardNodesRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const prevRectsRef = useRef<Map<string, DOMRect>>(new Map());
   const prevIdsRef = useRef<Set<string>>(new Set());
   const hasMountedRef = useRef(false);
   const cleanupTimerRef = useRef<number | null>(null);
+  const [visibleLimit, setVisibleLimit] = useState(PROGRESSIVE_WALL_THRESHOLD);
 
   const registerCard = useCallback((id: string, el: HTMLDivElement | null) => {
     if (el) cardNodesRef.current.set(id, el);
@@ -572,22 +596,53 @@ export const NoteCardWall = memo(function NoteCardWall({
     [activeTags],
   );
 
-  const [leftCol, rightCol, layoutKey] = useMemo(() => {
-    const ordered = [...notes].sort((a, b) => {
+  const filterResetKey = `${(searchQuery ?? "").trim()}#${activeTags.join(",")}`;
+  useEffect(() => {
+    setVisibleLimit(PROGRESSIVE_WALL_THRESHOLD);
+  }, [filterResetKey]);
+
+  const ordered = useMemo(() => {
+    return [...notes].sort((a, b) => {
       const pinDiff = Number(Boolean(b.pinned)) - Number(Boolean(a.pinned));
       if (pinDiff !== 0) return pinDiff;
       const timeDiff = b.updatedAt.localeCompare(a.updatedAt);
       if (timeDiff !== 0) return timeDiff;
       return a.id.localeCompare(b.id);
     });
+  }, [notes]);
+
+  const isProgressive = ordered.length > PROGRESSIVE_WALL_THRESHOLD;
+  const visibleNotes = useMemo(
+    () => (isProgressive ? ordered.slice(0, visibleLimit) : ordered),
+    [isProgressive, ordered, visibleLimit],
+  );
+  const hasMore = visibleNotes.length < ordered.length;
+
+  useEffect(() => {
+    if (!hasMore) return;
+    const el = sentinelRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setVisibleLimit((prev) => nextProgressiveLimit(prev, ordered.length));
+        }
+      },
+      { rootMargin: "320px 0px" },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasMore, ordered.length]);
+
+  const [leftCol, rightCol, layoutKey] = useMemo(() => {
     const left: NoteMetadata[] = [];
     const right: NoteMetadata[] = [];
     let leftWeight = 0;
     let rightWeight = 0;
-    for (const note of ordered) {
+    for (const note of visibleNotes) {
       const tagWeight = (note.tags?.length ?? 0) > 0 ? 0.45 : 0;
-      const weight =
-        (note.coverImage ? 3.2 : 1.8) + Math.min(1.5, note.preview.length / 80) + tagWeight;
+      const hasCover = shouldShowNoteCover(note);
+      const weight = (hasCover ? 3.2 : 1.8) + Math.min(1.5, note.preview.length / 80) + tagWeight;
       if (leftWeight <= rightWeight) {
         left.push(note);
         leftWeight += weight;
@@ -596,9 +651,9 @@ export const NoteCardWall = memo(function NoteCardWall({
         rightWeight += weight;
       }
     }
-    const key = `${ordered.map((n) => `${n.id}:${n.pinned ? 1 : 0}`).join("|")}#${activeTags.join(",")}`;
+    const key = `${visibleNotes.map((n) => `${n.id}:${n.pinned ? 1 : 0}`).join("|")}#${activeTags.join(",")}`;
     return [left, right, key];
-  }, [notes, activeTags]);
+  }, [visibleNotes, activeTags]);
 
   // GPU FLIP 丝滑重排引擎：在浏览器绘制前测量新旧坐标，用单次批量回流驱动 60/120Hz 弹簧滑行
   useLayoutEffect(() => {
@@ -741,51 +796,68 @@ export const NoteCardWall = memo(function NoteCardWall({
   }
 
   return (
-    <div ref={containerRef} className="grid grid-cols-2 gap-2 px-1 pt-0.5 pb-2 items-start">
-      <div className="flex flex-col gap-2 min-w-0">
-        {leftCol.map((note) => (
-          <WallCard
-            key={note.id}
-            note={note}
-            isSelected={note.id === selectedId}
-            isMobile={isMobile}
-            themeKey={themeKey}
-            activeTagSet={activeTagSet}
-            imageBaseDir={imageBaseDir}
-            searchQuery={searchQuery}
-            snippetOverride={searchSnippets?.get(note.id)}
-            t={t}
-            onRegisterCard={registerCard}
-            onSelect={onSelectNote}
-            onContextMenu={onOpenNoteMenu}
-            onMobileLongPress={onMobileLongPressNote}
-            onTogglePin={onTogglePin}
-            onTagClick={onTagClick}
-          />
-        ))}
+    <div ref={containerRef} className="px-1 pt-0.5 pb-2">
+      <div className="grid grid-cols-2 gap-2 items-start">
+        <div className="flex flex-col gap-2 min-w-0">
+          {leftCol.map((note) => (
+            <WallCard
+              key={note.id}
+              note={note}
+              isSelected={note.id === selectedId}
+              isMobile={isMobile}
+              themeKey={themeKey}
+              activeTagSet={activeTagSet}
+              imageBaseDir={imageBaseDir}
+              searchQuery={searchQuery}
+              snippetOverride={searchSnippets?.get(note.id)}
+              t={t}
+              onRegisterCard={registerCard}
+              onSelect={onSelectNote}
+              onContextMenu={onOpenNoteMenu}
+              onMobileLongPress={onMobileLongPressNote}
+              onTogglePin={onTogglePin}
+              onTagClick={onTagClick}
+            />
+          ))}
+        </div>
+        <div className="flex flex-col gap-2 min-w-0">
+          {rightCol.map((note) => (
+            <WallCard
+              key={note.id}
+              note={note}
+              isSelected={note.id === selectedId}
+              isMobile={isMobile}
+              themeKey={themeKey}
+              activeTagSet={activeTagSet}
+              imageBaseDir={imageBaseDir}
+              searchQuery={searchQuery}
+              snippetOverride={searchSnippets?.get(note.id)}
+              t={t}
+              onRegisterCard={registerCard}
+              onSelect={onSelectNote}
+              onContextMenu={onOpenNoteMenu}
+              onMobileLongPress={onMobileLongPressNote}
+              onTogglePin={onTogglePin}
+              onTagClick={onTagClick}
+            />
+          ))}
+        </div>
       </div>
-      <div className="flex flex-col gap-2 min-w-0">
-        {rightCol.map((note) => (
-          <WallCard
-            key={note.id}
-            note={note}
-            isSelected={note.id === selectedId}
-            isMobile={isMobile}
-            themeKey={themeKey}
-            activeTagSet={activeTagSet}
-            imageBaseDir={imageBaseDir}
-            searchQuery={searchQuery}
-            snippetOverride={searchSnippets?.get(note.id)}
-            t={t}
-            onRegisterCard={registerCard}
-            onSelect={onSelectNote}
-            onContextMenu={onOpenNoteMenu}
-            onMobileLongPress={onMobileLongPressNote}
-            onTogglePin={onTogglePin}
-            onTagClick={onTagClick}
-          />
-        ))}
-      </div>
+      {hasMore && (
+        <div ref={sentinelRef} className="pt-2.5 pb-1 flex justify-center">
+          <button
+            type="button"
+            onClick={() => setVisibleLimit((prev) => nextProgressiveLimit(prev, ordered.length))}
+            className="px-3 py-1 rounded-full bg-paper-warm/75 hover:bg-bamboo-mist/70 border border-paper-deep/50 text-[10.5px] font-body text-ink-faint hover:text-bamboo transition-colors cursor-pointer"
+          >
+            {t("cardWall.loadMore", {
+              shown: visibleNotes.length,
+              total: ordered.length,
+              defaultValue: `已显示 ${visibleNotes.length} / ${ordered.length} 篇 · 点击加载更多`,
+            })}
+          </button>
+        </div>
+      )}
     </div>
   );
 });

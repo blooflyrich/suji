@@ -252,6 +252,10 @@ pub struct NoteMetadata {
     /// v1.6.0 列表首图缩略图引用（如 `images/...` 或 `/attachments/...`），仅用于 UI 预览加速。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_image: Option<String>,
+    /// v4.0.4：首图是否位于正文头部（跳过重复首行标题后首图前非空白字符 ≤ 30 字）。
+    /// 仅本地 metadata.json 持久化用于双端零读盘封面判定，严禁纳入同步线协议与 state_fingerprint。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cover_is_leading: Option<bool>,
     /// v1.9.0 印签（标签）：支持显式增删与正文 `#标签` 自动解析，随 LWW 跨端同步。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
@@ -1062,18 +1066,32 @@ impl NoteStore {
             }
             existing[idx] = true;
             let needs_media = !note.media_meta_initialized;
+            let needs_cover_leading = note.cover_image.is_some() && note.cover_is_leading.is_none();
+            if note.cover_image.is_none() && note.cover_is_leading.is_some() {
+                note.cover_is_leading = None;
+                metadata_dirty = true;
+            }
             let needs_tags = !note.tags_initialized && note.tags.is_empty();
             let needs_todo_init = !note.todo_tag_initialized;
-            if needs_media || needs_tags || needs_todo_init {
+            if needs_media || needs_cover_leading || needs_tags || needs_todo_init {
                 if let Ok(raw) = fs::read_to_string(&path) {
                     if needs_media {
                         if note.cover_image.is_none() {
-                            note.cover_image = extract_cover_image(&raw);
+                            let (cover, leading) = extract_cover_meta(&raw, &note.title);
+                            note.cover_image = cover;
+                            note.cover_is_leading = leading;
+                        } else if note.cover_is_leading.is_none() {
+                            note.cover_is_leading =
+                                Some(is_leading_cover_in_content(&raw, &note.title));
                         }
                         if !note.has_audio && extract_has_audio(&raw) {
                             note.has_audio = true;
                         }
                         note.media_meta_initialized = true;
+                        metadata_dirty = true;
+                    } else if needs_cover_leading {
+                        note.cover_is_leading =
+                            Some(is_leading_cover_in_content(&raw, &note.title));
                         metadata_dirty = true;
                     }
                     let mut cached_inline: Option<Vec<String>> = None;
@@ -1562,6 +1580,7 @@ impl NoteStore {
         }
         let normalized_kind = normalize_kind(&request.kind);
         let initial_tags = extract_initial_tags(&request.content, &normalized_kind);
+        let (cover_image, cover_is_leading) = extract_cover_meta(&request.content, &request.title);
         let metadata = NoteMetadata {
             id: id.clone(),
             title: request.title,
@@ -1574,7 +1593,8 @@ impl NoteStore {
             kind: normalized_kind,
             deleted_at: None,
             pinned: false,
-            cover_image: extract_cover_image(&request.content),
+            cover_image,
+            cover_is_leading,
             tags: initial_tags.clone(),
             tags_initialized: true,
             todo_tag_initialized: true,
@@ -1652,7 +1672,9 @@ impl NoteStore {
         note.updated_at = now;
         note.word_count = word_count;
         note.preview = preview(&request.content);
-        note.cover_image = extract_cover_image(&request.content);
+        let (next_cover, next_cover_is_leading) = extract_cover_meta(&request.content, &note.title);
+        note.cover_image = next_cover;
+        note.cover_is_leading = next_cover_is_leading;
         note.has_audio = extract_has_audio(&request.content);
         let merged_inline =
             merge_manual_and_inline_tags(&note.tags, &prev_inline_tags, &next_inline_tags);
@@ -2031,7 +2053,10 @@ impl NoteStore {
             let mut path = self.note_path_in_category(&note.file_name, &note.category);
             let new_word_count = count_words(content);
             let new_preview: String = plain.chars().take(80).collect();
-            let new_cover = extract_cover_image(content);
+            let effective_title = winner
+                .map(|m| Self::fallback_title(m.title.trim(), &plain))
+                .unwrap_or_else(|| note.title.clone());
+            let (new_cover, new_cover_is_leading) = extract_cover_meta(content, &effective_title);
             let new_has_audio = extract_has_audio(content);
             if note.word_count != new_word_count {
                 note.word_count = new_word_count;
@@ -2043,8 +2068,9 @@ impl NoteStore {
                 dirty_metadata = true;
                 ui_meta_changed = true;
             }
-            if note.cover_image != new_cover {
+            if note.cover_image != new_cover || note.cover_is_leading != new_cover_is_leading {
                 note.cover_image = new_cover;
+                note.cover_is_leading = new_cover_is_leading;
                 dirty_metadata = true;
                 ui_meta_changed = true;
             }
@@ -2168,6 +2194,7 @@ impl NoteStore {
             let synced_kind = winner
                 .map(|m| normalize_kind(&m.kind))
                 .unwrap_or_else(|| "markdown".to_string());
+            let (cover_image, cover_is_leading) = extract_cover_meta(content, &title);
             metadata_file.notes.push(NoteMetadata {
                 id: id.to_string(),
                 title,
@@ -2180,7 +2207,8 @@ impl NoteStore {
                 kind: synced_kind.clone(),
                 deleted_at: winner.and_then(|m| (m.deleted_at > 0).then_some(m.deleted_at)),
                 pinned: winner.map(|m| m.pinned).unwrap_or(false),
-                cover_image: extract_cover_image(content),
+                cover_image,
+                cover_is_leading,
                 tags: winner
                     .map(|m| normalize_tags(m.tags.clone()))
                     .unwrap_or_else(|| extract_initial_tags(content, &synced_kind)),
@@ -3527,6 +3555,7 @@ impl NoteStore {
                 .map(DateTime::<Utc>::from)
                 .unwrap_or_else(|_| Utc::now());
 
+            let (cover_image, cover_is_leading) = extract_cover_meta(&content, &title);
             notes.push(NoteMetadata {
                 id,
                 title,
@@ -3539,7 +3568,8 @@ impl NoteStore {
                 kind: "markdown".to_string(),
                 deleted_at: None,
                 pinned: false,
-                cover_image: extract_cover_image(&content),
+                cover_image,
+                cover_is_leading,
                 tags: extract_initial_tags(&content, "markdown"),
                 tags_initialized: true,
                 todo_tag_initialized: true,
@@ -4346,9 +4376,109 @@ fn reconcile_todo_tag(
     normalize_tags(tags)
 }
 
-/// v1.6.0：从 Markdown 或 HTML 富文本正文中提取首张图片引用，供列表卡片展示圆角封面缩略图。
-/// 兼容 `![alt](path)`、`<img data-floral-src="...">`、`<img data-floral-image="...">` 与 `<img src="...">`。
+const LEADING_COVER_TEXT_CHAR_LIMIT: usize = 30;
+
+fn is_leading_block_break_tag(tag_inner: &str) -> bool {
+    let trimmed = tag_inner.trim_start();
+    let after_slash = trimmed.strip_prefix('/').unwrap_or(trimmed).trim_start();
+    let name: String = after_slash
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .collect();
+    if name.is_empty() {
+        return false;
+    }
+    let lower = name.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "div" | "p" | "br" | "li" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6"
+    )
+}
+
+fn is_prefix_within_leading_cover_limit(prefix: &str, title: &str) -> bool {
+    // 1:1 对齐 Android CoverMetaCache.isLeadingCoverInContent（UTF-8 字符级安全扫描，严禁固定字节切片）
+    let mut normalized = String::with_capacity(prefix.len());
+    let mut chars = prefix.char_indices().peekable();
+    while let Some((idx, ch)) = chars.next() {
+        if ch == '<' {
+            if let Some(rel_end) = prefix[idx + 1..].find('>') {
+                let inner = &prefix[idx + 1..idx + 1 + rel_end];
+                normalized.push(if is_leading_block_break_tag(inner) {
+                    '\n'
+                } else {
+                    ' '
+                });
+                let close_idx = idx + 1 + rel_end;
+                while let Some(&(next_idx, _)) = chars.peek() {
+                    if next_idx <= close_idx {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                continue;
+            }
+        }
+        normalized.push(ch);
+    }
+
+    let decoded = normalized
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&");
+
+    let clean_title = title.trim();
+    let lines: Vec<String> = decoded
+        .lines()
+        .map(|line| {
+            line.trim()
+                .trim_start_matches(|c: char| {
+                    matches!(c, '#' | '>' | '*' | '-' | '+' | '`') || c.is_whitespace()
+                })
+                .trim()
+                .to_string()
+        })
+        .filter(|line| !line.is_empty())
+        .collect();
+
+    let effective_lines = if !clean_title.is_empty()
+        && lines
+            .first()
+            .is_some_and(|first| first.to_lowercase() == clean_title.to_lowercase())
+    {
+        &lines[1..]
+    } else {
+        &lines[..]
+    };
+
+    let leading_non_ws_chars: usize = effective_lines
+        .iter()
+        .map(|line| line.chars().filter(|c| !c.is_whitespace()).count())
+        .sum();
+    leading_non_ws_chars <= LEADING_COVER_TEXT_CHAR_LIMIT
+}
+
+fn is_leading_cover_in_content(content: &str, title: &str) -> bool {
+    extract_cover_meta(content, title).1.unwrap_or(false)
+}
+
+fn extract_cover_meta(content: &str, title: &str) -> (Option<String>, Option<bool>) {
+    match extract_cover_image_with_offset(content) {
+        Some((src, offset)) => {
+            let leading = is_prefix_within_leading_cover_limit(&content[..offset], title);
+            (Some(src), Some(leading))
+        }
+        None => (None, None),
+    }
+}
+
+#[cfg(test)]
 fn extract_cover_image(content: &str) -> Option<String> {
+    extract_cover_image_with_offset(content).map(|(src, _)| src)
+}
+
+fn extract_cover_image_with_offset(content: &str) -> Option<(String, usize)> {
     fn valid_src(raw: &str) -> Option<String> {
         let trimmed = raw
             .trim()
@@ -4447,7 +4577,7 @@ fn extract_cover_image(content: &str) -> Option<String> {
                 }
                 if parens == 0 && k > url_start {
                     if let Some(src) = valid_src(&content[url_start..k - 1]) {
-                        return Some(src);
+                        return Some((src, i));
                     }
                 }
                 i = k;
@@ -4465,7 +4595,7 @@ fn extract_cover_image(content: &str) -> Option<String> {
                 for attr in ["data-floral-src", "data-floral-image", "src"] {
                     if let Some(raw) = extract_attr(tag, attr) {
                         if let Some(src) = valid_src(&raw) {
-                            return Some(src);
+                            return Some((src, i));
                         }
                     }
                 }
@@ -6181,6 +6311,7 @@ mod tests {
                     deleted_at: None,
                     pinned: false,
                     cover_image: None,
+                    cover_is_leading: None,
                     tags: Vec::new(),
                     tags_initialized: false,
                     todo_tag_initialized: false,
@@ -6201,6 +6332,7 @@ mod tests {
                     deleted_at: None,
                     pinned: false,
                     cover_image: None,
+                    cover_is_leading: None,
                     tags: Vec::new(),
                     tags_initialized: false,
                     todo_tag_initialized: false,
@@ -6489,6 +6621,7 @@ mod tests {
                     deleted_at: None,
                     pinned: false,
                     cover_image: None,
+                    cover_is_leading: None,
                     tags: vec!["工作".into()],
                     tags_initialized: true,
                     todo_tag_initialized: false,
@@ -6509,6 +6642,7 @@ mod tests {
                     deleted_at: None,
                     pinned: false,
                     cover_image: None,
+                    cover_is_leading: None,
                     tags: vec!["待办".into()],
                     tags_initialized: true,
                     todo_tag_initialized: false,
@@ -6529,6 +6663,7 @@ mod tests {
                     deleted_at: Some(1_700_000_000_000),
                     pinned: false,
                     cover_image: None,
+                    cover_is_leading: None,
                     tags: Vec::new(),
                     tags_initialized: true,
                     todo_tag_initialized: false,
@@ -6750,6 +6885,7 @@ mod tests {
                         deleted_at: None,
                         pinned: false,
                         cover_image: None,
+                        cover_is_leading: None,
                         tags: Vec::new(),
                         tags_initialized: false,
                         todo_tag_initialized: true,
@@ -6770,6 +6906,7 @@ mod tests {
                         deleted_at: Some(1_700_000_000_000),
                         pinned: false,
                         cover_image: None,
+                        cover_is_leading: None,
                         tags: Vec::new(),
                         tags_initialized: true,
                         todo_tag_initialized: true,
@@ -6969,5 +7106,168 @@ mod tests {
         let parsed: AppConfig = serde_json::from_str(legacy).unwrap();
         assert_eq!(parsed.font_choice, "harmony");
         assert_eq!(parsed.custom_font_family, "");
+    }
+
+    #[test]
+    fn extract_cover_meta_detects_leading_and_trailing_covers() {
+        assert_eq!(
+            extract_cover_meta("![](images/n1/a.png)", ""),
+            (Some("images/n1/a.png".to_string()), Some(true))
+        );
+        assert_eq!(
+            extract_cover_meta("# 周报\n\n![](images/n1/a.png)", "周报"),
+            (Some("images/n1/a.png".to_string()), Some(true))
+        );
+        assert_eq!(
+            extract_cover_meta(
+                "- [ ] pc这里为什么是空白的预览图。\n![](images/n1/a.png)",
+                "bug-12.7.1"
+            ),
+            (Some("images/n1/a.png".to_string()), Some(true))
+        );
+        let trailing = concat!(
+            "- [x] 经常性点击清理未使用图片，有20张\n",
+            "- [x] 图片编辑工具底下那一排，第一个【选择】可以固定第一个。\n",
+            "- [x] pc上设置里面增加字体自定义的选项\n",
+            "- [x] 图中标题下方的时间，字数，分类层级，显示不整齐\n",
+            "![](images/n1/trailing.jpg)"
+        );
+        assert_eq!(
+            extract_cover_meta(trailing, "bug-12.6.1"),
+            (Some("images/n1/trailing.jpg".to_string()), Some(false))
+        );
+        assert_eq!(
+            extract_cover_meta(
+                "<div><p>标题</p><img src=\"images/n1/b.png\"></div>",
+                "标题"
+            ),
+            (Some("images/n1/b.png".to_string()), Some(true))
+        );
+        assert_eq!(
+            extract_cover_meta("中文测试 <a中> 边界\n![](images/n1/c.png)", ""),
+            (Some("images/n1/c.png".to_string()), Some(true))
+        );
+        assert_eq!(extract_cover_meta("纯文本无封面", "无图"), (None, None));
+    }
+
+    #[test]
+    fn list_notes_backfills_cover_is_leading_once_without_moving_timestamps_or_dropping_trash() {
+        let dir = std::env::temp_dir().join(format!(
+            "suji-cover-leading-backfill-{}-{}",
+            std::process::id(),
+            Uuid::new_v4().simple()
+        ));
+        let store = NoteStore::new(dir.clone(), dir.clone());
+        fs::create_dir_all(store.notes_dir()).unwrap();
+
+        let lead_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        let trail_id = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+        let trash_id = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+        let old_ts = DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        fs::write(
+            store.notes_dir().join(format!("{lead_id}_lead.md")),
+            "# lead\n![](images/lead.png)",
+        )
+        .unwrap();
+        fs::write(
+            store.notes_dir().join(format!("{trail_id}_trail.md")),
+            "- [x] 这里有足够长的前导文字超过三十个非空白字符以验证非首部封面判定\n![](images/trail.png)",
+        )
+        .unwrap();
+        fs::write(
+            store.notes_dir().join(format!("{trash_id}_trash.md")),
+            "回收站",
+        )
+        .unwrap();
+
+        store
+            .save_metadata(&MetadataFile {
+                notes: vec![
+                    NoteMetadata {
+                        id: lead_id.into(),
+                        title: "lead".into(),
+                        file_name: format!("{lead_id}_lead.md"),
+                        category: String::new(),
+                        created_at: old_ts,
+                        updated_at: old_ts,
+                        word_count: 10,
+                        preview: String::new(),
+                        kind: "markdown".into(),
+                        deleted_at: None,
+                        pinned: false,
+                        cover_image: Some("images/lead.png".into()),
+                        cover_is_leading: None,
+                        tags: Vec::new(),
+                        tags_initialized: true,
+                        todo_tag_initialized: true,
+                        media_meta_initialized: true,
+                        has_audio: false,
+                        privacy: String::new(),
+                    },
+                    NoteMetadata {
+                        id: trail_id.into(),
+                        title: "trail".into(),
+                        file_name: format!("{trail_id}_trail.md"),
+                        category: String::new(),
+                        created_at: old_ts,
+                        updated_at: old_ts,
+                        word_count: 40,
+                        preview: String::new(),
+                        kind: "markdown".into(),
+                        deleted_at: None,
+                        pinned: false,
+                        cover_image: Some("images/trail.png".into()),
+                        cover_is_leading: None,
+                        tags: Vec::new(),
+                        tags_initialized: true,
+                        todo_tag_initialized: true,
+                        media_meta_initialized: true,
+                        has_audio: false,
+                        privacy: String::new(),
+                    },
+                    NoteMetadata {
+                        id: trash_id.into(),
+                        title: "trash".into(),
+                        file_name: format!("{trash_id}_trash.md"),
+                        category: String::new(),
+                        created_at: old_ts,
+                        updated_at: old_ts,
+                        word_count: 3,
+                        preview: "回收站".into(),
+                        kind: "markdown".into(),
+                        deleted_at: Some(1_700_000_000_000),
+                        pinned: false,
+                        cover_image: None,
+                        cover_is_leading: None,
+                        tags: Vec::new(),
+                        tags_initialized: true,
+                        todo_tag_initialized: true,
+                        media_meta_initialized: true,
+                        has_audio: false,
+                        privacy: String::new(),
+                    },
+                ],
+                ..Default::default()
+            })
+            .unwrap();
+
+        let listed = store.list_notes().unwrap();
+        assert_eq!(listed.len(), 2);
+        let lead = listed.iter().find(|n| n.id == lead_id).unwrap();
+        let trail = listed.iter().find(|n| n.id == trail_id).unwrap();
+        assert_eq!(lead.cover_is_leading, Some(true));
+        assert_eq!(trail.cover_is_leading, Some(false));
+        assert_eq!(lead.updated_at, old_ts);
+        assert_eq!(trail.updated_at, old_ts);
+        assert_eq!(store.list_trash_notes().unwrap().len(), 1);
+
+        let meta_path = dir.join("metadata.json");
+        let saved_json = fs::read_to_string(&meta_path).unwrap();
+        let reparsed: MetadataFile = serde_json::from_str(&saved_json).unwrap();
+        let disk_trail = reparsed.notes.iter().find(|n| n.id == trail_id).unwrap();
+        assert_eq!(disk_trail.cover_is_leading, Some(false));
+        let _ = fs::remove_dir_all(dir);
     }
 }

@@ -289,10 +289,13 @@ private fun NoteListRowCard(
             if (note.hasAudio) "语音记录" else blankLabel
         }
     }
-    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.privacy) {
+    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.coverIsLeading, note.privacy) {
         if (CoverMetaCache.isCoverAtLeadingPosition(note)) note.coverImage else null
     }
     var thumbFailed by remember(coverRef) { mutableStateOf(false) }
+    var isTallThumb by remember(coverRef) {
+        mutableStateOf(coverRef != null && CoverMetaCache.isTallPortrait(coverRef))
+    }
     val indent = (depth * 14).dp
     val guideColor = colors.accent.copy(alpha = 0.16f)
 
@@ -330,7 +333,14 @@ private fun NoteListRowCard(
                     model = req,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    alignment = CoverMetaCache.coverCropAlignment(isTallThumb),
                     onError = { thumbFailed = true },
+                    onSuccess = { result ->
+                        val image = result.result.image
+                        CoverMetaCache.putAspect(coverRef, image.width, image.height)
+                        val tall = CoverMetaCache.isTallPortraitRatio(image.width, image.height)
+                        if (tall != isTallThumb) isTallThumb = tall
+                    },
                     modifier = Modifier
                         .size(40.dp)
                         .clip(RoundedCornerShape(8.dp))

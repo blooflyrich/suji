@@ -58,10 +58,13 @@ internal fun FocusedMiniNotePreviewCard(
     val blankLabel = sujiString(R.string.tr_common_blank_note)
     val uncatLabel = sujiString(R.string.tr_main_category_uncategorized)
 
-    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.privacy) {
+    val coverRef = remember(note.id, note.updatedAt, note.coverImage, note.coverIsLeading, note.privacy) {
         if (CoverMetaCache.isCoverAtLeadingPosition(note)) note.coverImage else null
     }
     var imgFailed by remember(coverRef) { mutableStateOf(false) }
+    var isTallCover by remember(coverRef) {
+        mutableStateOf(coverRef != null && CoverMetaCache.isTallPortrait(coverRef))
+    }
 
     val titleText = remember(note.title, note.preview, note.privacy, untitled) {
         NoteDisplayUtils.getDisplayTitle(note, untitledLabel = untitled)
@@ -98,7 +101,14 @@ internal fun FocusedMiniNotePreviewCard(
                     model = req,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
+                    alignment = CoverMetaCache.coverCropAlignment(isTallCover),
                     onError = { imgFailed = true },
+                    onSuccess = { result ->
+                        val image = result.result.image
+                        CoverMetaCache.putAspect(coverRef, image.width, image.height)
+                        val tall = CoverMetaCache.isTallPortraitRatio(image.width, image.height)
+                        if (tall != isTallCover) isTallCover = tall
+                    },
                     modifier = Modifier.fillMaxWidth().heightIn(max = 104.dp).background(colors.paperDeep.copy(alpha = 0.25f))
                 )
                 HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.28f), thickness = 0.5.dp)
