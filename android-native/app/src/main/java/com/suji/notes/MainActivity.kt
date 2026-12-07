@@ -3,9 +3,9 @@ package com.suji.notes
 import android.animation.ObjectAnimator
 import android.app.ActivityManager
 import android.app.UiModeManager
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
-import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -17,12 +17,22 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.captionBar
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.windowInsetsTopHeight
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.animation.doOnEnd
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -39,12 +49,18 @@ import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTheme
 import java.lang.ref.WeakReference
 
+internal fun resolveSystemDarkMode(configUiMode: Int, uiModeManagerNightMode: Int?): Boolean {
+    val nightMask = configUiMode and Configuration.UI_MODE_NIGHT_MASK
+    if (nightMask == Configuration.UI_MODE_NIGHT_YES) return true
+    return uiModeManagerNightMode == UiModeManager.MODE_NIGHT_YES
+}
+
 /**
- * 精简版纯原生入口 Activity（≤ 230 行）：
+ * 精简版纯原生入口 Activity：
  * - 首行同步标记前台并隐藏悬浮球（1:1 v3.2.2 根治冷启动悬浮球闪现）；
  * - 完整承接 `FloatingBubbleService` 入库回调、冷/热启动「全屏编辑」跳转与桌面快捷方式；
  * - 暗匣视图与防窥笔记详情自动开启 `FLAG_SECURE` 防截屏与多任务缩略图泄露；
- * - 延迟至 `onStop()` 才落锁暗匣并同步系统级夜色模式（1:1 v3.2.1 杜绝三星 One UI 前台切色撕裂）。
+ * - 延迟至 `onStop()` 才落锁暗匣并维持系统级夜色随系统，小窗顶部系统框严格跟随系统深浅色。
  */
 class MainActivity : AppCompatActivity() {
 
@@ -73,6 +89,10 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         activeInstance = WeakReference(this)
         refreshWindowModeStates()
+        applyWindowBarAppearances(
+            appIsDark = systemDarkState,
+            paperArgb = if (systemDarkState) DARK_CAPTION_COLOR else LIGHT_PAPER_COLOR
+        )
         handleIncomingIntent(intent)
 
         setContent {
@@ -92,12 +112,7 @@ class MainActivity : AppCompatActivity() {
                     val colors = LocalSujiColors.current
 
                     LaunchedEffect(colors.isDark, colors.paper, isMultiWindowState, systemDarkState) {
-                        window.decorView.setBackgroundColor(colors.paper.toArgb())
-                        val controller = WindowCompat.getInsetsController(window, window.decorView)
-                        val lightCaptionOrStatus = if (isMultiWindowState) !systemDarkState else !colors.isDark
-                        controller.isAppearanceLightStatusBars = lightCaptionOrStatus
-                        controller.isAppearanceLightNavigationBars = !colors.isDark
-                        applySystemCaptionAppearance(colors.paper.toArgb())
+                        applyWindowBarAppearances(appIsDark = colors.isDark, paperArgb = colors.paper.toArgb())
                     }
 
                     val activeEditorNoteId = (session.route as? SujiRoute.Editor)?.noteId
@@ -114,7 +129,17 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     CompositionLocalProvider(LocalSujiBackground provides session.background) {
-                        SujiAppShell(vm = vm)
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsTopHeight(WindowInsets.captionBar)
+                                    .background(if (systemDarkState) Color(DARK_CAPTION_COLOR) else colors.paper)
+                            )
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                SujiAppShell(vm = vm)
+                            }
+                        }
                     }
                 }
             }
@@ -229,31 +254,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun readSystemNightMode(fallbackConfig: Configuration = resources.configuration): Boolean {
-        val sysNight = Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        val mask = if (sysNight != Configuration.UI_MODE_NIGHT_UNDEFINED) {
-            sysNight
-        } else {
-            fallbackConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        }
-        return mask == Configuration.UI_MODE_NIGHT_YES
+        val uiModeMgr = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        return resolveSystemDarkMode(fallbackConfig.uiMode, uiModeMgr?.nightMode)
     }
 
-    private fun applySystemCaptionAppearance(paperArgb: Int) {
+    private fun applyWindowBarAppearances(appIsDark: Boolean, paperArgb: Int) {
+        val decorBg = if (isMultiWindowState && systemDarkState) DARK_CAPTION_COLOR else paperArgb
+        window.decorView.setBackgroundColor(decorBg)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = if (isMultiWindowState) !systemDarkState else !appIsDark
+        controller.isAppearanceLightNavigationBars = !appIsDark
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
-            val appearance = if (systemDarkState) 0 else WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
+            val lightFlag = if (systemDarkState) 0 else WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
+            val transFlag = if (isMultiWindowState) WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND else 0
+            val mask = WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS or
+                WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND
             runCatching {
-                window.insetsController?.setSystemBarsAppearance(
-                    appearance,
-                    WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS,
-                )
+                window.insetsController?.setSystemBarsAppearance(lightFlag or transFlag, mask)
             }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val primaryColor = if (systemDarkState) 0xFF1E2022.toInt() else paperArgb
+            val captionColor = if (systemDarkState) DARK_CAPTION_COLOR else paperArgb
             runCatching {
                 setTaskDescription(
                     ActivityManager.TaskDescription.Builder()
-                        .setPrimaryColor(primaryColor)
+                        .setPrimaryColor(captionColor)
+                        .setBackgroundColor(captionColor)
+                        .setStatusBarColor(captionColor)
                         .build()
                 )
             }
@@ -272,6 +300,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     companion object {
+        private const val DARK_CAPTION_COLOR = 0xFF1E2022.toInt()
+        private const val LIGHT_PAPER_COLOR = 0xFFF6F3EC.toInt()
+
         @Volatile
         private var activeInstance: WeakReference<MainActivity>? = null
 

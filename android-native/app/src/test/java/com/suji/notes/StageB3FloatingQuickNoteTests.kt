@@ -1,5 +1,7 @@
 package com.suji.notes
 
+import android.app.UiModeManager
+import android.content.res.Configuration
 import com.suji.notes.core.Note
 import com.suji.notes.core.PendingQuickNoteItem
 import com.suji.notes.core.QuickNoteContentComposer
@@ -387,6 +389,15 @@ class StageB3FloatingQuickNoteTests {
         } finally {
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun resolveSystemDarkModeHandlesConfigAndUiModeManagerWithoutGetSystemBug() {
+        assertTrue(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_YES, UiModeManager.MODE_NIGHT_NO))
+        assertTrue(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_NO, UiModeManager.MODE_NIGHT_YES))
+        assertFalse(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_NO, UiModeManager.MODE_NIGHT_NO))
+        assertFalse(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_UNDEFINED, null))
+        assertTrue(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_YES, null))
     }
 
     private fun createTempDirCompat(prefix: String): File {

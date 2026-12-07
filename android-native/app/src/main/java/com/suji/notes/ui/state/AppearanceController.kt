@@ -1,9 +1,10 @@
 package com.suji.notes.ui.state
 
 import android.app.Application
-import android.content.res.Configuration
-import android.content.res.Resources
+import android.app.UiModeManager
+import android.content.Context
 import com.suji.notes.core.AppConfig
+import com.suji.notes.resolveSystemDarkMode
 import com.suji.notes.core.FontChoice
 import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.core.SujiRepository
@@ -37,13 +38,8 @@ class AppearanceController(
     private var writingPersistJob: Job? = null
 
     fun isSystemDarkNow(): Boolean {
-        val sysNight = Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        val mask = if (sysNight != Configuration.UI_MODE_NIGHT_UNDEFINED) {
-            sysNight
-        } else {
-            app.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-        }
-        return mask == Configuration.UI_MODE_NIGHT_YES
+        val uiModeMgr = app.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        return resolveSystemDarkMode(app.resources.configuration.uiMode, uiModeMgr?.nightMode)
     }
 
     fun setPaperTheme(paperId: String) {
