@@ -4022,7 +4022,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "suji"
-version = "4.0.3"
+version = "4.0.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -4062,7 +4062,7 @@ dependencies = [
 
 [[package]]
 name = "suji-android"
-version = "4.0.3"
+version = "4.0.4"
 dependencies = [
  "chrono",
  "jni",
@@ -4074,7 +4074,7 @@ dependencies = [
 
 [[package]]
 name = "suji-core"
-version = "4.0.3"
+version = "4.0.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
