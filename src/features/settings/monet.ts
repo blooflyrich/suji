@@ -70,6 +70,44 @@ export function rgbToHex(r: number, g: number, b: number): string {
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
 }
 
+/** 精确 RGB 线性混色（weight = 0 返回原纸色，weight = 1 返回目标莫奈色）。 */
+export function mixHexColors(baseHex: string, targetHex: string, weight: number): string {
+  const w = clamp(weight, 0, 1);
+  const [br, bg, bb] = parseHexRgb(baseHex);
+  const [tr, tg, tb] = parseHexRgb(targetHex);
+  return rgbToHex(br + (tr - br) * w, bg + (tg - bg) * w, bb + (tb - bb) * w);
+}
+
+export interface PaperSurfaceColors {
+  paper: string;
+  paperWarm: string;
+  paperDeep: string;
+  ink: string;
+  inkSoft: string;
+  inkFaint: string;
+  inkGhost: string;
+  stone: string;
+  cloud: string;
+}
+
+/** 在所选 5 款静态东方纸色上混入柔和莫奈纸染，同时严格维持浅/深明度与对比度区分。 */
+export function buildMonetTintedPaperSurface(
+  base: PaperSurfaceColors,
+  monet: OrientalMonetPalette,
+): PaperSurfaceColors {
+  return {
+    paper: mixHexColors(base.paper, monet.paper, 0.62),
+    paperWarm: mixHexColors(base.paperWarm, monet.paperWarm, 0.62),
+    paperDeep: mixHexColors(base.paperDeep, monet.paperDeep, 0.62),
+    ink: mixHexColors(base.ink, monet.ink, 0.35),
+    inkSoft: mixHexColors(base.inkSoft, monet.inkSoft, 0.35),
+    inkFaint: mixHexColors(base.inkFaint, monet.inkFaint, 0.35),
+    inkGhost: mixHexColors(base.inkGhost, monet.inkGhost, 0.35),
+    stone: mixHexColors(base.stone, monet.stone, 0.35),
+    cloud: mixHexColors(base.cloud, monet.cloud, 0.45),
+  };
+}
+
 /** RGB (0–255) -> HSL (h: 0–360, s: 0–100, l: 0–100) */
 export function rgbToHsl(r: number, g: number, b: number): [number, number, number] {
   const rn = clamp(r, 0, 255) / 255;
@@ -253,12 +291,7 @@ export function buildOrientalMonetPalette(
 }
 
 /** 将任意提取到的主色（如封面图平均色或标签色）柔化为适合液态玻璃折射的 "r, g, b"。 */
-export function harmonizeGlassTintRgb(
-  r: number,
-  g: number,
-  b: number,
-  isDark = false,
-): string {
+export function harmonizeGlassTintRgb(r: number, g: number, b: number, isDark = false): string {
   const [h, s] = rgbToHsl(r, g, b);
   const safeH = s < 8 ? 144 : h;
   const safeS = clamp(s < 8 ? 30 : s * 0.85, 30, 62);
@@ -276,7 +309,7 @@ export function deriveCardFallbackPrismRgb(
   for (let i = 0; i < seedKey.length; i += 1) {
     hash = (hash * 31 + seedKey.charCodeAt(i)) | 0;
   }
-  const hueOffset = ((Math.abs(hash) % 37) - 18); // -18° ~ +18°
+  const hueOffset = (Math.abs(hash) % 37) - 18; // -18° ~ +18°
   const [r, g, b] = parseHexRgb(baseHex);
   const [h, s] = rgbToHsl(r, g, b);
   const safeH = ((s < 8 ? 144 : h) + hueOffset + 360) % 360;

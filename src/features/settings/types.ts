@@ -2,13 +2,9 @@ export type ViewMode = "edit" | "split" | "preview";
 
 export type ThemeOption = "light" | "dark" | "system";
 
-export type PaperThemeId =
-  | "xuan"
-  | "frost"
-  | "bamboo-mist"
-  | "parchment-dark"
-  | "pine-ink"
-  | "monet";
+export type PaperThemeId = "xuan" | "frost" | "bamboo-mist" | "parchment-dark" | "pine-ink";
+
+export type AccentMode = "paper" | "monet";
 
 export type PaperTexture = "off" | "subtle" | "rich";
 
@@ -34,6 +30,8 @@ export interface AppConfig {
   tileColorMode: TileColorMode;
   theme: ThemeOption;
   paperTheme?: PaperThemeId;
+  accentMode?: AccentMode;
+  monetTintPaper?: boolean;
   paperTexture?: PaperTexture;
   liquidGlassCards?: boolean;
   showVaultTopbarButton?: boolean;

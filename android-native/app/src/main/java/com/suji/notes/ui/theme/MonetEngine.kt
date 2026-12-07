@@ -83,6 +83,18 @@ object MonetEngine {
     fun rgbToHex(r: Int, g: Int, b: Int): String =
         "#%02x%02x%02x".format(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
 
+    /** 精确 RGB 线性混色（weight = 0 返回原纸色，weight = 1 返回目标莫奈色）。 */
+    fun mixHex(baseHex: String, targetHex: String, weight: Float): String {
+        val w = weight.coerceIn(0f, 1f)
+        val (br, bg, bb) = parseHexRgb(baseHex)
+        val (tr, tg, tb) = parseHexRgb(targetHex)
+        return rgbToHex(
+            (br + (tr - br) * w).roundToInt(),
+            (bg + (tg - bg) * w).roundToInt(),
+            (bb + (tb - bb) * w).roundToInt()
+        )
+    }
+
     fun rgbToHsl(r: Int, g: Int, b: Int): Triple<Float, Float, Float> {
         val rn = r.coerceIn(0, 255) / 255f
         val gn = g.coerceIn(0, 255) / 255f

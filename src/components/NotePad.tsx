@@ -361,7 +361,13 @@ export function NotePad({
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme", "data-paper-theme"],
+      attributeFilter: [
+        "data-theme",
+        "data-paper-theme",
+        "data-accent-mode",
+        "data-monet-tint-paper",
+        "style",
+      ],
     });
     return () => observer.disconnect();
   }, [tileColorMode, tileColorRaw]);

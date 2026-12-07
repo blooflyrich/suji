@@ -3216,14 +3216,13 @@ export function MainWindow({
 
   const handleQuickSelectPaperTheme = useCallback(
     (paperTheme: PaperThemeId) => {
-      const currentThemeOpt = settingsConfig?.theme ?? "system";
-      const meta = getPaperThemeMeta(
-        paperTheme,
-        currentThemeOpt === "dark" ? "dark" : currentThemeOpt === "light" ? "light" : undefined,
-      );
-      const nextMode = meta.dynamic ? currentThemeOpt : meta.mode;
-      applyTheme(nextMode, paperTheme);
-      watchSystemTheme(nextMode, paperTheme);
+      const meta = getPaperThemeMeta(paperTheme);
+      const nextMode = meta.mode;
+      const paperTexture = settingsConfig?.paperTexture;
+      const accentMode = settingsConfig?.accentMode;
+      const monetTintPaper = settingsConfig?.monetTintPaper;
+      applyTheme(nextMode, paperTheme, paperTexture, accentMode, monetTintPaper);
+      watchSystemTheme(nextMode, paperTheme, paperTexture, accentMode, monetTintPaper);
       if (settingsConfig) {
         handleSettingsChange({
           ...settingsConfig,
@@ -3235,7 +3234,7 @@ export function MainWindow({
           .then((cfg) =>
             handleSettingsChange({
               ...cfg,
-              theme: meta.dynamic ? cfg.theme : meta.mode,
+              theme: meta.mode,
               paperTheme,
             }),
           )
@@ -4740,8 +4739,11 @@ export function MainWindow({
         setCachedMonetSeedHex(forcedSeed);
       }
       const cfg = settingsConfigRef.current;
-      if (cfg?.paperTheme === "monet") {
-        applyTheme(cfg.theme, "monet", cfg.paperTexture);
+      if (
+        cfg &&
+        (cfg.accentMode === "monet" || (cfg.paperTheme as string | undefined) === "monet")
+      ) {
+        applyTheme(cfg.theme, cfg.paperTheme, cfg.paperTexture, cfg.accentMode, cfg.monetTintPaper);
       }
       setMonetRevision((v) => v + 1);
     };
@@ -7412,7 +7414,7 @@ export function MainWindow({
                       notes={filteredNotes}
                       selectedId={isMobile ? null : selectedId}
                       isMobile={isMobile}
-                      themeKey={`${settingsConfig?.theme ?? "system"}:${settingsConfig?.paperTheme ?? "xuan"}:${monetRevision}`}
+                      themeKey={`${settingsConfig?.theme ?? "system"}:${settingsConfig?.paperTheme ?? "xuan"}:${settingsConfig?.accentMode ?? "paper"}:${settingsConfig?.monetTintPaper ? "1" : "0"}:${monetRevision}`}
                       activeTags={activeTags}
                       imageBaseDir={imageBaseDir ?? undefined}
                       searchQuery={deferredSearchQuery}
@@ -7432,6 +7434,7 @@ export function MainWindow({
                           notes={pinnedFilteredNotes}
                           selectedId={isMobile ? null : selectedId}
                           hoveredId={menuTargetNoteId}
+                          themeKey={`${settingsConfig?.theme ?? "system"}:${settingsConfig?.paperTheme ?? "xuan"}:${settingsConfig?.accentMode ?? "paper"}:${monetRevision}`}
                           searchQuery={deferredSearchQuery}
                           searchSnippets={searchSnippets}
                           imageBaseDir={imageBaseDir ?? undefined}
@@ -7454,6 +7457,7 @@ export function MainWindow({
                             notesByCategory={notesByCategory}
                             selectedId={isMobile ? null : selectedId}
                             hoveredId={menuTargetNoteId}
+                            themeKey={`${settingsConfig?.theme ?? "system"}:${settingsConfig?.paperTheme ?? "xuan"}:${settingsConfig?.accentMode ?? "paper"}:${monetRevision}`}
                             activeCategory={activeCategory}
                             collapsedCategories={collapsedCategories}
                             forceExpandPaths={forceExpandPaths}

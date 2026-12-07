@@ -10,6 +10,7 @@ import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.ui.design.SujiBackgroundSpec
 import com.suji.notes.ui.theme.MonetEngine
+import com.suji.notes.ui.theme.normalizeAccentMode
 import com.suji.notes.ui.theme.resolvePaperThemeForMode
 import com.suji.notes.ui.theme.resolveSujiColors
 import kotlinx.coroutines.CoroutineScope
@@ -43,9 +44,38 @@ class AppearanceController(
     }
 
     fun setPaperTheme(paperId: String) {
-        repo.setPaperThemeId(paperId)
-        sessionFlow.update { it.copy(paperThemeId = paperId) }
-        persistConfig { it.copy(paperTheme = paperId) }
+        val clean = resolvePaperThemeForMode(sessionFlow.value.themeMode, paperId, isSystemDarkNow())
+        repo.setPaperThemeId(clean)
+        sessionFlow.update { it.copy(paperThemeId = clean) }
+        persistConfig { it.copy(paperTheme = clean) }
+        syncFloatingThemePalette()
+    }
+
+    fun selectPaperTheme(paperId: String, isDark: Boolean) {
+        val nextMode = if (isDark) "dark" else "light"
+        val cleanPaper = resolvePaperThemeForMode(nextMode, paperId, isDark)
+        repo.setThemeMode(nextMode)
+        repo.setPaperThemeId(cleanPaper)
+        sessionFlow.update { it.copy(themeMode = nextMode, paperThemeId = cleanPaper) }
+        persistConfig { it.copy(theme = nextMode, paperTheme = cleanPaper) }
+        syncFloatingThemePalette()
+    }
+
+    fun setAccentMode(mode: String) {
+        val clean = normalizeAccentMode(mode)
+        repo.setAccentMode(clean)
+        sessionFlow.update { it.copy(accentMode = clean) }
+        persistConfig { it.copy(accentMode = clean) }
+        syncFloatingThemePalette()
+        if (clean == "monet") {
+            refreshMonetWallpaperIfAuto()
+        }
+    }
+
+    fun setMonetTintPaper(enabled: Boolean) {
+        repo.setMonetTintPaper(enabled)
+        sessionFlow.update { it.copy(monetTintPaper = enabled) }
+        persistConfig { it.copy(monetTintPaper = enabled) }
         syncFloatingThemePalette()
     }
 
@@ -268,73 +298,10 @@ class AppearanceController(
         }
     }
 
-    fun loadCachedBackground(): SujiBackgroundSpec = SujiBackgroundSpec(
-        imagePath = repo.getBackgroundImagePath(),
-        displayName = repo.getBackgroundImageName(),
-        fit = repo.getBackgroundFit(),
-        dim = repo.getBackgroundDim(),
-        blur = repo.getBackgroundBlur(),
-        scale = repo.getBackgroundScale(),
-        positionX = repo.getBackgroundPositionX(),
-        positionY = repo.getBackgroundPositionY()
-    )
+    fun loadCachedBackground(): SujiBackgroundSpec = AppearanceConfigSync.loadCachedBackground(repo)
 
-    fun reconcileFromConfig(config: AppConfig?, s: AppSessionState): AppSessionState {
-        val resolvedLocale = config?.locale?.let(SujiLocaleManager::normalizeTag) ?: s.locale
-        val resolvedPaper = config?.paperTheme?.takeIf { it.isNotBlank() } ?: s.paperThemeId
-        val resolvedTheme = config?.theme?.takeIf { it.isNotBlank() } ?: s.themeMode
-        val resolvedTexture = config?.paperTexture?.takeIf { it.isNotBlank() } ?: s.paperTexture
-        val resolvedGlass = config?.liquidGlassCards ?: s.liquidGlassCards
-        val resolvedFontSize = config?.fontSize ?: s.fontSizeSp
-        val resolvedDefaultKind = config?.defaultNoteKind?.takeIf { it.isNotBlank() } ?: s.defaultNoteKind
-        val resolvedVaultBtn = config?.showVaultTopbarButton ?: s.showVaultTopbarButton
-        val resolvedReadingWidth = config?.readingWidth?.takeIf { it == "full" || it == "comfortable" } ?: s.readingWidth
-        val resolvedBg = if (config != null) {
-            val bgPath = config.backgroundImagePath.trim()
-            val bgName = if (bgPath.isNotEmpty()) {
-                repo.getBackgroundImageName().takeIf { repo.getBackgroundImagePath() == bgPath && it.isNotBlank() }
-                    ?: File(bgPath).name
-            } else ""
-            SujiBackgroundSpec(
-                imagePath = bgPath,
-                displayName = bgName,
-                fit = config.backgroundFit.ifBlank { "cover" },
-                dim = config.backgroundDim.toFloat().coerceIn(0f, 1f),
-                blur = config.backgroundBlur.toFloat().coerceIn(0f, 20f),
-                scale = config.backgroundScale.toFloat().coerceIn(0.5f, 2f),
-                positionX = config.backgroundPositionX.toFloat().coerceIn(0f, 100f),
-                positionY = config.backgroundPositionY.toFloat().coerceIn(0f, 100f)
-            )
-        } else s.background
-
-        repo.setLocale(resolvedLocale)
-        repo.setPaperThemeId(resolvedPaper)
-        repo.setThemeMode(resolvedTheme)
-        repo.setPaperTexture(resolvedTexture)
-        repo.setLiquidGlassCards(resolvedGlass)
-        repo.setFontSizeSp(resolvedFontSize)
-        repo.setDefaultNoteKind(resolvedDefaultKind)
-        repo.setShowVaultTopbarButton(resolvedVaultBtn)
-        repo.setReadingWidth(resolvedReadingWidth)
-        repo.saveBackgroundPrefs(
-            resolvedBg.imagePath, resolvedBg.displayName, resolvedBg.fit, resolvedBg.dim,
-            resolvedBg.blur, resolvedBg.scale, resolvedBg.positionX, resolvedBg.positionY
-        )
-
-        return s.copy(
-            config = config ?: s.config,
-            locale = resolvedLocale,
-            paperThemeId = resolvedPaper,
-            themeMode = resolvedTheme,
-            paperTexture = resolvedTexture,
-            liquidGlassCards = resolvedGlass,
-            fontSizeSp = resolvedFontSize,
-            defaultNoteKind = resolvedDefaultKind,
-            showVaultTopbarButton = resolvedVaultBtn,
-            readingWidth = resolvedReadingWidth,
-            background = resolvedBg
-        )
-    }
+    fun reconcileFromConfig(config: AppConfig?, s: AppSessionState): AppSessionState =
+        AppearanceConfigSync.reconcileFromConfig(config, s, repo, isSystemDarkNow())
 
     fun syncFloatingThemePalette() {
         val s = sessionFlow.value
@@ -344,7 +311,9 @@ class AppearanceController(
             systemDark = isSystemDarkNow(),
             monetSeedHex = s.monetSeedHex,
             paperTexture = s.paperTexture,
-            liquidGlass = s.liquidGlassCards
+            liquidGlass = s.liquidGlassCards,
+            accentMode = s.accentMode,
+            monetTintPaper = s.monetTintPaper
         )
         repo.syncFloatingTheme(
             paper = colors.paperHex,

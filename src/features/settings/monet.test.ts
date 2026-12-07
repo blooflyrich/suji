@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
   DESIGNER_MONET_PRESETS,
+  buildMonetTintedPaperSurface,
   buildOrientalMonetPalette,
   deriveCardFallbackPrismRgb,
   harmonizeGlassTintRgb,
   hslToHex,
   hslToRgb,
+  mixHexColors,
   parseHexRgb,
   rgbToHsl,
 } from "./monet";
+import { PAPER_THEMES } from "./theme";
 
 describe("monet oriental palette engine", () => {
   it("converts RGB <-> HSL cleanly", () => {
@@ -73,5 +76,26 @@ describe("monet oriental palette engine", () => {
         expect(p.stone).toMatch(/^#[0-9a-f]{6}$/);
       }
     }
+  });
+
+  it("mixes hex colors smoothly and keeps tinted light/dark paper luminance strictly distinct", () => {
+    expect(mixHexColors("#ffffff", "#000000", 0)).toBe("#ffffff");
+    expect(mixHexColors("#ffffff", "#000000", 1)).toBe("#000000");
+
+    const lightMonet = buildOrientalMonetPalette("#a86452", "light");
+    const darkMonet = buildOrientalMonetPalette("#a86452", "dark");
+    const xuan = PAPER_THEMES.find((p) => p.id === "xuan")!;
+    const frost = PAPER_THEMES.find((p) => p.id === "frost")!;
+    const pine = PAPER_THEMES.find((p) => p.id === "pine-ink")!;
+
+    const tintedXuan = buildMonetTintedPaperSurface(xuan, lightMonet);
+    const tintedFrost = buildMonetTintedPaperSurface(frost, lightMonet);
+    const tintedPine = buildMonetTintedPaperSurface(pine, darkMonet);
+
+    expect(tintedXuan.paper).not.toBe(tintedFrost.paper);
+    const [, , xuanL] = rgbToHsl(...parseHexRgb(tintedXuan.paper));
+    const [, , pineL] = rgbToHsl(...parseHexRgb(tintedPine.paper));
+    expect(xuanL).toBeGreaterThanOrEqual(93);
+    expect(pineL).toBeLessThanOrEqual(16);
   });
 });

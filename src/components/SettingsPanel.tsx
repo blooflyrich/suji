@@ -23,6 +23,7 @@ import {
   type QuickScreenshotState,
 } from "../features/platform/floatingBubble";
 import type {
+  AccentMode,
   AppConfig,
   BackgroundFit,
   DefaultNoteKind,
@@ -48,7 +49,7 @@ import {
   applyLiquidGlassCards,
   applyPaperTexture,
   applyTheme,
-  getPaperThemeMeta,
+  normalizeAccentMode,
   normalizePaperTexture,
   normalizePaperTheme,
   resolveFontStack,
@@ -368,6 +369,8 @@ export const SettingsPanel = memo(function SettingsPanel({
   }, [systemFonts, customFontDraft]);
 
   const currentPaperTexture = normalizePaperTexture(config.paperTexture);
+  const currentAccentMode: AccentMode = normalizeAccentMode(config.accentMode);
+  const currentMonetTintPaper = Boolean(config.monetTintPaper);
   const hasCustomWallpaper = Boolean(config.backgroundImagePath);
 
   return (
@@ -416,14 +419,25 @@ export const SettingsPanel = memo(function SettingsPanel({
               onChange={(v: ThemeOption) => {
                 const currentPaper = normalizePaperTheme(config.paperTheme);
                 const { resolvedPaper } = resolvePaperThemeForMode(v, currentPaper);
-                const nextPaper = currentPaper === "monet" ? "monet" : resolvedPaper;
                 onChange({
                   ...config,
                   theme: v,
-                  paperTheme: nextPaper,
+                  paperTheme: resolvedPaper,
                 });
-                applyTheme(v, nextPaper, currentPaperTexture);
-                watchSystemTheme(v, nextPaper);
+                applyTheme(
+                  v,
+                  resolvedPaper,
+                  currentPaperTexture,
+                  currentAccentMode,
+                  currentMonetTintPaper,
+                );
+                watchSystemTheme(
+                  v,
+                  resolvedPaper,
+                  currentPaperTexture,
+                  currentAccentMode,
+                  currentMonetTintPaper,
+                );
               }}
             />
           </div>
@@ -438,18 +452,7 @@ export const SettingsPanel = memo(function SettingsPanel({
               </span>
             </div>
             <div className="grid grid-cols-3 gap-1.5">
-              {PAPER_THEMES.map((rawPalette) => {
-                const palette =
-                  rawPalette.id === "monet"
-                    ? getPaperThemeMeta(
-                        "monet",
-                        config.theme === "dark"
-                          ? "dark"
-                          : config.theme === "light"
-                            ? "light"
-                            : undefined,
-                      )
-                    : rawPalette;
+              {PAPER_THEMES.map((palette) => {
                 const activePaper = normalizePaperTheme(config.paperTheme);
                 const isSelected = activePaper === palette.id;
                 return (
@@ -457,14 +460,26 @@ export const SettingsPanel = memo(function SettingsPanel({
                     key={palette.id}
                     type="button"
                     onClick={() => {
-                      const nextMode: ThemeOption = palette.dynamic ? config.theme : palette.mode;
+                      const nextMode: ThemeOption = palette.mode;
                       onChange({
                         ...config,
                         theme: nextMode,
                         paperTheme: palette.id as PaperThemeId,
                       });
-                      applyTheme(nextMode, palette.id, currentPaperTexture);
-                      watchSystemTheme(nextMode, palette.id);
+                      applyTheme(
+                        nextMode,
+                        palette.id,
+                        currentPaperTexture,
+                        currentAccentMode,
+                        currentMonetTintPaper,
+                      );
+                      watchSystemTheme(
+                        nextMode,
+                        palette.id,
+                        currentPaperTexture,
+                        currentAccentMode,
+                        currentMonetTintPaper,
+                      );
                     }}
                     title={`${palette.name} · ${palette.subtitle}`}
                     className={`flex items-center gap-2 py-1.5 px-2 rounded-xl border transition-all cursor-pointer ${
@@ -501,8 +516,59 @@ export const SettingsPanel = memo(function SettingsPanel({
                 );
               })}
             </div>
-            {normalizePaperTheme(config.paperTheme) === "monet" &&
+          </div>
+
+          <div className="space-y-2 pt-1 border-t border-paper-deep/25">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-body text-ink-faint">
+                {t("settings.monet.label", { defaultValue: "莫奈彩韵" })}
+              </span>
+              <span className="text-[10px] font-body text-ink-ghost">
+                {t("settings.monet.hint", { defaultValue: "强调色与卡片折射" })}
+              </span>
+            </div>
+            <SlidingButtonGroup
+              options={[
+                {
+                  value: "paper" as AccentMode,
+                  label: t("settings.monet.modePaper", { defaultValue: "跟随纸色" }),
+                },
+                {
+                  value: "monet" as AccentMode,
+                  label: t("settings.monet.modeMonet", { defaultValue: "莫奈彩韵" }),
+                },
+              ]}
+              value={currentAccentMode}
+              onChange={(nextAccent: AccentMode) => {
+                const nextPaper = normalizePaperTheme(config.paperTheme);
+                onChange({
+                  ...config,
+                  paperTheme: nextPaper,
+                  accentMode: nextAccent,
+                  monetTintPaper: currentMonetTintPaper,
+                });
+                applyTheme(
+                  config.theme,
+                  nextPaper,
+                  currentPaperTexture,
+                  nextAccent,
+                  currentMonetTintPaper,
+                );
+                watchSystemTheme(
+                  config.theme,
+                  nextPaper,
+                  currentPaperTexture,
+                  nextAccent,
+                  currentMonetTintPaper,
+                );
+                window.dispatchEvent(
+                  new CustomEvent("suji-monet-changed", { detail: monetSeedHex }),
+                );
+              }}
+            />
+            {currentAccentMode === "monet" &&
               (() => {
+                const activePaper = normalizePaperTheme(config.paperTheme);
                 const matchedPreset = monetIsManual
                   ? DESIGNER_MONET_PRESETS.find(
                       (p) => p.hex.toLowerCase() === monetSeedHex.toLowerCase(),
@@ -512,10 +578,6 @@ export const SettingsPanel = memo(function SettingsPanel({
                 const [seedH, seedS] = rgbToHsl(seedR, seedG, seedB);
                 const currentHue = Math.round(seedS < 3 ? 210 : seedH);
                 const currentChroma = Math.round(Math.min(68, Math.max(0, seedS)));
-                const resolvedMonetMode = resolvePaperThemeForMode(
-                  config.theme,
-                  "monet",
-                ).resolvedMode;
 
                 const commitManualHex = (nextHex: string) => {
                   const clean = normalizeHexColor(nextHex);
@@ -524,23 +586,19 @@ export const SettingsPanel = memo(function SettingsPanel({
                   setMonetSeedHex(clean);
                   setMonetHexDraft(clean);
                   setMonetIsManual(true);
-                  applyTheme(config.theme, "monet", currentPaperTexture);
+                  applyTheme(
+                    config.theme,
+                    activePaper,
+                    currentPaperTexture,
+                    "monet",
+                    currentMonetTintPaper,
+                  );
                   window.dispatchEvent(new CustomEvent("suji-monet-changed", { detail: clean }));
                 };
 
-                const switchMonetMode = (targetMode: "light" | "dark") => {
-                  onChange({
-                    ...config,
-                    theme: targetMode,
-                    paperTheme: "monet",
-                  });
-                  applyTheme(targetMode, "monet", currentPaperTexture);
-                  watchSystemTheme(targetMode, "monet");
-                };
-
                 return (
-                  <div className="rounded-2xl bg-paper/55 px-3.5 py-3.5 space-y-3.5">
-                    {/* 顶栏：当前雅色预览珠 + 浅/深切换 + 壁纸联动 */}
+                  <div className="rounded-2xl bg-paper/55 border border-paper-deep/35 px-3.5 py-3.5 space-y-3.5">
+                    {/* 顶栏：当前雅色预览珠 + 生效范围 + 壁纸/系统联动 */}
                     <div className="flex items-center justify-between gap-2">
                       <button
                         type="button"
@@ -565,51 +623,32 @@ export const SettingsPanel = memo(function SettingsPanel({
                               {matchedPreset
                                 ? matchedPreset.name
                                 : monetIsManual
-                                  ? "自由调色"
+                                  ? t("settings.monet.customSource", { defaultValue: "自由调色" })
                                   : capabilities.mobile
-                                    ? "壁纸取色"
-                                    : "系统强调色"}
+                                    ? t("settings.monet.wallpaperSource", {
+                                        defaultValue: "壁纸取色",
+                                      })
+                                    : t("settings.monet.systemSource", {
+                                        defaultValue: "系统强调色",
+                                      })}
                             </span>
                             <span className="text-[10px] font-mono uppercase text-ink-ghost">
                               {monetSeedHex}
                             </span>
                           </span>
                           <span className="text-[10px] font-body text-ink-faint leading-tight truncate">
-                            {resolvedMonetMode === "dark" ? "墨韵暗调" : "彩宣浅调"} ·
-                            莫奈随日夜明暗自适应
+                            {currentMonetTintPaper
+                              ? t("settings.monet.scopeTintPaper", {
+                                  defaultValue: "强调色、卡片与柔和纸染已生效",
+                                })
+                              : t("settings.monet.scopeAccentOnly", {
+                                  defaultValue: "仅渲染强调色与卡片折射，保留原纸底",
+                                })}
                           </span>
                         </span>
                       </button>
 
                       <div className="flex items-center gap-1.5 shrink-0">
-                        <div
-                          className="inline-flex items-center rounded-full p-0.5 bg-paper-warm/90"
-                          role="group"
-                          aria-label="莫奈浅深切换"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => switchMonetMode("light")}
-                            className={`px-2 h-6 rounded-full text-[10px] font-body transition-colors cursor-pointer ${
-                              resolvedMonetMode === "light"
-                                ? "bg-cloud text-ink font-medium shadow-2xs"
-                                : "text-ink-faint hover:text-ink-soft"
-                            }`}
-                          >
-                            浅
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => switchMonetMode("dark")}
-                            className={`px-2 h-6 rounded-full text-[10px] font-body transition-colors cursor-pointer ${
-                              resolvedMonetMode === "dark"
-                                ? "bg-cloud text-ink font-medium shadow-2xs"
-                                : "text-ink-faint hover:text-ink-soft"
-                            }`}
-                          >
-                            深
-                          </button>
-                        </div>
                         <button
                           type="button"
                           disabled={monetRefreshing}
@@ -621,7 +660,13 @@ export const SettingsPanel = memo(function SettingsPanel({
                               setMonetSeedHex(nextHex);
                               setMonetHexDraft(nextHex);
                               setMonetIsManual(false);
-                              applyTheme(config.theme, "monet", currentPaperTexture);
+                              applyTheme(
+                                config.theme,
+                                activePaper,
+                                currentPaperTexture,
+                                "monet",
+                                currentMonetTintPaper,
+                              );
                               window.dispatchEvent(
                                 new CustomEvent("suji-monet-changed", { detail: nextHex }),
                               );
@@ -637,12 +682,53 @@ export const SettingsPanel = memo(function SettingsPanel({
                           }}
                           className="h-7 px-2.5 rounded-full bg-paper-warm/90 text-[10.5px] font-body text-ink-soft hover:text-bamboo transition-colors cursor-pointer disabled:opacity-50"
                         >
-                          {monetRefreshing ? "读取…" : capabilities.mobile ? "壁纸" : "系统"}
+                          {monetRefreshing
+                            ? "读取…"
+                            : capabilities.mobile
+                              ? t("settings.monet.syncWallpaper", { defaultValue: "壁纸" })
+                              : t("settings.monet.syncSystem", { defaultValue: "系统" })}
                         </button>
                       </div>
                     </div>
 
-                    {/* 画廊级无框 4×2 东方矿物雅色珠阵：大触控圆珠 + 完整二字雅名，告别拥挤方框与省略号 */}
+                    <div className="pt-2 border-t border-paper-deep/25 space-y-1">
+                      <ToggleRow
+                        label={t("settings.monet.tintPaperLabel", { defaultValue: "同步微染纸面" })}
+                        checked={currentMonetTintPaper}
+                        onChange={(checked) => {
+                          onChange({
+                            ...config,
+                            paperTheme: activePaper,
+                            accentMode: "monet",
+                            monetTintPaper: checked,
+                          });
+                          applyTheme(
+                            config.theme,
+                            activePaper,
+                            currentPaperTexture,
+                            "monet",
+                            checked,
+                          );
+                          watchSystemTheme(
+                            config.theme,
+                            activePaper,
+                            currentPaperTexture,
+                            "monet",
+                            checked,
+                          );
+                          window.dispatchEvent(
+                            new CustomEvent("suji-monet-changed", { detail: monetSeedHex }),
+                          );
+                        }}
+                      />
+                      <p className="text-[10px] leading-snug text-ink-ghost px-0.5">
+                        {t("settings.monet.tintPaperHint", {
+                          defaultValue: "关闭仅着色强调色与卡片，开启在当前纸色上混入柔和彩韵。",
+                        })}
+                      </p>
+                    </div>
+
+                    {/* 画廊级无框 4×2 东方矿物雅色珠阵 */}
                     <div className="grid grid-cols-4 gap-y-3 gap-x-2 pt-0.5">
                       {DESIGNER_MONET_PRESETS.map((preset) => {
                         const activePreset =
@@ -695,7 +781,7 @@ export const SettingsPanel = memo(function SettingsPanel({
                       })}
                     </div>
 
-                    {/* 底部细调入口：原生自绘丝滑光谱条，彻底替代简陋系统色轮弹窗 */}
+                    {/* 底部细调入口：原生自绘丝滑光谱条 */}
                     <div className="pt-2 border-t border-paper-deep/25 space-y-2.5">
                       <button
                         type="button"
@@ -713,7 +799,11 @@ export const SettingsPanel = memo(function SettingsPanel({
                                 "conic-gradient(from 0deg, #b56a54, #a68856, #668572, #547696, #7a6d9b, #a46877, #b56a54)",
                             }}
                           />
-                          <span>自由调色 · 细调色相与浓淡</span>
+                          <span>
+                            {t("settings.monet.freeTune", {
+                              defaultValue: "自由调色 · 细调色相与浓淡",
+                            })}
+                          </span>
                         </span>
                         <span className="text-[10px] text-ink-ghost">
                           {monetStudioOpen ? "收起 ▴" : "展开 ▾"}

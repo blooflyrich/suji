@@ -460,6 +460,23 @@
       "label": "東方紙色",
       "syncHint": "同步聯動懸浮球"
     },
+    "monet": {
+      "label": "莫奈彩韻",
+      "hint": "強調色與卡片折射",
+      "badge": "莫奈",
+      "modePaper": "跟隨紙色",
+      "modeMonet": "莫奈彩韻",
+      "tintPaperLabel": "同步微染紙面",
+      "tintPaperHint": "關閉僅著色強調色與卡片，開啟在當前紙色上混入柔和彩韻。",
+      "scopeAccentOnly": "僅渲染強調色與卡片折射，保留原紙底",
+      "scopeTintPaper": "強調色、卡片與柔和紙染已生效",
+      "wallpaperSource": "壁紙取色",
+      "systemSource": "系統強調色",
+      "customSource": "自由調色",
+      "syncWallpaper": "壁紙",
+      "syncSystem": "系統",
+      "freeTune": "自由調色 · 細調色相與濃淡"
+    },
     "paperTexture": {
       "label": "宣紙肌理質感",
       "hint": "竹簾細紋 · 溫潤紙光",

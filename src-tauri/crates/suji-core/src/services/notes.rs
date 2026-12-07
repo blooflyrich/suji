@@ -128,6 +128,10 @@ pub struct AppConfig {
     pub theme: String,
     #[serde(default = "default_paper_theme")]
     pub paper_theme: String,
+    #[serde(default = "default_accent_mode")]
+    pub accent_mode: String,
+    #[serde(default)]
+    pub monet_tint_paper: bool,
     #[serde(default = "default_paper_texture")]
     pub paper_texture: String,
     #[serde(default)]
@@ -1025,6 +1029,9 @@ impl NoteStore {
         config.data_dir = expected_opt.clone();
         config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
         let mut dirty = orig_data_dir != expected_opt || orig_tab_indent != config.tab_indent_size;
+        if normalize_appearance_config(&mut config) {
+            dirty = true;
+        }
         fs::create_dir_all(self.data_dir.join("notes"))?;
         if self.migrate_macos_shortcut_default(&mut config)? {
             dirty = true;
@@ -1040,6 +1047,7 @@ impl NoteStore {
         self.ensure_config_dir()?;
         config.data_dir = Some(self.data_dir.to_string_lossy().to_string());
         config.tab_indent_size = config.tab_indent_size.clamp(1, 8);
+        normalize_appearance_config(&mut config);
         is_safe_data_dir(&self.data_dir)?;
         fs::create_dir_all(self.data_dir.join("notes"))?;
         let path = self.config_path();
@@ -3198,6 +3206,8 @@ impl NoteStore {
             tile_color_mode: default_tile_color_mode(),
             theme: default_theme(),
             paper_theme: default_paper_theme(),
+            accent_mode: default_accent_mode(),
+            monet_tint_paper: false,
             paper_texture: default_paper_texture(),
             liquid_glass_cards: false,
             show_vault_topbar_button: false,
@@ -4763,6 +4773,36 @@ fn default_paper_theme() -> String {
     "xuan".into()
 }
 
+fn default_accent_mode() -> String {
+    "paper".into()
+}
+
+const STATIC_PAPER_THEMES: [&str; 5] =
+    ["xuan", "frost", "bamboo-mist", "parchment-dark", "pine-ink"];
+
+/// Stage C3：纸色与「莫奈彩韵」解耦并无损迁移旧配置 `paperTheme == "monet"`。
+pub(crate) fn normalize_appearance_config(config: &mut AppConfig) -> bool {
+    let mut changed = false;
+    let is_dark = config.theme == "dark";
+    let fallback_paper = if is_dark { "pine-ink" } else { "xuan" };
+
+    if config.paper_theme == "monet" {
+        config.paper_theme = fallback_paper.into();
+        config.accent_mode = "monet".into();
+        changed = true;
+    } else if !STATIC_PAPER_THEMES.contains(&config.paper_theme.as_str()) {
+        config.paper_theme = fallback_paper.into();
+        changed = true;
+    }
+
+    if config.accent_mode != "paper" && config.accent_mode != "monet" {
+        config.accent_mode = default_accent_mode();
+        changed = true;
+    }
+
+    changed
+}
+
 fn default_paper_texture() -> String {
     "subtle".into()
 }
@@ -5433,6 +5473,8 @@ mod tests {
             tile_color_mode: "custom".into(),
             theme: "dark".into(),
             paper_theme: "pine-ink".into(),
+            accent_mode: "paper".into(),
+            monet_tint_paper: false,
             paper_texture: "subtle".into(),
             liquid_glass_cards: false,
             show_vault_topbar_button: false,
@@ -7307,5 +7349,60 @@ mod tests {
         let disk_trail = reparsed.notes.iter().find(|n| n.id == trail_id).unwrap();
         assert_eq!(disk_trail.cover_is_leading, Some(false));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn migrates_legacy_monet_paper_theme_losslessly_and_roundtrips_accent_fields() {
+        let store_light = test_store("monet-migrate-light");
+        fs::create_dir_all(store_light.data_dir().join("notes")).unwrap();
+        fs::write(
+            store_light.config_path(),
+            r#"{
+  "globalShortcut": "Ctrl+Space",
+  "closeToTray": true,
+  "autostart": false,
+  "defaultViewMode": "split",
+  "theme": "light",
+  "paperTheme": "monet"
+}"#,
+        )
+        .unwrap();
+        let cfg_light = store_light.load_config().expect("load light legacy monet");
+        assert_eq!(cfg_light.paper_theme, "xuan");
+        assert_eq!(cfg_light.accent_mode, "monet");
+        assert!(!cfg_light.monet_tint_paper);
+        let persisted_raw = fs::read_to_string(store_light.config_path()).unwrap();
+        assert!(persisted_raw.contains(r#""paperTheme": "xuan""#));
+        assert!(persisted_raw.contains(r#""accentMode": "monet""#));
+
+        let store_dark = test_store("monet-migrate-dark");
+        fs::create_dir_all(store_dark.data_dir().join("notes")).unwrap();
+        fs::write(
+            store_dark.config_path(),
+            r#"{
+  "globalShortcut": "Ctrl+Space",
+  "closeToTray": true,
+  "autostart": false,
+  "defaultViewMode": "split",
+  "theme": "dark",
+  "paperTheme": "monet"
+}"#,
+        )
+        .unwrap();
+        let cfg_dark = store_dark.load_config().expect("load dark legacy monet");
+        assert_eq!(cfg_dark.paper_theme, "pine-ink");
+        assert_eq!(cfg_dark.accent_mode, "monet");
+        assert!(!cfg_dark.monet_tint_paper);
+
+        let mut custom = store_light.default_config();
+        custom.paper_theme = "frost".into();
+        custom.accent_mode = "monet".into();
+        custom.monet_tint_paper = true;
+        let saved = store_light.save_config(custom).expect("save custom accent");
+        assert_eq!(saved.paper_theme, "frost");
+        assert_eq!(saved.accent_mode, "monet");
+        assert!(saved.monet_tint_paper);
+        let reloaded = store_light.load_config().expect("reload custom accent");
+        assert_eq!(reloaded, saved);
     }
 }

@@ -291,7 +291,7 @@ const WallCard = memo(function WallCard({
       onTouchCancel={isMobile && onMobileLongPress ? cancelLongPress : undefined}
       className={`floral-wall-card group relative rounded-[18px] overflow-hidden text-left border transition-[transform,border-color,box-shadow,background-color] duration-150 cursor-pointer flex flex-col ${
         isSelected
-          ? "bg-bamboo-mist/92 border-bamboo/35 shadow-[0_6px_20px_rgba(45,90,61,0.12)]"
+          ? "bg-bamboo-mist/92 border-bamboo/35 shadow-[0_6px_20px_rgba(var(--suji-accent-rgb,45,90,61),0.14)]"
           : "floral-apple-card hover:border-bamboo/30 hover:shadow-[0_6px_18px_var(--color-shadow)]"
       }`}
     >
@@ -449,10 +449,10 @@ const WallCard = memo(function WallCard({
                     onTagClick?.(tag, e.ctrlKey || e.metaKey);
                   }}
                   title={`筛选 #${tag}`}
-                  className="floral-tag-pill inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-full text-[9.5px] font-body leading-none max-w-[100px] transition-transform duration-150 active:scale-95 cursor-pointer"
+                  className="floral-tag-pill inline-flex items-center gap-0.5 h-[19px] px-1.5 rounded-full text-[9.5px] font-body leading-[1.35] max-w-[100px] transition-transform duration-150 active:scale-95 cursor-pointer"
                 >
                   <span className="floral-tag-dot w-1 h-1 rounded-full shrink-0" />
-                  <span className="truncate">{tag}</span>
+                  <span className="truncate leading-[1.35]">{tag}</span>
                 </button>
               );
             })}

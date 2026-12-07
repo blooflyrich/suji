@@ -102,6 +102,8 @@ data class AppConfig(
     val tileColorMode: String = "theme",
     val theme: String = "system",
     val paperTheme: String = "xuan",
+    val accentMode: String = "paper",
+    val monetTintPaper: Boolean = false,
     val paperTexture: String = "subtle",
     val liquidGlassCards: Boolean = false,
     val showVaultTopbarButton: Boolean = false,

@@ -479,6 +479,23 @@
       "label": "Oriental Paper Palette",
       "syncHint": "Syncs with bubble"
     },
+    "monet": {
+      "label": "Monet Accent",
+      "hint": "Accents & card glass",
+      "badge": "Monet",
+      "modePaper": "Match Paper",
+      "modeMonet": "Monet Palette",
+      "tintPaperLabel": "Subtle Paper Tint",
+      "tintPaperHint": "Off tints accents and cards only; on blends a soft Monet wash into the paper.",
+      "scopeAccentOnly": "Accents & glass tint active · Paper preserved",
+      "scopeTintPaper": "Accents, glass & soft paper wash active",
+      "wallpaperSource": "Wallpaper Seed",
+      "systemSource": "System Accent",
+      "customSource": "Custom Seed",
+      "syncWallpaper": "Wallpaper",
+      "syncSystem": "System",
+      "freeTune": "Fine-tune Hue & Chroma"
+    },
     "paperTexture": {
       "label": "Paper Grain Texture",
       "hint": "Fine bamboo lines · soft sheen",

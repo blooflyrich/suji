@@ -13,11 +13,7 @@ import {
   type PosterOptions,
   type PosterWatermarkDensity,
 } from "../features/poster/posterRenderer";
-import {
-  getPaperThemeMeta,
-  PAPER_THEMES,
-  normalizePaperTheme,
-} from "../features/settings/theme";
+import { getPaperThemeMeta, PAPER_THEMES, normalizePaperTheme } from "../features/settings/theme";
 import type { PaperThemeId } from "../features/settings/types";
 import { getErrorMessage } from "../features/notes/api";
 import { showToast } from "./Toast";
@@ -242,20 +238,27 @@ export function PosterExportModal({
               className="w-7 h-7 rounded-lg flex items-center justify-center text-ink-ghost hover:text-ink hover:bg-paper-warm cursor-pointer"
               aria-label="关闭"
             >
-              <svg width="12" height="12" viewBox="0 0 12 12" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round">
+              <svg
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                stroke="currentColor"
+                strokeWidth="1.6"
+                strokeLinecap="round"
+              >
                 <path d="M2 2l8 8M10 2l-8 8" />
               </svg>
             </button>
           </div>
         </div>
 
-        {/* 6 套东方纸色（含实时莫奈色块）切换条 */}
+        {/* 5 套东方纸色切换条 */}
         <div className="flex items-center justify-between gap-2 px-4 py-2 border-b border-paper-deep/30 bg-paper-warm/45 shrink-0 overflow-x-auto scrollbar-hidden">
           <span className="text-[11px] font-body text-ink-faint shrink-0">海报纸色</span>
           <div className="flex items-center gap-1.5">
             {PAPER_THEMES.map((item) => {
               const selected = item.id === paperTheme;
-              const liveMeta = item.id === "monet" ? getPaperThemeMeta("monet") : item;
+              const liveMeta = getPaperThemeMeta(item.id);
               return (
                 <button
                   key={item.id}

@@ -48,6 +48,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.os.SystemClock
+import com.suji.notes.R
+import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.LocalSujiClickGuard
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSingleLineInput
@@ -99,7 +101,11 @@ internal fun MonetGalleryStudio(session: AppSessionState, vm: AppSessionViewMode
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
                     Text(
-                        text = matchedPreset?.name ?: if (session.isManualMonetSeed) "自由调色" else "壁纸取色",
+                        text = matchedPreset?.name ?: if (session.isManualMonetSeed) {
+                            sujiString(R.string.tr_settings_monet_custom_source)
+                        } else {
+                            sujiString(R.string.tr_settings_monet_wallpaper_source)
+                        },
                         style = sujiTightTextStyle(fontFamily, 12.sp, 15.sp, colors.ink, FontWeight.SemiBold),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -112,27 +118,31 @@ internal fun MonetGalleryStudio(session: AppSessionState, vm: AppSessionViewMode
                     )
                 }
                 Text(
-                    text = if (colors.isDark) "墨韵暗调 · 随日夜自适应" else "彩宣浅调 · 随日夜自适应",
+                    text = if (session.monetTintPaper) {
+                        sujiString(R.string.tr_settings_monet_scope_tint_paper)
+                    } else {
+                        sujiString(R.string.tr_settings_monet_scope_accent_only)
+                    },
                     style = sujiTightTextStyle(fontFamily, 10.sp, 13.sp, colors.inkFaint),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            Row(
-                modifier = Modifier.clip(CircleShape).background(colors.paperWarm).padding(2.dp),
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                MonetModeChip("浅", !colors.isDark) { vm.appearance.setThemeMode("light") }
-                MonetModeChip("深", colors.isDark) { vm.appearance.setThemeMode("dark") }
-            }
             SujiPill(
-                text = "壁纸",
+                text = sujiString(R.string.tr_settings_monet_sync_wallpaper),
                 icon = Icons.Rounded.Refresh,
                 height = 25.dp,
                 tinted = true,
                 onClick = { vm.appearance.resetMonetToWallpaper { hex -> vm.showToast("已同步壁纸色 ${hex.uppercase()}") } }
             )
         }
+
+        SettingsToggleRow(
+            label = sujiString(R.string.tr_settings_monet_tint_paper_label),
+            hint = sujiString(R.string.tr_settings_monet_tint_paper_hint),
+            checked = session.monetTintPaper,
+            onCheckedChange = vm.appearance::setMonetTintPaper
+        )
 
         MonetMineralBeadGrid(
             seedHex = session.monetSeedHex,
@@ -157,7 +167,7 @@ internal fun MonetGalleryStudio(session: AppSessionState, vm: AppSessionViewMode
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text("自由调色 · 细调色相与浓淡", fontSize = 11.sp, color = colors.inkFaint)
+                Text(sujiString(R.string.tr_settings_monet_free_tune), fontSize = 11.sp, color = colors.inkFaint)
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = null,
@@ -333,28 +343,5 @@ private fun MonetFreeColorSliders(
                 )
             }
         }
-    }
-}
-
-@Composable
-private fun MonetModeChip(label: String, active: Boolean, onClick: () -> Unit) {
-    val colors = LocalSujiColors.current
-    val fontFamily = LocalSujiFontFamily.current
-    val clickGuard = LocalSujiClickGuard.current
-    Box(
-        modifier = Modifier
-            .height(21.dp)
-            .clip(CircleShape)
-            .background(if (active) colors.cardSurface else Color.Transparent)
-            .clickable { if (!clickGuard()) onClick() }
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = label,
-            style = sujiTightTextStyle(fontFamily, 10.sp, 12.sp, if (active) colors.ink else colors.inkFaint, if (active) FontWeight.SemiBold else FontWeight.Normal),
-            maxLines = 1,
-            softWrap = false
-        )
     }
 }

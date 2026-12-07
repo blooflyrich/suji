@@ -36,6 +36,10 @@ const PAPER_TILE_COLORS: Record<string, string> = {
 
 export function resolveSystemTileColor(): string {
   if (typeof document === "undefined") return SYSTEM_TILE_COLOR_LIGHT;
+  const inlinePaper = document.documentElement.style.getPropertyValue("--color-paper").trim();
+  if (inlinePaper.startsWith("#")) {
+    return inlinePaper;
+  }
   const paperTheme = document.documentElement.getAttribute("data-paper-theme");
   if (paperTheme && paperTheme in PAPER_TILE_COLORS) {
     return PAPER_TILE_COLORS[paperTheme];

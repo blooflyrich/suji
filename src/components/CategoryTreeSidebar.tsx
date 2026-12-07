@@ -65,6 +65,7 @@ interface NoteListCardProps {
   note: NoteMetadata;
   isSelected: boolean;
   isHovered?: boolean;
+  themeKey?: string;
   compact?: boolean;
   showCategoryBadge?: boolean;
   snippetOverride?: string;
@@ -92,6 +93,7 @@ export const NoteListCard = memo(function NoteListCard({
   note,
   isSelected,
   isHovered = false,
+  themeKey = "",
   compact = false,
   showCategoryBadge = false,
   snippetOverride,
@@ -273,6 +275,7 @@ export const NoteListCard = memo(function NoteListCard({
   const isVaultNote = note.privacy === "vault";
   const showThumb = Boolean(!isMasked && coverUrl && !thumbFailed);
   const cardRefractRgb = useMemo(() => {
+    void themeKey;
     const isDark =
       typeof document !== "undefined" &&
       document.documentElement.getAttribute("data-theme") === "dark";
@@ -283,7 +286,7 @@ export const NoteListCard = memo(function NoteListCard({
       return harmonizeGlassTintRgb(pr, pg, pb, isDark);
     }
     return deriveCardFallbackPrismRgb(note.id, getActiveAccentHex(), isDark);
-  }, [note.id, note.tags]);
+  }, [note.id, note.tags, themeKey]);
 
   const cardInner = (
     <div
@@ -397,10 +400,10 @@ export const NoteListCard = memo(function NoteListCard({
                 <span
                   key={tag}
                   style={getTagStyleVars(tag)}
-                  className="floral-tag-pill inline-flex items-center gap-0.5 h-[17px] px-1.5 rounded-full text-[9px] font-body leading-none max-w-[92px]"
+                  className="floral-tag-pill inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-full text-[9px] font-body leading-[1.35] max-w-[92px]"
                 >
                   <span className="floral-tag-dot w-1 h-1 rounded-full shrink-0" />
-                  <span className="truncate">{tag}</span>
+                  <span className="truncate leading-[1.35]">{tag}</span>
                 </span>
               ))}
               {(note.tags?.length ?? 0) > 2 ? (
@@ -583,6 +586,7 @@ interface PinnedNotesSectionProps {
   notes: NoteMetadata[];
   selectedId: string | null;
   hoveredId?: string | null;
+  themeKey?: string;
   searchQuery?: string;
   searchSnippets?: Map<string, string>;
   imageBaseDir?: string;
@@ -603,6 +607,7 @@ export const PinnedNotesSection = memo(function PinnedNotesSection({
   notes,
   selectedId,
   hoveredId = null,
+  themeKey = "",
   searchQuery,
   searchSnippets,
   imageBaseDir,
@@ -643,6 +648,7 @@ export const PinnedNotesSection = memo(function PinnedNotesSection({
             note={note}
             isSelected={note.id === selectedId}
             isHovered={note.id === hoveredId}
+            themeKey={themeKey}
             showCategoryBadge
             snippetOverride={searchSnippets?.get(note.id)}
             highlightQuery={searchQuery}
@@ -744,6 +750,7 @@ interface CategoryTreeSectionProps {
   notesByCategory: Map<string, NoteMetadata[]>;
   selectedId: string | null;
   hoveredId?: string | null;
+  themeKey?: string;
   activeCategory: string;
   collapsedCategories: Set<string>;
   forceExpandPaths: Set<string>;
@@ -788,6 +795,7 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
   notesByCategory,
   selectedId,
   hoveredId = null,
+  themeKey = "",
   activeCategory,
   collapsedCategories,
   forceExpandPaths,
@@ -1110,6 +1118,7 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
                     note={note}
                     isSelected={note.id === selectedId}
                     isHovered={note.id === hoveredId}
+                    themeKey={themeKey}
                     compact
                     showCategoryBadge={false}
                     snippetOverride={searchSnippets?.get(note.id)}

@@ -2,6 +2,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { save } from "@tauri-apps/plugin-dialog";
 import { extensionFromSource, getAttachment } from "../imageEditor/api";
 import { getPaperThemeMeta, type PaperThemeMeta } from "../settings/theme";
+import {
+  buildMonetTintedPaperSurface,
+  buildOrientalMonetPalette,
+  getCachedMonetSeedHex,
+} from "../settings/monet";
 import type { PaperThemeId } from "../settings/types";
 import { saveNativePosterToGallery, shareNativePosterImage } from "../platform/floatingBubble";
 import { getTagPigment } from "../tags/tagUtils";
@@ -520,7 +525,27 @@ export async function renderNotePoster(
   rawOptions?: Partial<PosterOptions>,
 ): Promise<{ dataUrl: string; width: number; height: number }> {
   const opts = normalizePosterOptions(rawOptions);
-  const theme: PaperThemeMeta = getPaperThemeMeta(paperThemeId);
+  const baseTheme: PaperThemeMeta = getPaperThemeMeta(paperThemeId);
+  const accentMode =
+    typeof document !== "undefined"
+      ? document.documentElement.getAttribute("data-accent-mode")
+      : null;
+  const tintPaper =
+    typeof document !== "undefined" &&
+    document.documentElement.getAttribute("data-monet-tint-paper") === "on";
+  const theme: PaperThemeMeta = (() => {
+    if (accentMode !== "monet") return baseTheme;
+    const p = buildOrientalMonetPalette(getCachedMonetSeedHex(), baseTheme.mode);
+    const tinted = tintPaper ? buildMonetTintedPaperSurface(baseTheme, p) : null;
+    return {
+      ...baseTheme,
+      ...tinted,
+      accent: p.bamboo,
+      accentLight: p.bambooLight,
+      accentMist: p.bambooMist,
+      accentGlow: p.bambooGlow,
+    };
+  })();
   const isDark = theme.mode === "dark";
   // v3.2.0：取消陈旧的双层外衬边（outerPad=0），采用通栏一体化东方卷轴宣纸排版，
   // 留白更舒展，内置细框与四季角标直接落于宣纸之上，视觉高级感大幅提升。

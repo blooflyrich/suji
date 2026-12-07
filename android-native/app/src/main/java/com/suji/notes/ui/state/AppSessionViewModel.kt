@@ -41,6 +41,8 @@ data class AppSessionState(
     val config: AppConfig = AppConfig(),
     val locale: String = SujiLocaleManager.ZH_CN,
     val paperThemeId: String = "xuan",
+    val accentMode: String = "paper",
+    val monetTintPaper: Boolean = false,
     val themeMode: String = "system",
     val paperTexture: String = "subtle",
     val liquidGlassCards: Boolean = false,
@@ -107,35 +109,8 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         observeCoreEvents()
     }
 
-    private fun buildInitialSession(): AppSessionState {
-        val manualSeed = repo.getManualMonetSeedHex()
-        val cachedSeed = repo.getCachedWallpaperSeedHex()
-        return AppSessionState(
-            locale = repo.getLocale(),
-            paperThemeId = repo.getPaperThemeId(),
-            themeMode = repo.getThemeMode(),
-            paperTexture = repo.getPaperTexture(),
-            liquidGlassCards = repo.getLiquidGlassCards(),
-            monetSeedHex = manualSeed ?: cachedSeed ?: MonetEngine.DEFAULT_SEED_HEX,
-            isManualMonetSeed = !manualSeed.isNullOrBlank(),
-            fontChoice = repo.getFontChoice(),
-            fontSizeSp = repo.getFontSizeSp(),
-            defaultNoteKind = repo.getDefaultNoteKind(),
-            readingWidth = repo.getReadingWidth(),
-            background = SujiBackgroundSpec(
-                imagePath = repo.getBackgroundImagePath(),
-                displayName = repo.getBackgroundImageName(),
-                fit = repo.getBackgroundFit(),
-                dim = repo.getBackgroundDim(),
-                blur = repo.getBackgroundBlur(),
-                scale = repo.getBackgroundScale(),
-                positionX = repo.getBackgroundPositionX(),
-                positionY = repo.getBackgroundPositionY()
-            ),
-            floatingBubbleEnabled = repo.getFloatingBubbleEnabled(),
-            showVaultTopbarButton = repo.getShowVaultTopbarButton()
-        )
-    }
+    private fun buildInitialSession(): AppSessionState =
+        AppearanceConfigSync.buildInitialSessionState(getApplication(), repo)
 
     private fun bootstrapCore() {
         val t0 = System.currentTimeMillis()

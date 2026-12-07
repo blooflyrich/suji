@@ -1,5 +1,6 @@
 package com.suji.notes
 
+import com.suji.notes.core.AppConfig
 import com.suji.notes.core.DiagEntry
 import com.suji.notes.core.QuickNoteIngestor
 import com.suji.notes.core.SujiRepository
@@ -14,10 +15,13 @@ import com.suji.notes.ui.editor.SujiMarkdownParser
 import com.suji.notes.ui.editor.TableAlign
 import com.suji.notes.ui.editor.TextBlockKind
 import com.suji.notes.ui.theme.MonetEngine
+import com.suji.notes.ui.theme.PAPER_THEME_PRESETS
 import com.suji.notes.ui.theme.TagPigments
 import com.suji.notes.ui.theme.extractAllImageSrcs
+import com.suji.notes.ui.theme.migrateLegacyAppearance
 import com.suji.notes.ui.theme.normalizeTag
 import com.suji.notes.ui.theme.resolvePaperThemeForMode
+import com.suji.notes.ui.theme.resolveSujiColors
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -86,13 +90,79 @@ class CoreLogicTests {
 
     @Test
     fun resolvePaperThemeForModeMatchesV322Behavior() {
+        assertEquals(listOf("xuan", "frost", "bamboo-mist", "parchment-dark", "pine-ink"), PAPER_THEME_PRESETS.map { it.id })
         assertEquals("pine-ink", resolvePaperThemeForMode("dark", "xuan", systemDark = false))
         assertEquals("pine-ink", resolvePaperThemeForMode("dark", "bamboo-mist", systemDark = false))
         assertEquals("xuan", resolvePaperThemeForMode("light", "pine-ink", systemDark = true))
         assertEquals("xuan", resolvePaperThemeForMode("light", "parchment-dark", systemDark = true))
         assertEquals("frost", resolvePaperThemeForMode("light", "frost", systemDark = true))
-        assertEquals("monet", resolvePaperThemeForMode("dark", "monet", systemDark = false))
-        assertEquals("monet", resolvePaperThemeForMode("light", "monet", systemDark = true))
+        assertEquals("pine-ink", resolvePaperThemeForMode("dark", "monet", systemDark = false))
+        assertEquals("xuan", resolvePaperThemeForMode("light", "monet", systemDark = true))
+    }
+
+    @Test
+    fun stageC3DecouplesMonetAccentAndMigratesLegacyPaperTheme() {
+        val lightMigrated = migrateLegacyAppearance("monet", "light", null, monetTintPaper = false, systemDark = false)
+        assertEquals("xuan", lightMigrated.paperThemeId)
+        assertEquals("monet", lightMigrated.accentMode)
+        assertFalse(lightMigrated.monetTintPaper)
+        assertTrue(lightMigrated.migrated)
+
+        val darkMigrated = migrateLegacyAppearance("monet", "dark", null, monetTintPaper = true, systemDark = false)
+        assertEquals("pine-ink", darkMigrated.paperThemeId)
+        assertEquals("monet", darkMigrated.accentMode)
+        assertTrue(darkMigrated.monetTintPaper)
+        assertTrue(darkMigrated.migrated)
+
+        val frostAccentOnly = resolveSujiColors(
+            paperThemeId = "frost",
+            themeMode = "light",
+            systemDark = false,
+            monetSeedHex = "#a86452",
+            paperTexture = "subtle",
+            liquidGlass = true,
+            accentMode = "monet",
+            monetTintPaper = false
+        )
+        assertEquals("#f6f8fb", frostAccentOnly.paperHex)
+        assertEquals("monet", frostAccentOnly.accentMode)
+        assertFalse(frostAccentOnly.monetTintPaper)
+        val monetRef = MonetEngine.buildPalette("#a86452", isDark = false)
+        assertEquals(monetRef.accentHex, frostAccentOnly.accentHex)
+
+        val frostTinted = resolveSujiColors(
+            paperThemeId = "frost",
+            themeMode = "light",
+            systemDark = false,
+            monetSeedHex = "#a86452",
+            paperTexture = "subtle",
+            liquidGlass = true,
+            accentMode = "monet",
+            monetTintPaper = true
+        )
+        assertTrue(frostTinted.paperHex != "#f6f8fb")
+        val (fr, fg, fb) = MonetEngine.parseHexRgb(frostTinted.paperHex)
+        val (_, _, fl) = MonetEngine.rgbToHsl(fr, fg, fb)
+        assertTrue("tinted light paper should stay >= 93 lightness, got $fl", fl >= 93f)
+
+        val pineTinted = resolveSujiColors(
+            paperThemeId = "pine-ink",
+            themeMode = "dark",
+            systemDark = true,
+            monetSeedHex = "#a86452",
+            paperTexture = "subtle",
+            liquidGlass = true,
+            accentMode = "monet",
+            monetTintPaper = true
+        )
+        val (pr, pg, pb) = MonetEngine.parseHexRgb(pineTinted.paperHex)
+        val (_, _, pl) = MonetEngine.rgbToHsl(pr, pg, pb)
+        assertTrue("tinted dark paper should stay <= 16 lightness, got $pl", pl <= 16f)
+
+        val json = Json { ignoreUnknownKeys = true }
+        val legacyCfg = json.decodeFromString(AppConfig.serializer(), """{"locale":"zh-CN","paperTheme":"frost"}""")
+        assertEquals("paper", legacyCfg.accentMode)
+        assertFalse(legacyCfg.monetTintPaper)
     }
 
     @Test

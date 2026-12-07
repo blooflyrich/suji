@@ -107,7 +107,9 @@ class MainActivity : AppCompatActivity() {
                     monetSeedHex = session.monetSeedHex,
                     paperTexture = session.paperTexture,
                     liquidGlass = session.liquidGlassCards,
-                    fontChoice = session.fontChoice
+                    fontChoice = session.fontChoice,
+                    accentMode = session.accentMode,
+                    monetTintPaper = session.monetTintPaper
                 ) {
                     val colors = LocalSujiColors.current
 

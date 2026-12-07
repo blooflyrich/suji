@@ -71,6 +71,8 @@ private data class PosterSheetStrings(
 fun PosterExportSheet(
     note: PosterNoteData?,
     initialPaperThemeId: String,
+    accentMode: String = "paper",
+    monetTintPaper: Boolean = false,
     monetSeedHex: String,
     monetDark: Boolean,
     resolveMediaFile: (String) -> File,
@@ -83,7 +85,7 @@ fun PosterExportSheet(
 
     AnimatedVisibility(visible = note != null, enter = fadeIn(tween(180)), exit = fadeOut(tween(150))) {
         val active = cached ?: return@AnimatedVisibility
-        PosterExportDialogContent(active, initialPaperThemeId, monetSeedHex, monetDark, resolveMediaFile, onRefreshWallpaperMonet, onDismiss, onToast)
+        PosterExportDialogContent(active, initialPaperThemeId, accentMode, monetTintPaper, monetSeedHex, monetDark, resolveMediaFile, onRefreshWallpaperMonet, onDismiss, onToast)
     }
 }
 
@@ -109,6 +111,8 @@ private fun rememberPosterSheetStrings(): PosterSheetStrings = PosterSheetString
 private fun PosterExportDialogContent(
     note: PosterNoteData,
     initialPaperThemeId: String,
+    accentMode: String,
+    monetTintPaper: Boolean,
     monetSeedHex: String,
     monetDark: Boolean,
     resolveMediaFile: (String) -> File,
@@ -122,9 +126,6 @@ private fun PosterExportDialogContent(
     val strings = rememberPosterSheetStrings()
 
     var paperThemeId by remember(note) { mutableStateOf(PosterPaletteResolver.normalizeThemeId(initialPaperThemeId)) }
-    var monetSeedOverride by remember(note) { mutableStateOf<String?>(null) }
-    var posterMonetDark by remember(note, monetDark) { mutableStateOf(monetDark) }
-    val effectiveMonetSeed = monetSeedOverride ?: monetSeedHex
     var options by remember { mutableStateOf(PosterOptionsStore.load(context, strings.defaultFooter, strings.defaultSeal)) }
     var customizeOpen by remember { mutableStateOf(false) }
     var renderedBitmap by remember { mutableStateOf<Bitmap?>(null) }
@@ -138,10 +139,10 @@ private fun PosterExportDialogContent(
         val norm = next.normalized(); options = norm; PosterOptionsStore.save(context, norm)
     }
 
-    LaunchedEffect(note, paperThemeId, options, effectiveMonetSeed, posterMonetDark, strings.labels) {
+    LaunchedEffect(note, paperThemeId, options, monetSeedHex, monetDark, accentMode, monetTintPaper, strings.labels) {
         rendering = true
         delay(120L)
-        val palette = PosterPaletteResolver.resolve(paperThemeId, effectiveMonetSeed, posterMonetDark)
+        val palette = PosterPaletteResolver.resolve(paperThemeId, monetSeedHex, monetDark, accentMode, monetTintPaper)
         runCatching {
             PosterBitmapRenderer.render(context, note, palette, options, strings.labels, resolveMediaFile)
         }.onSuccess { bmp ->
@@ -183,21 +184,7 @@ private fun PosterExportDialogContent(
                 onToggleCustomize = { customizeOpen = !customizeOpen },
                 onClose = onDismiss
             )
-            PosterThemeStrip(paperThemeId, effectiveMonetSeed, posterMonetDark) { paperThemeId = it }
-            AnimatedVisibility(
-                visible = paperThemeId == "monet",
-                enter = expandVertically(tween(200, easing = SujiTokens.EaseSilky)) + fadeIn(tween(150)),
-                exit = shrinkVertically(tween(170, easing = SujiTokens.EaseSilky)) + fadeOut(tween(120))
-            ) {
-                PosterMonetQuickBar(
-                    activeSeedHex = effectiveMonetSeed,
-                    isFollowingApp = monetSeedOverride == null,
-                    monetDark = posterMonetDark,
-                    onToggleDark = { posterMonetDark = it },
-                    onFollowApp = { monetSeedOverride = null; onRefreshWallpaperMonet() },
-                    onSelectPresetHex = { monetSeedOverride = it }
-                )
-            }
+            PosterThemeStrip(paperThemeId, monetSeedHex, monetDark, accentMode, monetTintPaper) { paperThemeId = it }
             // 零 spacedBy 父列包裹折叠样式区，杜绝收起时边框跳变（Rule 28）
             AnimatedVisibility(
                 visible = customizeOpen,

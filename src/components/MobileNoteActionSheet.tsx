@@ -117,10 +117,10 @@ export function MobileNoteActionSheet({
                   <span
                     key={tag}
                     style={getTagStyleVars(tag)}
-                    className="floral-tag-pill inline-flex items-center gap-0.5 h-[18px] px-1.5 rounded-full text-[9.5px] font-body leading-none"
+                    className="floral-tag-pill inline-flex items-center gap-0.5 h-[19px] px-1.5 rounded-full text-[9.5px] font-body leading-[1.35]"
                   >
                     <span className="floral-tag-dot w-1 h-1 rounded-full shrink-0" />
-                    <span className="truncate max-w-[84px]">{tag}</span>
+                    <span className="truncate leading-[1.35] max-w-[84px]">{tag}</span>
                   </span>
                 ))}
               </div>

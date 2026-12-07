@@ -13,6 +13,7 @@ import com.suji.notes.core.ProvideSujiLocale
 import com.suji.notes.ui.media.StandaloneImageAnnotatorStudio
 import com.suji.notes.ui.theme.MonetEngine
 import com.suji.notes.ui.theme.SujiTheme
+import com.suji.notes.ui.theme.migrateLegacyAppearance
 import java.io.File
 import java.lang.ref.WeakReference
 
@@ -47,8 +48,14 @@ class FloatingImageAnnotatorActivity : AppCompatActivity() {
 
         val repo = SujiApplication.instance.repository
         val localeTag = repo.getLocale()
-        val paperThemeId = repo.getPaperThemeId()
         val themeMode = repo.getThemeMode()
+        val migrated = migrateLegacyAppearance(
+            paperThemeId = repo.getPaperThemeId(),
+            themeMode = themeMode,
+            accentMode = repo.getAccentMode(),
+            monetTintPaper = repo.getMonetTintPaper(),
+            systemDark = false
+        )
         val monetSeedHex = repo.getManualMonetSeedHex() ?: repo.getCachedWallpaperSeedHex() ?: MonetEngine.DEFAULT_SEED_HEX
         val paperTexture = repo.getPaperTexture()
         val liquidGlass = repo.getLiquidGlassCards()
@@ -58,12 +65,14 @@ class FloatingImageAnnotatorActivity : AppCompatActivity() {
         setContent {
             ProvideSujiLocale(localeTag = localeTag) {
                 SujiTheme(
-                    paperThemeId = paperThemeId,
+                    paperThemeId = migrated.paperThemeId,
                     themeMode = themeMode,
                     monetSeedHex = monetSeedHex,
                     paperTexture = paperTexture,
                     liquidGlass = liquidGlass,
-                    fontChoice = fontChoice
+                    fontChoice = fontChoice,
+                    accentMode = migrated.accentMode,
+                    monetTintPaper = migrated.monetTintPaper
                 ) {
                     StandaloneImageAnnotatorStudio(
                         sourceFile = sourceFile,

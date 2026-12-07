@@ -18,19 +18,30 @@
         }
         document.documentElement.setAttribute("data-theme", t);
         var savedPaper = localStorage.getItem("paper-theme");
+        var savedAccentMode = localStorage.getItem("accent-mode");
+        var savedTintPaper = localStorage.getItem("monet-tint-paper") === "on";
+        if (savedPaper === "monet") {
+          savedPaper = t === "dark" ? "pine-ink" : "xuan";
+          savedAccentMode = "monet";
+        }
         var isDarkPaper = savedPaper === "parchment-dark" || savedPaper === "pine-ink";
-        var isLightPaper = savedPaper === "xuan" || savedPaper === "frost" || savedPaper === "bamboo-mist";
+        var isLightPaper =
+          savedPaper === "xuan" || savedPaper === "frost" || savedPaper === "bamboo-mist";
         var resolvedPaper =
-          savedPaper === "monet"
-            ? "monet"
-            : t === "dark"
-              ? isDarkPaper
-                ? savedPaper
-                : "pine-ink"
-              : isLightPaper
-                ? savedPaper
-                : "xuan";
+          t === "dark"
+            ? isDarkPaper
+              ? savedPaper
+              : "pine-ink"
+            : isLightPaper
+              ? savedPaper
+              : "xuan";
+        var resolvedAccent = savedAccentMode === "monet" ? "monet" : "paper";
         document.documentElement.setAttribute("data-paper-theme", resolvedPaper);
+        document.documentElement.setAttribute("data-accent-mode", resolvedAccent);
+        document.documentElement.setAttribute(
+          "data-monet-tint-paper",
+          savedTintPaper ? "on" : "off",
+        );
         var savedTexture = localStorage.getItem("paper-texture");
         var resolvedTexture =
           savedTexture === "off" || savedTexture === "subtle" || savedTexture === "rich"
@@ -38,21 +49,23 @@
             : "subtle";
         document.documentElement.setAttribute("data-paper-texture", resolvedTexture);
         var savedCardGlass = localStorage.getItem("card-glass");
-        document.documentElement.setAttribute("data-card-glass", savedCardGlass === "on" ? "on" : "off");
+        document.documentElement.setAttribute(
+          "data-card-glass",
+          savedCardGlass === "on" ? "on" : "off",
+        );
         if (/Android/i.test(navigator.userAgent)) {
           var monetHex =
-            localStorage.getItem(
-              t === "dark" ? "suji-monet-paper-hex-dark" : "suji-monet-paper-hex-light"
-            ) || localStorage.getItem("suji-monet-paper-hex");
+            resolvedAccent === "monet" && savedTintPaper
+              ? localStorage.getItem("suji-monet-paper-hex")
+              : null;
           var paperHexMap = {
             xuan: "#f6f3ec",
             frost: "#f6f8fb",
             "bamboo-mist": "#eef4ef",
             "parchment-dark": "#25211c",
             "pine-ink": "#191b1d",
-            monet: monetHex || (t === "dark" ? "#1c211e" : "#f4f6f4"),
           };
-          var paperHex = paperHexMap[resolvedPaper] || "#f6f3ec";
+          var paperHex = monetHex || paperHexMap[resolvedPaper] || "#f6f3ec";
           document.documentElement.style.backgroundColor = paperHex;
         }
       })();

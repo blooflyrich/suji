@@ -5,7 +5,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -100,12 +99,14 @@ internal fun PosterSheetHeader(
     Box(Modifier.fillMaxWidth().height(0.65.dp).background(colors.paperDeep.copy(alpha = 0.5f)))
 }
 
-/** 6 套东方纸色横向切换条（含实时莫奈双色珠），打开与切换时自动平滑将选中项滚入视野中心。 */
+/** 5 套东方纸色横向切换条（实时反映莫奈强调色与柔和纸染）。 */
 @Composable
 internal fun PosterThemeStrip(
     selectedId: String,
     monetSeedHex: String,
     monetDark: Boolean,
+    accentMode: String,
+    monetTintPaper: Boolean,
     onSelect: (String) -> Unit
 ) {
     val colors = LocalSujiColors.current
@@ -136,8 +137,8 @@ internal fun PosterThemeStrip(
         ) {
             itemsIndexed(PAPER_THEME_PRESETS, key = { _, p -> p.id }) { _, preset ->
                 val selected = preset.id == selectedId
-                val live = remember(preset.id, monetSeedHex, monetDark) {
-                    PosterPaletteResolver.resolve(preset.id, monetSeedHex, monetDark)
+                val live = remember(preset.id, monetSeedHex, monetDark, accentMode, monetTintPaper) {
+                    PosterPaletteResolver.resolve(preset.id, monetSeedHex, monetDark, accentMode, monetTintPaper)
                 }
                 Row(
                     modifier = Modifier
@@ -162,68 +163,6 @@ internal fun PosterThemeStrip(
         }
     }
     Box(Modifier.fillMaxWidth().height(0.65.dp).background(colors.paperDeep.copy(alpha = 0.42f)))
-}
-
-/** 选中「莫奈」纸色时滑出的轻盈调性条：一键切浅彩宣/暗墨韵、跟随系统色或点选 8 颗东方矿物色珠（仅影响当前海报）。 */
-@Composable
-internal fun PosterMonetQuickBar(
-    activeSeedHex: String,
-    isFollowingApp: Boolean,
-    monetDark: Boolean,
-    onToggleDark: (Boolean) -> Unit,
-    onFollowApp: () -> Unit,
-    onSelectPresetHex: (String) -> Unit
-) {
-    val colors = LocalSujiColors.current
-    val fontFamily = LocalSujiFontFamily.current
-    val pill = RoundedCornerShape(50)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(colors.paperWarm.copy(alpha = 0.34f))
-            .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 14.dp, vertical = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(7.dp)
-    ) {
-        Row(
-            modifier = Modifier.height(24.dp).clip(pill).background(colors.paper).border(0.7.dp, colors.paperDeep, pill),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            listOf(false to sujiString(R.string.tr_poster_monet_day), true to sujiString(R.string.tr_poster_monet_night)).forEach { (dark, label) ->
-                val sel = monetDark == dark
-                Box(
-                    modifier = Modifier.height(24.dp).clip(pill)
-                        .background(if (sel) colors.accent else Color.Transparent)
-                        .clickable { onToggleDark(dark) }.padding(horizontal = 8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(label, style = sujiTightTextStyle(fontFamily, 10.5.sp, 13.sp, if (sel) colors.onAccent else colors.inkFaint, if (sel) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1, softWrap = false)
-                }
-            }
-        }
-        Box(
-            modifier = Modifier.height(24.dp).clip(pill)
-                .background(if (isFollowingApp) colors.accentMist else colors.paper)
-                .border(0.75.dp, if (isFollowingApp) colors.accent else colors.paperDeep, pill)
-                .clickable(onClick = onFollowApp).padding(horizontal = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(sujiString(R.string.tr_poster_monet_follow), style = sujiTightTextStyle(fontFamily, 10.5.sp, 13.sp, if (isFollowingApp) colors.accent else colors.inkFaint, if (isFollowingApp) FontWeight.SemiBold else FontWeight.Normal), maxLines = 1, softWrap = false)
-        }
-        for (preset in MonetEngine.DESIGNER_PRESETS) {
-            val sel = !isFollowingApp && activeSeedHex.equals(preset.hex, ignoreCase = true)
-            Box(
-                modifier = Modifier.size(21.dp).clip(CircleShape)
-                    .border(if (sel) 1.9.dp else 0.8.dp, if (sel) colors.ink else colors.paperDeep, CircleShape)
-                    .padding(if (sel) 2.2.dp else 1.dp)
-                    .clip(CircleShape)
-                    .background(MonetEngine.hexToColor(preset.hex))
-                    .clickable { onSelectPresetHex(preset.hex) }
-            )
-        }
-    }
-    Box(Modifier.fillMaxWidth().height(0.65.dp).background(colors.paperDeep.copy(alpha = 0.36f)))
 }
 
 @Composable

@@ -75,6 +75,8 @@ internal fun BoxScope.SujiMediaOverlays(
     PosterExportSheet(
         note = mediaState.posterNote,
         initialPaperThemeId = session.paperThemeId,
+        accentMode = session.accentMode,
+        monetTintPaper = session.monetTintPaper,
         monetSeedHex = session.monetSeedHex,
         monetDark = colors.isDark,
         resolveMediaFile = vm.repo::resolveMediaFile,

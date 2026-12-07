@@ -350,19 +350,22 @@ class Stage4BMediaAndPosterTests {
         assertEquals(4, opts.sealText.length)
         assertEquals(36, opts.watermarkText.length)
 
-        // 莫奈彩宣必须带有双韵晕染色且与霜白/宣纸/松烟墨存在显著肉眼色差
+        // 莫奈彩韵下关闭纸染保留原纸底；开启纸染时在原纸基调上叠染并附带双韵水彩光晕
         val xuan = PosterPaletteResolver.resolve("xuan", "#56728c", monetDark = false)
         val frost = PosterPaletteResolver.resolve("frost", "#56728c", monetDark = false)
         val pine = PosterPaletteResolver.resolve("pine-ink", "#56728c", monetDark = true)
-        val monetLight = PosterPaletteResolver.resolve("monet", "#56728c", monetDark = false)
-        val monetDark = PosterPaletteResolver.resolve("monet", "#a86452", monetDark = true)
-        assertNotNull(monetLight.washWarmArgb)
-        assertNotNull(monetLight.washCoolArgb)
-        assertNotNull(monetDark.washWarmArgb)
+        val frostAccentOnly = PosterPaletteResolver.resolve("frost", "#a86452", monetDark = false, accentMode = "monet", monetTintPaper = false)
+        val monetTintedLight = PosterPaletteResolver.resolve("xuan", "#a86452", monetDark = false, accentMode = "monet", monetTintPaper = true)
+        val monetTintedDark = PosterPaletteResolver.resolve("pine-ink", "#a86452", monetDark = true, accentMode = "monet", monetTintPaper = true)
+        assertEquals(frost.paperArgb, frostAccentOnly.paperArgb)
+        assertNotEquals(frost.accentArgb, frostAccentOnly.accentArgb)
+        assertNull(frostAccentOnly.washWarmArgb)
+        assertNotNull(monetTintedLight.washWarmArgb)
+        assertNotNull(monetTintedLight.washCoolArgb)
+        assertNotNull(monetTintedDark.washWarmArgb)
         assertNull(xuan.washWarmArgb)
-        assertTrue(rgbManhattan(monetLight.paperArgb, frost.paperArgb) >= 24)
-        assertTrue(rgbManhattan(monetLight.paperArgb, xuan.paperArgb) >= 24)
-        assertTrue(rgbManhattan(monetDark.paperArgb, pine.paperArgb) >= 20)
+        assertNotEquals(xuan.paperArgb, monetTintedLight.paperArgb)
+        assertNotEquals(pine.paperArgb, monetTintedDark.paperArgb)
         assertEquals("xuan", PosterPaletteResolver.normalizeThemeId("unknown"))
     }
 

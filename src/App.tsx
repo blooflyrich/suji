@@ -32,10 +32,22 @@ function App() {
     getConfig()
       .then((config) => {
         const theme = (config.theme || "system") as ThemeOption;
-        applyTheme(theme, config.paperTheme, config.paperTexture);
+        applyTheme(
+          theme,
+          config.paperTheme,
+          config.paperTexture,
+          config.accentMode,
+          config.monetTintPaper,
+        );
         applyLiquidGlassCards(Boolean(config.liquidGlassCards));
         applyFontConfig(config.fontChoice, config.customFontFamily);
-        cleanup = watchSystemTheme(theme, config.paperTheme);
+        cleanup = watchSystemTheme(
+          theme,
+          config.paperTheme,
+          config.paperTexture,
+          config.accentMode,
+          config.monetTintPaper,
+        );
         document.documentElement.style.setProperty(
           "--tab-indent-size",
           String(config.tabIndentSize ?? 2),
@@ -51,11 +63,23 @@ function App() {
     const unlisten = listen<AppConfig>("config-changed", (event) => {
       syncConfigCache(event.payload);
       const theme = (event.payload.theme || "system") as ThemeOption;
-      applyTheme(theme, event.payload.paperTheme, event.payload.paperTexture);
+      applyTheme(
+        theme,
+        event.payload.paperTheme,
+        event.payload.paperTexture,
+        event.payload.accentMode,
+        event.payload.monetTintPaper,
+      );
       applyLiquidGlassCards(Boolean(event.payload.liquidGlassCards));
       applyFontConfig(event.payload.fontChoice, event.payload.customFontFamily);
       themeCleanup();
-      themeCleanup = watchSystemTheme(theme, event.payload.paperTheme);
+      themeCleanup = watchSystemTheme(
+        theme,
+        event.payload.paperTheme,
+        event.payload.paperTexture,
+        event.payload.accentMode,
+        event.payload.monetTintPaper,
+      );
       document.documentElement.style.setProperty(
         "--tab-indent-size",
         String(event.payload.tabIndentSize ?? 2),

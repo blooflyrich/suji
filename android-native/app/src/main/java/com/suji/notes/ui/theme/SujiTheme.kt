@@ -39,7 +39,6 @@ data class PaperThemePreset(
     val name: String,
     val subtitle: String,
     val isDark: Boolean,
-    val dynamic: Boolean = false,
     val paperHex: String,
     val paperWarmHex: String,
     val paperDeepHex: String,
@@ -55,8 +54,16 @@ data class PaperThemePreset(
     val cloudHex: String
 )
 
+@Immutable
+data class MigratedAppearance(
+    val paperThemeId: String,
+    val accentMode: String,
+    val monetTintPaper: Boolean,
+    val migrated: Boolean
+)
+
 /**
- * 1:1 复刻 v3.2.2 `src/App.css` 全部 5 款东方静态纸张与动态莫奈色盘。
+ * 1:1 复刻 PC 端 5 套静态东方宣纸（与莫奈彩韵彻底解耦）。
  */
 val PAPER_THEME_PRESETS: List<PaperThemePreset> = listOf(
     PaperThemePreset(
@@ -93,24 +100,44 @@ val PAPER_THEME_PRESETS: List<PaperThemePreset> = listOf(
         inkHex = "#e5e7eb", inkSoftHex = "#b4b9c0", inkFaintHex = "#888f99", inkGhostHex = "#646b75",
         accentHex = "#4faa70", accentLightHex = "#62c285", accentMistHex = "#192c21", accentGlowHex = "#213a2b",
         stoneHex = "#838a94", cloudHex = "#131517"
-    ),
-    PaperThemePreset(
-        id = "monet", name = "莫奈", subtitle = "随壁纸日夜", isDark = false, dynamic = true,
-        paperHex = "#f4f5f2", paperWarmHex = "#eaece7", paperDeepHex = "#dce0d8",
-        inkHex = "#1a1c19", inkSoftHex = "#3d423c", inkFaintHex = "#7d827b", inkGhostHex = "#adb2aa",
-        accentHex = "#2d5a3d", accentLightHex = "#3a7a52", accentMistHex = "#e5ede7", accentGlowHex = "#d2e5d7",
-        stoneHex = "#666b64", cloudHex = "#fcfdfb"
     )
 )
 
-fun resolvePaperThemeForMode(themeMode: String, currentPaperId: String, systemDark: Boolean): String {
-    if (currentPaperId == "monet") return "monet"
+fun normalizeAccentMode(raw: String?): String = if (raw == "monet") "monet" else "paper"
+
+fun migrateLegacyAppearance(
+    paperThemeId: String?,
+    themeMode: String?,
+    accentMode: String?,
+    monetTintPaper: Boolean,
+    systemDark: Boolean
+): MigratedAppearance {
     val wantDark = when (themeMode) {
         "dark" -> true
         "light" -> false
         else -> systemDark
     }
-    val preset = PAPER_THEME_PRESETS.firstOrNull { it.id == currentPaperId }
+    val fallback = if (wantDark) "pine-ink" else "xuan"
+    if (paperThemeId == "monet") {
+        return MigratedAppearance(fallback, "monet", monetTintPaper, migrated = true)
+    }
+    val valid = PAPER_THEME_PRESETS.any { it.id == paperThemeId }
+    return MigratedAppearance(
+        paperThemeId = if (valid) paperThemeId!! else fallback,
+        accentMode = normalizeAccentMode(accentMode),
+        monetTintPaper = monetTintPaper,
+        migrated = !valid && !paperThemeId.isNullOrBlank()
+    )
+}
+
+fun resolvePaperThemeForMode(themeMode: String, currentPaperId: String, systemDark: Boolean): String {
+    val wantDark = when (themeMode) {
+        "dark" -> true
+        "light" -> false
+        else -> systemDark
+    }
+    val migrated = migrateLegacyAppearance(currentPaperId, themeMode, null, false, systemDark)
+    val preset = PAPER_THEME_PRESETS.firstOrNull { it.id == migrated.paperThemeId }
         ?: PAPER_THEME_PRESETS.first()
     return when {
         preset.isDark == wantDark -> preset.id
@@ -122,6 +149,8 @@ fun resolvePaperThemeForMode(themeMode: String, currentPaperId: String, systemDa
 @Immutable
 data class SujiColors(
     val paperThemeId: String,
+    val accentMode: String = "paper",
+    val monetTintPaper: Boolean = false,
     val isDark: Boolean,
     val paperTexture: String,
     val liquidGlass: Boolean,
@@ -162,85 +191,63 @@ fun resolveSujiColors(
     systemDark: Boolean,
     monetSeedHex: String,
     paperTexture: String,
-    liquidGlass: Boolean
+    liquidGlass: Boolean,
+    accentMode: String = "paper",
+    monetTintPaper: Boolean = false
 ): SujiColors {
-    val wantDark = when (themeMode) {
-        "dark" -> true
-        "light" -> false
-        else -> systemDark
-    }
-
-    if (paperThemeId == "monet") {
-        val p = MonetEngine.buildPalette(monetSeedHex, wantDark)
-        return SujiColors(
-            paperThemeId = "monet",
-            isDark = wantDark,
-            paperTexture = paperTexture,
-            liquidGlass = liquidGlass,
-            paper = p.paper,
-            paperWarm = p.paperWarm,
-            paperDeep = p.paperDeep,
-            ink = p.ink,
-            inkSoft = p.inkSoft,
-            inkFaint = p.inkFaint,
-            inkGhost = p.inkGhost,
-            accent = p.accent,
-            accentLight = p.accentLight,
-            accentMist = p.accentMist,
-            accentGlow = p.accentGlow,
-            stone = p.stone,
-            cloud = p.cloud,
-            prismWarm = p.prismWarm,
-            prismCool = p.prismCool,
-            danger = if (wantDark) Color(0xFFE57373) else Color(0xFFC0392B),
-            paperHex = p.paperHex,
-            paperWarmHex = p.paperWarmHex,
-            paperDeepHex = p.paperDeepHex,
-            inkHex = p.inkHex,
-            inkSoftHex = p.inkSoftHex,
-            accentHex = p.accentHex,
-            accentMistHex = p.accentMistHex
-        )
-    }
-
-    val effectiveId = resolvePaperThemeForMode(themeMode, paperThemeId, systemDark)
+    val migrated = migrateLegacyAppearance(paperThemeId, themeMode, accentMode, monetTintPaper, systemDark)
+    val effectiveId = resolvePaperThemeForMode(themeMode, migrated.paperThemeId, systemDark)
     val effective = PAPER_THEME_PRESETS.firstOrNull { it.id == effectiveId }
         ?: PAPER_THEME_PRESETS.first()
+    val isDark = effective.isDark
+    val useMonet = migrated.accentMode == "monet"
+    val monet = if (useMonet) MonetEngine.buildPalette(monetSeedHex, isDark) else null
+
+    val paperHex = if (monet != null && migrated.monetTintPaper) MonetEngine.mixHex(effective.paperHex, monet.paperHex, 0.62f) else effective.paperHex
+    val paperWarmHex = if (monet != null && migrated.monetTintPaper) MonetEngine.mixHex(effective.paperWarmHex, monet.paperWarmHex, 0.62f) else effective.paperWarmHex
+    val paperDeepHex = if (monet != null && migrated.monetTintPaper) MonetEngine.mixHex(effective.paperDeepHex, monet.paperDeepHex, 0.62f) else effective.paperDeepHex
+    val inkHex = if (monet != null && migrated.monetTintPaper) MonetEngine.mixHex(effective.inkHex, monet.inkHex, 0.35f) else effective.inkHex
+    val inkSoftHex = if (monet != null && migrated.monetTintPaper) MonetEngine.mixHex(effective.inkSoftHex, monet.inkSoftHex, 0.35f) else effective.inkSoftHex
+    val inkFaint = if (monet != null && migrated.monetTintPaper) lerp(MonetEngine.hexToColor(effective.inkFaintHex), monet.inkFaint, 0.35f) else MonetEngine.hexToColor(effective.inkFaintHex)
+    val inkGhost = if (monet != null && migrated.monetTintPaper) lerp(MonetEngine.hexToColor(effective.inkGhostHex), monet.inkGhost, 0.35f) else MonetEngine.hexToColor(effective.inkGhostHex)
+    val stone = if (monet != null && migrated.monetTintPaper) lerp(MonetEngine.hexToColor(effective.stoneHex), monet.stone, 0.35f) else MonetEngine.hexToColor(effective.stoneHex)
+    val cloud = if (monet != null && migrated.monetTintPaper) lerp(MonetEngine.hexToColor(effective.cloudHex), monet.cloud, 0.45f) else MonetEngine.hexToColor(effective.cloudHex)
 
     val (ar, ag, ab) = MonetEngine.parseHexRgb(effective.accentHex)
     val (ah, aSat, aLight) = MonetEngine.rgbToHsl(ar, ag, ab)
-    val isDark = effective.isDark
-    val prismWarm = MonetEngine.hslToColor((ah + 28f) % 360f, (aSat + 8f).coerceAtMost(56f), if (isDark) 62f else 50f)
-    val prismCool = MonetEngine.hslToColor((ah + 332f) % 360f, (aSat + 8f).coerceAtMost(56f), if (isDark) 60f else (aLight + 6f).coerceAtLeast(44f))
+    val prismWarm = monet?.prismWarm ?: MonetEngine.hslToColor((ah + 28f) % 360f, (aSat + 8f).coerceAtMost(56f), if (isDark) 62f else 50f)
+    val prismCool = monet?.prismCool ?: MonetEngine.hslToColor((ah + 332f) % 360f, (aSat + 8f).coerceAtMost(56f), if (isDark) 60f else (aLight + 6f).coerceAtLeast(44f))
 
     return SujiColors(
         paperThemeId = effective.id,
+        accentMode = migrated.accentMode,
+        monetTintPaper = migrated.monetTintPaper,
         isDark = isDark,
         paperTexture = paperTexture,
         liquidGlass = liquidGlass,
-        paper = MonetEngine.hexToColor(effective.paperHex),
-        paperWarm = MonetEngine.hexToColor(effective.paperWarmHex),
-        paperDeep = MonetEngine.hexToColor(effective.paperDeepHex),
-        ink = MonetEngine.hexToColor(effective.inkHex),
-        inkSoft = MonetEngine.hexToColor(effective.inkSoftHex),
-        inkFaint = MonetEngine.hexToColor(effective.inkFaintHex),
-        inkGhost = MonetEngine.hexToColor(effective.inkGhostHex),
-        accent = MonetEngine.hexToColor(effective.accentHex),
-        accentLight = MonetEngine.hexToColor(effective.accentLightHex),
-        accentMist = MonetEngine.hexToColor(effective.accentMistHex),
-        accentGlow = MonetEngine.hexToColor(effective.accentGlowHex),
-        stone = MonetEngine.hexToColor(effective.stoneHex),
-        cloud = MonetEngine.hexToColor(effective.cloudHex),
+        paper = MonetEngine.hexToColor(paperHex),
+        paperWarm = MonetEngine.hexToColor(paperWarmHex),
+        paperDeep = MonetEngine.hexToColor(paperDeepHex),
+        ink = MonetEngine.hexToColor(inkHex),
+        inkSoft = MonetEngine.hexToColor(inkSoftHex),
+        inkFaint = inkFaint,
+        inkGhost = inkGhost,
+        accent = monet?.accent ?: MonetEngine.hexToColor(effective.accentHex),
+        accentLight = monet?.accentLight ?: MonetEngine.hexToColor(effective.accentLightHex),
+        accentMist = monet?.accentMist ?: MonetEngine.hexToColor(effective.accentMistHex),
+        accentGlow = monet?.accentGlow ?: MonetEngine.hexToColor(effective.accentGlowHex),
+        stone = stone,
+        cloud = cloud,
         prismWarm = prismWarm,
         prismCool = prismCool,
         danger = if (isDark) Color(0xFFE57373) else Color(0xFFC0392B),
-        paperHex = effective.paperHex,
-        paperWarmHex = effective.paperWarmHex,
-        paperDeepHex = effective.paperDeepHex,
-        inkHex = effective.inkHex,
-        inkSoftHex = effective.inkSoftHex,
-        accentHex = effective.accentHex,
-        accentMistHex = effective.accentMistHex
+        paperHex = paperHex,
+        paperWarmHex = paperWarmHex,
+        paperDeepHex = paperDeepHex,
+        inkHex = inkHex,
+        inkSoftHex = inkSoftHex,
+        accentHex = monet?.accentHex ?: effective.accentHex,
+        accentMistHex = monet?.accentMistHex ?: effective.accentMistHex
     )
 }
 
@@ -337,11 +344,13 @@ fun SujiTheme(
     paperTexture: String,
     liquidGlass: Boolean,
     fontChoice: FontChoice,
+    accentMode: String = "paper",
+    monetTintPaper: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
-    val colors = remember(paperThemeId, themeMode, systemDark, monetSeedHex, paperTexture, liquidGlass) {
-        resolveSujiColors(paperThemeId, themeMode, systemDark, monetSeedHex, paperTexture, liquidGlass)
+    val colors = remember(paperThemeId, themeMode, systemDark, monetSeedHex, paperTexture, liquidGlass, accentMode, monetTintPaper) {
+        resolveSujiColors(paperThemeId, themeMode, systemDark, monetSeedHex, paperTexture, liquidGlass, accentMode, monetTintPaper)
     }
 
     val loadedHarmony by SujiFontManager.harmonyFont.collectAsState()

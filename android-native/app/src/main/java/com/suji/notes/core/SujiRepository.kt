@@ -83,6 +83,14 @@ class SujiRepository(private val appContext: Context) {
     fun getPaperThemeId(): String = prefs.getString("paper_theme", "xuan") ?: "xuan"
     fun setPaperThemeId(id: String) { prefs.edit().putString("paper_theme", id).apply() }
 
+    fun getAccentMode(): String = if (prefs.getString("accent_mode", "paper") == "monet") "monet" else "paper"
+    fun setAccentMode(mode: String) {
+        prefs.edit().putString("accent_mode", if (mode == "monet") "monet" else "paper").apply()
+    }
+
+    fun getMonetTintPaper(): Boolean = prefs.getBoolean("monet_tint_paper", false)
+    fun setMonetTintPaper(enabled: Boolean) { prefs.edit().putBoolean("monet_tint_paper", enabled).apply() }
+
     fun hasCachedThemeMode(): Boolean = prefs.contains("theme_mode")
     fun getThemeMode(): String = prefs.getString("theme_mode", "system") ?: "system"
     fun setThemeMode(mode: String) { prefs.edit().putString("theme_mode", mode).apply() }

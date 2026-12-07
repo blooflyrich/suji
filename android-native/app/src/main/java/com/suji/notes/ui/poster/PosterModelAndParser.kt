@@ -80,22 +80,68 @@ data class PosterPalette(
 )
 
 object PosterPaletteResolver {
-    fun resolve(paperThemeId: String, monetSeedHex: String, monetDark: Boolean): PosterPalette {
-        if (paperThemeId == "monet") {
-            return buildPosterMonetPalette(monetSeedHex, monetDark)
+    fun resolve(
+        paperThemeId: String,
+        monetSeedHex: String,
+        monetDark: Boolean,
+        accentMode: String = "paper",
+        monetTintPaper: Boolean = false
+    ): PosterPalette {
+        val compatMonet = paperThemeId == "monet"
+        val resolvedPaperId = if (compatMonet) {
+            if (monetDark) "pine-ink" else "xuan"
+        } else {
+            normalizeThemeId(paperThemeId)
         }
-        val preset = PAPER_THEME_PRESETS.firstOrNull { it.id == paperThemeId } ?: PAPER_THEME_PRESETS.first()
+        val preset = PAPER_THEME_PRESETS.firstOrNull { it.id == resolvedPaperId } ?: PAPER_THEME_PRESETS.first()
+        val effectiveAccentMode = if (compatMonet) "monet" else accentMode
+        val effectiveTintPaper = compatMonet || monetTintPaper
+
+        if (effectiveAccentMode != "monet") {
+            return PosterPalette(
+                id = preset.id,
+                isDark = preset.isDark,
+                paperArgb = MonetEngine.hexToColor(preset.paperHex).toArgb(),
+                paperWarmArgb = MonetEngine.hexToColor(preset.paperWarmHex).toArgb(),
+                paperDeepArgb = MonetEngine.hexToColor(preset.paperDeepHex).toArgb(),
+                inkArgb = MonetEngine.hexToColor(preset.inkHex).toArgb(),
+                inkSoftArgb = MonetEngine.hexToColor(preset.inkSoftHex).toArgb(),
+                inkFaintArgb = MonetEngine.hexToColor(preset.inkFaintHex).toArgb(),
+                accentArgb = MonetEngine.hexToColor(preset.accentHex).toArgb(),
+                accentMistArgb = MonetEngine.hexToColor(preset.accentMistHex).toArgb()
+            )
+        }
+
+        val monet = buildPosterMonetPalette(monetSeedHex, preset.isDark)
+        if (!effectiveTintPaper) {
+            return PosterPalette(
+                id = preset.id,
+                isDark = preset.isDark,
+                paperArgb = MonetEngine.hexToColor(preset.paperHex).toArgb(),
+                paperWarmArgb = MonetEngine.hexToColor(preset.paperWarmHex).toArgb(),
+                paperDeepArgb = MonetEngine.hexToColor(preset.paperDeepHex).toArgb(),
+                inkArgb = MonetEngine.hexToColor(preset.inkHex).toArgb(),
+                inkSoftArgb = MonetEngine.hexToColor(preset.inkSoftHex).toArgb(),
+                inkFaintArgb = MonetEngine.hexToColor(preset.inkFaintHex).toArgb(),
+                accentArgb = monet.accentArgb,
+                accentMistArgb = monet.accentMistArgb
+            )
+        }
+
+        val appMonet = MonetEngine.buildPalette(monetSeedHex, preset.isDark)
         return PosterPalette(
             id = preset.id,
             isDark = preset.isDark,
-            paperArgb = MonetEngine.hexToColor(preset.paperHex).toArgb(),
-            paperWarmArgb = MonetEngine.hexToColor(preset.paperWarmHex).toArgb(),
-            paperDeepArgb = MonetEngine.hexToColor(preset.paperDeepHex).toArgb(),
-            inkArgb = MonetEngine.hexToColor(preset.inkHex).toArgb(),
-            inkSoftArgb = MonetEngine.hexToColor(preset.inkSoftHex).toArgb(),
+            paperArgb = MonetEngine.hexToColor(MonetEngine.mixHex(preset.paperHex, appMonet.paperHex, 0.62f)).toArgb(),
+            paperWarmArgb = MonetEngine.hexToColor(MonetEngine.mixHex(preset.paperWarmHex, appMonet.paperWarmHex, 0.62f)).toArgb(),
+            paperDeepArgb = MonetEngine.hexToColor(MonetEngine.mixHex(preset.paperDeepHex, appMonet.paperDeepHex, 0.62f)).toArgb(),
+            inkArgb = MonetEngine.hexToColor(MonetEngine.mixHex(preset.inkHex, appMonet.inkHex, 0.35f)).toArgb(),
+            inkSoftArgb = MonetEngine.hexToColor(MonetEngine.mixHex(preset.inkSoftHex, appMonet.inkSoftHex, 0.35f)).toArgb(),
             inkFaintArgb = MonetEngine.hexToColor(preset.inkFaintHex).toArgb(),
-            accentArgb = MonetEngine.hexToColor(preset.accentHex).toArgb(),
-            accentMistArgb = MonetEngine.hexToColor(preset.accentMistHex).toArgb()
+            accentArgb = monet.accentArgb,
+            accentMistArgb = monet.accentMistArgb,
+            washWarmArgb = monet.washWarmArgb,
+            washCoolArgb = monet.washCoolArgb
         )
     }
 

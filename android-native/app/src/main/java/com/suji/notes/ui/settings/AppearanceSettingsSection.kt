@@ -1,5 +1,11 @@
 package com.suji.notes.ui.settings
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -43,10 +49,11 @@ import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.MonetEngine
 import com.suji.notes.ui.theme.PAPER_THEME_PRESETS
+import com.suji.notes.ui.theme.SujiTokens
 import kotlin.math.roundToInt
 
 /**
- * 设置页分组一：外观与宣纸质感（明暗模式 / 6 套东方纸色 / 画廊级莫奈沉浸调色台 / 宣纸肌理 / 液态玻璃 / 黄金版心 / 自定义背景图 / 三语）。
+ * 设置页分组一：外观与宣纸质感（明暗模式 / 5 套东方静态纸色 / 独立莫奈彩韵模块 / 宣纸肌理 / 液态玻璃 / 黄金版心 / 自定义背景图 / 三语）。
  */
 @Composable
 fun AppearanceSettingsSection(
@@ -66,11 +73,17 @@ fun AppearanceSettingsSection(
         "light" -> sujiString(R.string.tr_settings_theme_light)
         else -> sujiString(R.string.tr_settings_theme_system)
     }
+    val monetBadge = sujiString(R.string.tr_settings_monet_badge)
+    val summaryBadge = if (session.accentMode == "monet") {
+        "$activePresetName · $monetBadge · $modeLabel"
+    } else {
+        "$activePresetName · $modeLabel"
+    }
 
     SettingsCollapsibleSection(
         title = sujiString(R.string.tr_settings_appearance_title),
         subtitle = sujiString(R.string.tr_settings_appearance_subtitle),
-        summaryBadge = "$activePresetName · $modeLabel",
+        summaryBadge = summaryBadge,
         expanded = expanded,
         onToggle = onToggleExpand
     ) {
@@ -92,9 +105,8 @@ fun AppearanceSettingsSection(
             )
             PaperThemeMatrix(session = session, vm = vm)
 
-            if (session.paperThemeId == "monet") {
-                MonetGalleryStudio(session = session, vm = vm)
-            }
+            HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.6.dp)
+            MonetAccentSection(session = session, vm = vm)
 
             SettingLabelRow(
                 label = sujiString(R.string.tr_settings_paper_texture_label),
@@ -160,6 +172,38 @@ fun AppearanceSettingsSection(
 }
 
 @Composable
+private fun MonetAccentSection(session: AppSessionState, vm: AppSessionViewModel) {
+    // 零 spacedBy 容器承载触发行与折叠莫奈台，顶距写入内部，防止收起尾帧底边硬跳（Rule 28）
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SettingLabelRow(
+                label = sujiString(R.string.tr_settings_monet_label),
+                trailing = sujiString(R.string.tr_settings_monet_hint)
+            )
+            SujiSegmentedBar(
+                options = listOf(
+                    "paper" to sujiString(R.string.tr_settings_monet_mode_paper),
+                    "monet" to sujiString(R.string.tr_settings_monet_mode_monet)
+                ),
+                selected = session.accentMode,
+                onSelect = vm.appearance::setAccentMode
+            )
+        }
+        AnimatedVisibility(
+            visible = session.accentMode == "monet",
+            enter = expandVertically(tween(220, easing = SujiTokens.EaseSilky), expandFrom = Alignment.Top) +
+                fadeIn(tween(180, easing = SujiTokens.EaseOut)),
+            exit = shrinkVertically(tween(200, easing = SujiTokens.EaseSilky), shrinkTowards = Alignment.Top) +
+                fadeOut(tween(120, easing = SujiTokens.EaseOut))
+        ) {
+            Box(modifier = Modifier.padding(top = 10.dp)) {
+                MonetGalleryStudio(session = session, vm = vm)
+            }
+        }
+    }
+}
+
+@Composable
 private fun PaperThemeMatrix(session: AppSessionState, vm: AppSessionViewModel) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
@@ -170,10 +214,9 @@ private fun PaperThemeMatrix(session: AppSessionState, vm: AppSessionViewModel) 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 rowItems.forEach { preset ->
                     val selected = session.paperThemeId == preset.id
-                    val monetPal = if (preset.id == "monet") MonetEngine.buildPalette(session.monetSeedHex, colors.isDark) else null
-                    val paperDot = monetPal?.paper ?: MonetEngine.hexToColor(preset.paperHex)
-                    val borderDot = monetPal?.paperDeep ?: MonetEngine.hexToColor(preset.paperDeepHex)
-                    val accentDot = monetPal?.accent ?: MonetEngine.hexToColor(preset.accentHex)
+                    val paperDot = MonetEngine.hexToColor(preset.paperHex)
+                    val borderDot = MonetEngine.hexToColor(preset.paperDeepHex)
+                    val accentDot = MonetEngine.hexToColor(preset.accentHex)
                     val shape = RoundedCornerShape(11.dp)
                     Row(
                         modifier = Modifier
@@ -183,12 +226,7 @@ private fun PaperThemeMatrix(session: AppSessionState, vm: AppSessionViewModel) 
                             .border(if (selected) 1.dp else 0.6.dp, if (selected) colors.accent else colors.paperDeep.copy(alpha = 0.55f), shape)
                             .clickable {
                                 if (clickGuard()) return@clickable
-                                if (preset.dynamic) {
-                                    vm.appearance.setPaperTheme(preset.id)
-                                } else {
-                                    vm.appearance.setPaperTheme(preset.id)
-                                    vm.appearance.setThemeMode(if (preset.isDark) "dark" else "light")
-                                }
+                                vm.appearance.selectPaperTheme(preset.id, preset.isDark)
                             }
                             .padding(horizontal = 7.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -219,6 +257,9 @@ private fun PaperThemeMatrix(session: AppSessionState, vm: AppSessionViewModel) 
                             )
                         }
                     }
+                }
+                repeat(3 - rowItems.size) {
+                    Spacer(Modifier.weight(1f))
                 }
             }
         }
