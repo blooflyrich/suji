@@ -599,3 +599,12 @@ export function computeAnchoredLightboxZoom(params: {
     },
   };
 }
+
+/** 按 Stage 笔触粗细计算精细马赛克像素块大小（细 4px / 中 6px / 粗 9px），并保护窄条至少保留 2 格。 */
+export function computeMosaicBlockSize(strokeWidth: number, width: number, height: number): number {
+  const safeStroke = finiteOr(strokeWidth, 4);
+  const target = Math.max(4, Math.min(10, Math.round(2.5 + safeStroke * 0.8)));
+  const minDim = Math.min(Math.max(4, finiteOr(width, 4)), Math.max(4, finiteOr(height, 4)));
+  const maxForBox = Math.max(3, Math.floor(minDim / 2));
+  return Math.max(3, Math.min(target, maxForBox));
+}

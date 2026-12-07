@@ -4,6 +4,7 @@ import {
   backupKeyForImageRef,
   baseBackupKeyForImageRef,
   computeAnchoredLightboxZoom,
+  computeMosaicBlockSize,
   computeNextZoom,
   deserializeDocToEditorObjects,
   detectImageMime,
@@ -220,5 +221,36 @@ describe("annotationDoc & zoom math", () => {
       viewportHeight: 800,
     });
     expect(reset).toEqual({ scale: 1, offset: { x: 0, y: 0 } });
+  });
+
+  test("computeMosaicBlockSize stays fine-grained and arrow preserves exact origin", () => {
+    expect(computeMosaicBlockSize(2, 120, 60)).toBe(4);
+    expect(computeMosaicBlockSize(4, 120, 60)).toBe(6);
+    expect(computeMosaicBlockSize(8, 120, 60)).toBe(9);
+    expect(computeMosaicBlockSize(8, 10, 40)).toBe(5);
+
+    const box = getRotatedImageBox({ width: 800, height: 600 }, { width: 800, height: 600 }, 0);
+    const arrowDoc = serializeEditorObjectsToDoc(
+      [
+        {
+          id: "arrow-exact",
+          kind: "arrow",
+          x: 0,
+          y: 0,
+          points: [120, 180, 460, 320],
+          stroke: "#d93829",
+          strokeWidth: 4,
+        },
+      ],
+      box,
+      0,
+    );
+    const restored = deserializeDocToEditorObjects(arrowDoc, box);
+    expect(restored[0].x).toBe(0);
+    expect(restored[0].y).toBe(0);
+    expect(restored[0].points?.[0]).toBeCloseTo(120, 4);
+    expect(restored[0].points?.[1]).toBeCloseTo(180, 4);
+    expect(restored[0].points?.[2]).toBeCloseTo(460, 4);
+    expect(restored[0].points?.[3]).toBeCloseTo(320, 4);
   });
 });

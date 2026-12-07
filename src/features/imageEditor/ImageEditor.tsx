@@ -29,6 +29,7 @@ import {
   Transformer,
 } from "react-konva";
 import {
+  computeMosaicBlockSize,
   computeNextZoom,
   deserializeDocToEditorObjects,
   getRotatedImageBox,
@@ -153,6 +154,7 @@ function buildMosaicCanvas(
   stageSize: { width: number; height: number },
   rotation: number,
   rect: { x: number; y: number; width: number; height: number },
+  strokeWidth = 4,
 ): HTMLCanvasElement | null {
   const w = Math.max(4, Math.round(rect.width));
   const h = Math.max(4, Math.round(rect.height));
@@ -164,7 +166,7 @@ function buildMosaicCanvas(
   const ctx = out.getContext("2d");
   if (!ctx) return null;
 
-  const blockSize = Math.max(8, Math.min(16, Math.round(Math.min(w, h) / 4)));
+  const blockSize = computeMosaicBlockSize(strokeWidth, w, h);
   const smallW = Math.max(2, Math.ceil(w / blockSize));
   const smallH = Math.max(2, Math.ceil(h / blockSize));
 
@@ -692,12 +694,8 @@ export function ImageEditor({
     const map = new Map<string, HTMLCanvasElement>();
     for (const o of objects) {
       if (o.kind !== "mosaic") continue;
-      const canvas = buildMosaicCanvas(image, drawSize, stageSize, rotation, {
-        x: o.x ?? 0,
-        y: o.y ?? 0,
-        width: o.width ?? 24,
-        height: o.height ?? 24,
-      });
+      const norm = safeNormalizeRect(o.x ?? 0, o.y ?? 0, o.width ?? 24, o.height ?? 24);
+      const canvas = buildMosaicCanvas(image, drawSize, stageSize, rotation, norm, o.strokeWidth);
       if (canvas) map.set(o.id, canvas);
     }
     return map;
@@ -860,6 +858,17 @@ export function ImageEditor({
       if (!keepToolLocked) {
         setTool(toolAfterDraw(tool));
       }
+    } else if (tool === "arrow") {
+      // 箭头点位使用舞台绝对坐标，节点 x/y 必须恒为 0，否则提交后会产生双倍起点漂移
+      setDrawing({
+        id: nextId(),
+        kind: "arrow",
+        x: 0,
+        y: 0,
+        points: [pos.x, pos.y, pos.x, pos.y],
+        stroke,
+        strokeWidth,
+      });
     } else {
       setDrawing({
         id: nextId(),
@@ -901,7 +910,9 @@ export function ImageEditor({
     if (drawing.kind === "brush" || drawing.kind === "highlighter") {
       setDrawing({ ...drawing, points: [...(drawing.points ?? []), pos.x, pos.y] });
     } else if (drawing.kind === "arrow") {
-      setDrawing({ ...drawing, points: [drawing.x ?? 0, drawing.y ?? 0, pos.x, pos.y] });
+      const sx = drawing.points?.[0] ?? 0;
+      const sy = drawing.points?.[1] ?? 0;
+      setDrawing({ ...drawing, x: 0, y: 0, points: [sx, sy, pos.x, pos.y] });
     } else {
       setDrawing({
         ...drawing,
@@ -917,16 +928,24 @@ export function ImageEditor({
       return;
     }
     if (drawing) {
+      const arrowPts = drawing.points ?? [];
       const valid =
-        ((drawing.kind === "brush" || drawing.kind === "highlighter") &&
-          (drawing.points?.length ?? 0) >= 4) ||
-        (drawing.kind === "arrow" && (drawing.points?.length ?? 0) === 4) ||
+        ((drawing.kind === "brush" || drawing.kind === "highlighter") && arrowPts.length >= 4) ||
+        (drawing.kind === "arrow" &&
+          arrowPts.length === 4 &&
+          Math.hypot(arrowPts[2] - arrowPts[0], arrowPts[3] - arrowPts[1]) > 4) ||
         ((drawing.kind === "rect" || drawing.kind === "ellipse" || drawing.kind === "mosaic") &&
           Math.abs(drawing.width ?? 0) > 4 &&
           Math.abs(drawing.height ?? 0) > 4);
       if (valid) {
         let finalized = drawing;
-        if (drawing.kind === "rect" || drawing.kind === "ellipse" || drawing.kind === "mosaic") {
+        if (drawing.kind === "arrow") {
+          finalized = { ...drawing, x: 0, y: 0 };
+        } else if (
+          drawing.kind === "rect" ||
+          drawing.kind === "ellipse" ||
+          drawing.kind === "mosaic"
+        ) {
           const norm = safeNormalizeRect(
             drawing.x ?? 0,
             drawing.y ?? 0,
