@@ -25,6 +25,7 @@ internal data class PendingQuickNoteItem(
     val text: String = "",
     val imagePaths: List<String> = emptyList(),
     val imageOriginals: Map<String, String> = emptyMap(),
+    val preservedMediaTags: Map<String, String> = emptyMap(),
     val audioPaths: List<String> = emptyList(),
     val openEditor: Boolean = false,
     val createdAt: Long = 0L
@@ -83,17 +84,62 @@ internal class SujiQuickNoteRepositoryAdapter(
 
 internal object QuickNoteContentComposer {
 
-    /** 1:1 复刻 `floatingBubble.ts:406-417` `quickTextToPlainHtml`：严格 HTML 转义 + `<div>` 块级包裹。 */
-    fun quickTextToPlainHtml(text: String): String {
+    /** 1:1 复刻 `floatingBubble.ts:406-417` `quickTextToPlainHtml`：严格 HTML 转义 + `<div>` 块级包裹，并无损还原占位媒体标签。 */
+    fun quickTextToPlainHtml(
+        text: String,
+        preservedMediaTags: Map<String, String> = emptyMap()
+    ): String {
         if (text.isBlank()) return ""
-        return text
+        val normalized = text
             .replace("\r\n", "\n")
             .replace("\r", "\n")
+        if (preservedMediaTags.isEmpty()) {
+            return normalized
+                .split("\n")
+                .joinToString("") { line ->
+                    if (line.isEmpty()) "<div><br></div>"
+                    else "<div>${PlainHtmlCodec.escapeHtml(line)}</div>"
+                }
+        }
+        val placeholderRegex = Regex(
+            preservedMediaTags.keys
+                .sortedByDescending { it.length }
+                .joinToString("|") { Regex.escape(it) }
+        )
+        return normalized
             .split("\n")
             .joinToString("") { line ->
-                if (line.isEmpty()) "<div><br></div>"
-                else "<div>${PlainHtmlCodec.escapeHtml(line)}</div>"
+                val exact = preservedMediaTags[line.trim()]
+                if (exact != null) {
+                    "<div>$exact</div>"
+                } else if (line.isEmpty()) {
+                    "<div><br></div>"
+                } else {
+                    val inner = renderLineWithPreservedMedia(line, placeholderRegex, preservedMediaTags)
+                    "<div>$inner</div>"
+                }
             }
+    }
+
+    private fun renderLineWithPreservedMedia(
+        line: String,
+        placeholderRegex: Regex,
+        preservedMediaTags: Map<String, String>
+    ): String {
+        val sb = StringBuilder()
+        var cursor = 0
+        for (match in placeholderRegex.findAll(line)) {
+            if (match.range.first > cursor) {
+                sb.append(PlainHtmlCodec.escapeHtml(line.substring(cursor, match.range.first)))
+            }
+            val rawTag = preservedMediaTags[match.value]
+            sb.append(rawTag ?: PlainHtmlCodec.escapeHtml(match.value))
+            cursor = match.range.last + 1
+        }
+        if (cursor < line.length) {
+            sb.append(PlainHtmlCodec.escapeHtml(line.substring(cursor)))
+        }
+        return sb.toString()
     }
 
     private fun buildMediaSnippet(isPlain: Boolean, images: List<String>, audios: List<String>): String {
@@ -141,17 +187,18 @@ internal object QuickNoteContentComposer {
         updateMode: String,
         textRaw: String,
         savedImgs: List<String>,
-        savedAudios: List<String>
+        savedAudios: List<String>,
+        preservedMediaTags: Map<String, String> = emptyMap()
     ): String {
         val mediaSuffix = buildMediaSnippet(existing.isPlain, savedImgs, savedAudios)
         if (existing.isPlain) {
-            val textHtml = quickTextToPlainHtml(textRaw)
+            val textHtml = quickTextToPlainHtml(textRaw, preservedMediaTags)
             return if (updateMode == "replace") {
                 buildString {
-                    if (mediaSuffix.isNotBlank()) append(mediaSuffix)
-                    if (textHtml.isNotBlank()) {
+                    if (textHtml.isNotBlank()) append(textHtml)
+                    if (mediaSuffix.isNotBlank()) {
                         if (isNotEmpty()) append("<div><br></div>")
-                        append(textHtml)
+                        append(mediaSuffix)
                     }
                 }
             } else {
@@ -170,10 +217,10 @@ internal object QuickNoteContentComposer {
         }
         return if (updateMode == "replace") {
             buildString {
-                if (mediaSuffix.isNotBlank()) append(mediaSuffix)
-                if (textRaw.isNotBlank()) {
+                if (textRaw.isNotBlank()) append(textRaw)
+                if (mediaSuffix.isNotBlank()) {
                     if (isNotEmpty()) append("\n\n")
-                    append(textRaw)
+                    append(mediaSuffix)
                 }
             }
         } else {

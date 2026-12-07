@@ -158,7 +158,8 @@ object QuickNoteIngestor {
                     updateMode = updateMode,
                     textRaw = textRaw,
                     savedImgs = savedImgs,
-                    savedAudios = savedAudios
+                    savedAudios = savedAudios,
+                    preservedMediaTags = item.preservedMediaTags
                 )
                 val nextTitle = titleRaw.ifBlank { existing.title }
                 val updateRes = repo.updateNote(

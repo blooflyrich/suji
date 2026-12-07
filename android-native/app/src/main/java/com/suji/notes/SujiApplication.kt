@@ -1,7 +1,10 @@
 package com.suji.notes
 
 import android.app.Application
+import android.app.UiModeManager
 import android.content.Context
+import android.os.Build
+import androidx.appcompat.app.AppCompatDelegate
 import coil3.ImageLoader
 import coil3.SingletonImageLoader
 import coil3.disk.DiskCache
@@ -26,6 +29,7 @@ class SujiApplication : Application(), SingletonImageLoader.Factory {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ensureSystemFollowingNightMode()
         // 1:1 v3.2.2：最早阶段注册全局未捕获异常诊断处理器，写入 crash.log / native-diag.log
         NativeDiagLogger.installUncaughtExceptionHandler(applicationContext)
         repository = SujiRepository(this)
@@ -51,6 +55,21 @@ class SujiApplication : Application(), SingletonImageLoader.Factory {
             }
             .crossfade(false) // 首帧直出配合 CoverMetaCache 锁高，彻底消灭瀑布流切回闪烁
             .build()
+    }
+
+    /**
+     * 恢复系统级夜色跟随系统（覆盖旧版本曾按应用浅色纸张写入的 `MODE_NIGHT_NO`），
+     * 确保 Android / 三星 One UI 自由小窗顶部系统标题栏严格跟随系统深浅色。
+     */
+    private fun ensureSystemFollowingNightMode() {
+        if (FloatingBubbleStore.loadAppliedNightMode(this) == "system") return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val uiModeMgr = getSystemService(UI_MODE_SERVICE) as? UiModeManager
+            runCatching { uiModeMgr?.setApplicationNightMode(UiModeManager.MODE_NIGHT_AUTO) }
+        } else {
+            runCatching { AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM) }
+        }
+        FloatingBubbleStore.saveAppliedNightMode(this, "system")
     }
 
     companion object {

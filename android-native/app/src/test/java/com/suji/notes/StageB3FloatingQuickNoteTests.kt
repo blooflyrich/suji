@@ -2,6 +2,7 @@ package com.suji.notes
 
 import com.suji.notes.core.Note
 import com.suji.notes.core.PendingQuickNoteItem
+import com.suji.notes.core.QuickNoteContentComposer
 import com.suji.notes.core.QuickNoteIngestor
 import com.suji.notes.core.QuickNoteQueueStore
 import com.suji.notes.core.QuickNoteRepositoryAdapter
@@ -231,7 +232,7 @@ class StageB3FloatingQuickNoteTests {
             assertNull(missing)
 
             val plainWithMedia = FloatingLocalNoteReader.parseRawNoteBody(
-                rawInput = "\uFEFF<div>第一行 &amp; 第二</div><div><img src=\"images/a.png\" /></div><audio src=\"audio/a.m4a\" controls></audio>",
+                rawInput = "\uFEFF<div>第一行 &amp; 第二</div><div><img src=\"images/a.png\" width=\"72%\" /></div><audio src=\"audio/a.m4a\" controls></audio>",
                 kind = "plain",
                 resolvedTitle = "权威标题",
             )
@@ -239,16 +240,27 @@ class StageB3FloatingQuickNoteTests {
             assertEquals(2, plainWithMedia.mediaCount)
             assertEquals("权威标题", plainWithMedia.resolvedTitle)
             assertTrue(plainWithMedia.plainText.contains("第一行 & 第二"))
-            assertTrue(plainWithMedia.plainText.contains("[图片]"))
-            assertTrue(plainWithMedia.plainText.contains("[录音]"))
+            assertTrue(plainWithMedia.plainText.contains("【图片1】"))
+            assertTrue(plainWithMedia.plainText.contains("【录音1】"))
+            assertEquals("<img src=\"images/a.png\" width=\"72%\" />", plainWithMedia.preservedMediaTags["【图片1】"])
+            assertEquals("<audio src=\"audio/a.m4a\" controls></audio>", plainWithMedia.preservedMediaTags["【录音1】"])
+
+            val restoredHtml = QuickNoteContentComposer.quickTextToPlainHtml(
+                plainWithMedia.plainText.replace("第一行 & 第二", "已修改 <第一行>"),
+                plainWithMedia.preservedMediaTags,
+            )
+            assertTrue(restoredHtml.contains("<div>已修改 &lt;第一行&gt;</div>"))
+            assertTrue(restoredHtml.contains("<div><img src=\"images/a.png\" width=\"72%\" /></div>"))
+            assertTrue(restoredHtml.contains("<div><audio src=\"audio/a.m4a\" controls></audio></div>"))
 
             val mdPureText = FloatingLocalNoteReader.parseRawNoteBody(
-                rawInput = "\uFEFF# 纯文\n\n第二段",
+                rawInput = "\uFEFF# 纯文\n\n![](images/b.png)\n\n第二段",
                 kind = "markdown",
             )
-            assertFalse(mdPureText.hasEmbeddedMedia)
-            assertEquals(0, mdPureText.mediaCount)
-            assertEquals("# 纯文\n\n第二段", mdPureText.plainText)
+            assertTrue(mdPureText.hasEmbeddedMedia)
+            assertEquals(1, mdPureText.mediaCount)
+            assertEquals("# 纯文\n\n![](images/b.png)\n\n第二段", mdPureText.plainText)
+            assertTrue(mdPureText.preservedMediaTags.isEmpty())
         } finally {
             root.deleteRecursively()
         }
@@ -337,6 +349,44 @@ class StageB3FloatingQuickNoteTests {
         val tiny = FloatingQuickLauncher.computeCenteredFreeformBounds(screenW = 320, screenH = 480, density = 1f)
         assertTrue(tiny.left >= 0 && tiny.right <= 320)
         assertTrue(tiny.top >= 0 && tiny.bottom <= 480)
+    }
+
+    @Test
+    fun quickNoteIngestorPreservesOriginalMediaAndAppendsNewShotInReplaceMode() = runTest {
+        val tempDir = createTempDirCompat("suji_b3_replace_media")
+        try {
+            val newShot = File(tempDir, "added.png").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val store = FakeQueueStore(
+                listOf(
+                    PendingQuickNoteItem(
+                        id = "q-rep-1",
+                        targetNoteId = "plain-1",
+                        updateMode = "replace",
+                        title = "改后标题",
+                        text = "改后首段\n【图片1】\n末尾文字",
+                        imagePaths = listOf(newShot.absolutePath),
+                        preservedMediaTags = mapOf("【图片1】" to """<img src="images/plain-1/old.png" width="60%" />"""),
+                    )
+                )
+            )
+            val repo = FakeRepoAdapter().apply {
+                notes["plain-1"] = sampleNote(
+                    id = "plain-1",
+                    content = """<div>原首段</div><div><img src="images/plain-1/old.png" width="60%" /></div>""",
+                    kind = "plain",
+                )
+            }
+
+            val res = QuickNoteIngestor.drainWithDependencies(store, repo)
+            assertEquals(0, res.failedCount)
+            assertTrue(res.didIngest)
+            val savedContent = repo.notes["plain-1"]!!.content
+            assertTrue(savedContent.contains("""<div>改后首段</div><div><img src="images/plain-1/old.png" width="60%" /></div><div>末尾文字</div>"""))
+            assertTrue(savedContent.contains("""<img src="images/plain-1/added.png" alt="" />"""))
+            assertTrue(savedContent.indexOf("末尾文字") < savedContent.indexOf("added.png"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 
     private fun createTempDirCompat(prefix: String): File {

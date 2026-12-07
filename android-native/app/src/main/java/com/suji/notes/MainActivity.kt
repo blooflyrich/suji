@@ -1,11 +1,15 @@
 package com.suji.notes
 
 import android.animation.ObjectAnimator
+import android.app.ActivityManager
 import android.app.UiModeManager
 import android.content.Intent
+import android.content.res.Configuration
+import android.content.res.Resources
 import android.os.Build
 import android.os.Bundle
 import android.view.View
+import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.view.animation.DecelerateInterpolator
 import androidx.activity.compose.setContent
@@ -17,6 +21,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.animation.doOnEnd
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
@@ -44,6 +50,8 @@ class MainActivity : AppCompatActivity() {
 
     private val vm: AppSessionViewModel by viewModels()
     private val wifiRecoveryMonitor by lazy { WifiRecoveryMonitor(applicationContext) { vm.onWifiRecovered() } }
+    private var isMultiWindowState by mutableStateOf(false)
+    private var systemDarkState by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         FloatingBubbleService.setAppInForeground(true)
@@ -64,6 +72,7 @@ class MainActivity : AppCompatActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         activeInstance = WeakReference(this)
+        refreshWindowModeStates()
         handleIncomingIntent(intent)
 
         setContent {
@@ -82,11 +91,13 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     val colors = LocalSujiColors.current
 
-                    LaunchedEffect(colors.isDark, colors.paper) {
+                    LaunchedEffect(colors.isDark, colors.paper, isMultiWindowState, systemDarkState) {
                         window.decorView.setBackgroundColor(colors.paper.toArgb())
                         val controller = WindowCompat.getInsetsController(window, window.decorView)
-                        controller.isAppearanceLightStatusBars = !colors.isDark
+                        val lightCaptionOrStatus = if (isMultiWindowState) !systemDarkState else !colors.isDark
+                        controller.isAppearanceLightStatusBars = lightCaptionOrStatus
                         controller.isAppearanceLightNavigationBars = !colors.isDark
+                        applySystemCaptionAppearance(colors.paper.toArgb())
                     }
 
                     val activeEditorNoteId = (session.route as? SujiRoute.Editor)?.noteId
@@ -125,6 +136,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshWindowModeStates()
         FloatingBubbleService.setAppInForeground(true)
         FloatingBubbleService.setBubbleVisible(false)
         // 1:1 v3.2.2：再次打开/回到素记时复位「拖删临时隐藏」标记，并在前台静默拉活服务（showBubble=false 绝不前台闪球），
@@ -200,24 +212,63 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        refreshWindowModeStates(newConfig)
+    }
+
+    override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
+        isMultiWindowState = isInMultiWindowMode
+        systemDarkState = readSystemNightMode(newConfig)
+    }
+
+    private fun refreshWindowModeStates(config: Configuration = resources.configuration) {
+        isMultiWindowState = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInMultiWindowMode
+        systemDarkState = readSystemNightMode(config)
+    }
+
+    private fun readSystemNightMode(fallbackConfig: Configuration = resources.configuration): Boolean {
+        val sysNight = Resources.getSystem().configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        val mask = if (sysNight != Configuration.UI_MODE_NIGHT_UNDEFINED) {
+            sysNight
+        } else {
+            fallbackConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        }
+        return mask == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun applySystemCaptionAppearance(paperArgb: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
+            val appearance = if (systemDarkState) 0 else WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
+            runCatching {
+                window.insetsController?.setSystemBarsAppearance(
+                    appearance,
+                    WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS,
+                )
+            }
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val primaryColor = if (systemDarkState) 0xFF1E2022.toInt() else paperArgb
+            runCatching {
+                setTaskDescription(
+                    ActivityManager.TaskDescription.Builder()
+                        .setPrimaryColor(primaryColor)
+                        .build()
+                )
+            }
+        }
+    }
+
     private fun syncSystemApplicationNightMode() {
-        val mode = vm.session.value.themeMode
+        // 保持系统级夜间模式始终跟随系统，避免应用内浅色纸张覆盖小窗系统标题栏颜色
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val uiModeMgr = getSystemService(UI_MODE_SERVICE) as? UiModeManager ?: return
-            val target = when (mode) {
-                "dark" -> UiModeManager.MODE_NIGHT_YES
-                "light" -> UiModeManager.MODE_NIGHT_NO
-                else -> UiModeManager.MODE_NIGHT_AUTO
-            }
-            runCatching { uiModeMgr.setApplicationNightMode(target) }
+            runCatching { uiModeMgr.setApplicationNightMode(UiModeManager.MODE_NIGHT_AUTO) }
         } else {
-            val target = when (mode) {
-                "dark" -> AppCompatDelegate.MODE_NIGHT_YES
-                "light" -> AppCompatDelegate.MODE_NIGHT_NO
-                else -> AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM
-            }
-            AppCompatDelegate.setDefaultNightMode(target)
+            AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM)
         }
+        FloatingBubbleStore.saveAppliedNightMode(this, "system")
     }
 
     companion object {

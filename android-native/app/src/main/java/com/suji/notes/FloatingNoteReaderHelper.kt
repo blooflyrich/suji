@@ -22,6 +22,7 @@ data class FloatingLoadedNoteBody(
   val hasEmbeddedMedia: Boolean,
   val mediaCount: Int,
   val resolvedTitle: String? = null,
+  val preservedMediaTags: Map<String, String> = emptyMap(),
 )
 
 /**
@@ -176,24 +177,48 @@ object FloatingLocalNoteReader {
       MD_IMG_RE.findAll(raw).count()
     val hasMedia = mediaCount > 0
 
-    val plain = if (kind == "plain") {
-      raw
-        .replace(IMG_TAG_RE, " [图片] ")
-        .replace(AUDIO_TAG_RE, " [录音] ")
-        .replace(BR_TAG_RE, "\n")
-        .replace(BLOCK_END_TAG_RE, "\n")
-        .replace(ANY_HTML_TAG_RE, "")
-        .replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-        .replace("&quot;", "\"")
-        .replace(MULTI_NEWLINE_RE, "\n\n")
-        .trim()
-    } else {
-      raw.trim()
+    if (kind != "plain") {
+      return FloatingLoadedNoteBody(
+        plainText = raw.trim(),
+        hasEmbeddedMedia = hasMedia,
+        mediaCount = mediaCount,
+        resolvedTitle = resolvedTitle,
+        preservedMediaTags = emptyMap(),
+      )
     }
-    return FloatingLoadedNoteBody(plain, hasMedia, mediaCount, resolvedTitle)
+
+    val preserved = LinkedHashMap<String, String>()
+    var imgIndex = 0
+    var audioIndex = 0
+    val withImgPlaceholders = IMG_TAG_RE.replace(raw) { match ->
+      val key = "【图片${++imgIndex}】"
+      preserved[key] = match.value
+      "\n$key\n"
+    }
+    val withMediaPlaceholders = AUDIO_TAG_RE.replace(withImgPlaceholders) { match ->
+      val key = "【录音${++audioIndex}】"
+      preserved[key] = match.value
+      "\n$key\n"
+    }
+
+    val plain = withMediaPlaceholders
+      .replace(BR_TAG_RE, "\n")
+      .replace(BLOCK_END_TAG_RE, "\n")
+      .replace(ANY_HTML_TAG_RE, "")
+      .replace("&nbsp;", " ")
+      .replace("&amp;", "&")
+      .replace("&lt;", "<")
+      .replace("&gt;", ">")
+      .replace("&quot;", "\"")
+      .replace(MULTI_NEWLINE_RE, "\n\n")
+      .trim()
+    return FloatingLoadedNoteBody(
+      plainText = plain,
+      hasEmbeddedMedia = hasMedia,
+      mediaCount = mediaCount,
+      resolvedTitle = resolvedTitle,
+      preservedMediaTags = preserved,
+    )
   }
 
   fun readNoteBody(
