@@ -54,11 +54,9 @@ internal data class AnnotatorToastStrings(
 
 internal interface AnnotatorPersistenceBackend {
     suspend fun loadOriginalBytes(): ByteArray?
-    suspend fun persistAnnotatedPng(
-        sourceFile: File,
-        cachedOriginalBytes: ByteArray?,
-        pngBytes: ByteArray
-    ): Result<String>
+    suspend fun loadAnnotationDoc(): DecodedAnnotationDoc? = null
+    suspend fun loadBaseBytes(baseKey: String): ByteArray? = null
+    suspend fun persistAnnotatedPng(payload: AnnotatorSavePayload): Result<String>
 }
 
 @Stable
@@ -76,6 +74,10 @@ internal class AnnotatorSessionState(
     var cachedOriginalBytes by mutableStateOf<ByteArray?>(null)
     var loading by mutableStateOf(true)
     var busy by mutableStateOf(false)
+    var initialObjects by mutableStateOf<List<AnnotatorObject>>(emptyList())
+    var initialRotationSteps by mutableIntStateOf(0)
+    var loadedFromOriginal by mutableStateOf(false)
+    var canvasBaseKey by mutableStateOf<String?>(null)
     var history by mutableStateOf(AnnotatorHistory())
     var selectedId by mutableStateOf<String?>(null)
     var activeTool by mutableStateOf(AnnotatorSpec.DEFAULT_TOOL)
@@ -91,15 +93,36 @@ internal class AnnotatorSessionState(
     var textEditReq by mutableStateOf<TextEditRequest?>(null)
     var showDiscardDialog by mutableStateOf(false)
 
-    val hasAnyDirty: Boolean get() = history.hasChanges || rotationSteps % 4 != 0 || cropActive || restoredDirty
+    val hasAnyDirty: Boolean
+        get() = history.present != initialObjects ||
+            (rotationSteps % 4) != (initialRotationSteps % 4) ||
+            cropActive ||
+            restoredDirty
 
     suspend fun loadInitial() {
         loading = true
         toolUsage = withContext(Dispatchers.IO) { AnnotatorToolOrder.loadFromPrefs(appContext) }
+        val origBytes = backend.loadOriginalBytes()
+        cachedOriginalBytes = origBytes
+        val doc = backend.loadAnnotationDoc()
+        if (doc != null && (doc.objects.isNotEmpty() || doc.rotationSteps % 4 != 0)) {
+            val baseBytes = doc.baseKey?.let { backend.loadBaseBytes(it) } ?: origBytes
+            val decodedBase = baseBytes?.let { AnnotatorBitmapIo.decodeBytesWithLimit(it) }
+            if (decodedBase != null) {
+                baseBitmap = AnnotatorBitmapIo.rotateBitmapCwSteps(decodedBase, doc.rotationSteps)
+                initialObjects = doc.objects
+                initialRotationSteps = doc.rotationSteps
+                history = AnnotatorHistory(present = doc.objects)
+                rotationSteps = doc.rotationSteps
+                loadedFromOriginal = true
+                canvasBaseKey = doc.baseKey
+                loading = false
+                return
+            }
+        }
         val bmp = AnnotatorBitmapIo.decodeBitmapWithExif(sourceFile)
         if (bmp == null) { onToast(msgs.loadFailed); onDismiss(); return }
         baseBitmap = bmp
-        cachedOriginalBytes = backend.loadOriginalBytes()
         loading = false
     }
 
@@ -155,6 +178,7 @@ internal class AnnotatorSessionState(
             swapBitmapSafely(decoded)
             history = AnnotatorHistory()
             selectedId = null; rotationSteps = 0; cropActive = false
+            loadedFromOriginal = true; canvasBaseKey = null
             viewport = ViewportTransform(); restoredDirty = true; busy = false
             onToast(msgs.restoredStay)
         }
@@ -167,8 +191,20 @@ internal class AnnotatorSessionState(
         busy = true
         scope.launch {
             runCatching {
-                val png = AnnotatorBitmapIo.renderFinalPng(bmp, history.present, if (cropActive) cropRect else null)
-                backend.persistAnnotatedPng(sourceFile, cachedOriginalBytes, png).getOrThrow()
+                val croppedNow = cropActive
+                val png = AnnotatorBitmapIo.renderFinalPng(bmp, history.present, if (croppedNow) cropRect else null)
+                backend.persistAnnotatedPng(
+                    AnnotatorSavePayload(
+                        sourceFile = sourceFile,
+                        cachedOriginalBytes = cachedOriginalBytes,
+                        pngBytes = png,
+                        objects = history.present,
+                        rotationSteps = rotationSteps,
+                        cropped = croppedNow,
+                        loadedFromOriginal = loadedFromOriginal,
+                        canvasBaseKey = canvasBaseKey
+                    )
+                ).getOrThrow()
             }.onSuccess { savedTarget ->
                 onSavedResult(savedTarget); onToast(msgs.saved); onDismiss()
             }.onFailure { err ->
@@ -254,13 +290,14 @@ fun ImageAnnotatorOverlay(
                 override suspend fun loadOriginalBytes(): ByteArray? =
                     AnnotatorBitmapIo.restoreOriginalBytes(repo, active.imageRef)
 
-                override suspend fun persistAnnotatedPng(
-                    sourceFile: File,
-                    cachedOriginalBytes: ByteArray?,
-                    pngBytes: ByteArray
-                ): Result<String> = AnnotatorBitmapIo.saveAnnotatedAndBackupOriginal(
-                    repo, active.noteId, active.imageRef, sourceFile, cachedOriginalBytes, pngBytes
-                )
+                override suspend fun loadAnnotationDoc(): DecodedAnnotationDoc? =
+                    AnnotationDocCodec.loadAnnotationDoc(repo, active.imageRef)
+
+                override suspend fun loadBaseBytes(baseKey: String): ByteArray? =
+                    AnnotationDocCodec.loadBaseBytes(repo, baseKey)
+
+                override suspend fun persistAnnotatedPng(payload: AnnotatorSavePayload): Result<String> =
+                    AnnotationDocCodec.saveAnnotatedWithSidecar(repo, active.noteId, active.imageRef, payload)
             }
         }
         ImageAnnotatorStudioBody(
@@ -296,17 +333,14 @@ fun StandaloneImageAnnotatorStudio(
                 originalFile?.takeIf { it.isFile }?.let { runCatching { it.readBytes() }.getOrNull() }
             }
 
-            override suspend fun persistAnnotatedPng(
-                sourceFile: File,
-                cachedOriginalBytes: ByteArray?,
-                pngBytes: ByteArray
-            ): Result<String> = withContext(Dispatchers.IO) {
-                runCatching {
-                    val outFile = File(outputDir, "float_edit_${System.currentTimeMillis()}.png")
-                    outFile.writeBytes(pngBytes)
-                    outFile.absolutePath
+            override suspend fun persistAnnotatedPng(payload: AnnotatorSavePayload): Result<String> =
+                withContext(Dispatchers.IO) {
+                    runCatching {
+                        val outFile = File(outputDir, "float_edit_${System.currentTimeMillis()}.png")
+                        outFile.writeBytes(payload.pngBytes)
+                        outFile.absolutePath
+                    }
                 }
-            }
         }
     }
     ImageAnnotatorStudioBody(

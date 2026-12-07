@@ -8,7 +8,7 @@
  * - 辅助能力：6 色一键色板 + 3 档粗细圆点 + 选中对象实时改色/改粗细 + 连续标注锁定 +
  *   缩放 + 90° 旋转 + 可视化裁剪 + 50 步撤销重做 + 恢复原图 + 完整触控支持。
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import "./ImageEditor.css";
 import Konva from "konva";
@@ -28,6 +28,14 @@ import {
   Text,
   Transformer,
 } from "react-konva";
+import {
+  computeNextZoom,
+  deserializeDocToEditorObjects,
+  getRotatedImageBox,
+  safeNormalizeRect,
+  serializeEditorObjectsToDoc,
+  type AnnotationDocV1,
+} from "./annotationDoc";
 import {
   DEFAULT_TOOL,
   applyObjectSelection,
@@ -71,13 +79,20 @@ export interface EditorObject {
   scaleY?: number;
 }
 
+export interface ImageEditorSaveMeta {
+  annotationDoc: AnnotationDocV1 | null;
+  didCrop: boolean;
+}
+
 export interface ImageEditorProps {
   /** 底图 data URL（已由 api.resolveAttachmentSrc / bytesToDataUrl 解析）。 */
   imageSrc: string;
   /** 初始对象（恢复会话时用）。 */
   initialObjects?: EditorObject[];
-  /** 保存回调：拿到合成后的 PNG data URL 与对象快照。 */
-  onSave: (pngDataUrl: string, objects: EditorObject[]) => void;
+  /** 方案 3-A：本地矢量 Sidecar 文档（配合真原图实现二次编辑）。 */
+  initialDoc?: AnnotationDocV1 | null;
+  /** 保存回调：拿到合成后的 PNG data URL、对象快照与矢量 Sidecar 元数据。 */
+  onSave: (pngDataUrl: string, objects: EditorObject[], meta?: ImageEditorSaveMeta) => void;
   onCancel: () => void;
   /** 恢复原图回调（存在原图时才提供）。 */
   onRestoreOriginal?: () => void;
@@ -110,19 +125,23 @@ const STROKE_PRESETS = [
   { width: 8, dot: 13, label: "粗 (8px)" },
 ] as const;
 
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 4.0;
+
+function safeCornerRadius(width: number, height: number, target = 2): number {
+  const halfMin = Math.min(Math.max(0, width), Math.max(0, height)) / 2;
+  if (!Number.isFinite(halfMin) || halfMin <= 0) return 0;
+  return Math.max(0, Math.min(target, halfMin));
+}
+
+function safePositive(v: number | undefined, fallback = 0): number {
+  return typeof v === "number" && Number.isFinite(v) ? Math.max(0, v) : fallback;
+}
+
 let objectSeq = 0;
 function nextId(): string {
   objectSeq += 1;
   return `obj-${Date.now()}-${objectSeq}`;
-}
-
-function normalizeRect(x: number, y: number, w: number, h: number) {
-  return {
-    x: w < 0 ? x + w : x,
-    y: h < 0 ? y + h : y,
-    width: Math.abs(w),
-    height: Math.abs(h),
-  };
 }
 
 /** 从底图采样生成真实像素块马赛克离屏画布，用于遮挡隐私信息。 */
@@ -345,6 +364,7 @@ function ToolIcon({ tool }: { tool: EditorTool }) {
 export function ImageEditor({
   imageSrc,
   initialObjects = [],
+  initialDoc = null,
   onSave,
   onCancel,
   onRestoreOriginal,
@@ -372,6 +392,8 @@ export function ImageEditor({
   const [stroke, setStroke] = useState("#d93829");
   const [strokeWidth, setStrokeWidth] = useState(4);
   const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
   const [drawing, setDrawing] = useState<EditorObject | null>(null);
   const [marquee, setMarquee] = useState<{
     start: Point;
@@ -386,7 +408,10 @@ export function ImageEditor({
     width: number;
     height: number;
   } | null>(null);
-  const [rotation, setRotation] = useState(0);
+  const [rotation, setRotation] = useState(() =>
+    initialDoc ? (((Math.round(initialDoc.rotationSteps) % 4) + 4) % 4) * 90 : 0,
+  );
+  const hydratedDocRef = useRef<AnnotationDocV1 | null>(null);
 
   /** 文字输入浮层：新建时 id 为空，双击已有文字时带上对象 id。 */
   const [textEdit, setTextEdit] = useState<{
@@ -397,7 +422,15 @@ export function ImageEditor({
     id?: string;
   } | null>(null);
   const textInputRef = useRef<HTMLTextAreaElement>(null);
+  const editorRootRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const pendingZoomAnchorRef = useRef<{
+    stageX: number;
+    stageY: number;
+    vpX: number;
+    vpY: number;
+  } | null>(null);
 
   const stageRef = useRef<Konva.Stage>(null);
   const trRef = useRef<Konva.Transformer>(null);
@@ -509,7 +542,7 @@ export function ImageEditor({
     const nextDrawH = Math.max(1, Math.round(rawH * scale));
     const nextStageW = Math.max(280, Math.round(boundW * scale));
     const nextStageH = Math.max(200, Math.round(boundH * scale));
-    setDrawSize({
+    const nextDrawSize = {
       width:
         image.width >= 280 || image.height >= 200
           ? nextDrawW
@@ -518,9 +551,20 @@ export function ImageEditor({
         image.width >= 280 || image.height >= 200
           ? nextDrawH
           : Math.max(nextDrawH, Math.round(nextStageH * (rawH / boundH))),
-    });
-    setStageSize({ width: nextStageW, height: nextStageH });
-  }, [image, rotation]);
+    };
+    const nextStageSize = { width: nextStageW, height: nextStageH };
+    setDrawSize(nextDrawSize);
+    setStageSize(nextStageSize);
+
+    // 必须在底图真实尺寸算定后再水合 initialDoc，避免使用占位 720x520 导致坐标错位
+    if (initialDoc && hydratedDocRef.current !== initialDoc) {
+      hydratedDocRef.current = initialDoc;
+      const box = getRotatedImageBox(nextDrawSize, nextStageSize, rotation);
+      const restored = deserializeDocToEditorObjects(initialDoc, box) as EditorObject[];
+      setHistory(createHistory(restored));
+      setSelected(new Set());
+    }
+  }, [image, rotation, initialDoc]);
 
   // 裁剪框初始化与夹紧
   useEffect(() => {
@@ -555,6 +599,56 @@ export function ImageEditor({
     cropTrRef.current.nodes([cropRectRef.current]);
     cropTrRef.current.getLayer()?.batchDraw();
   }, [crop, cropRect]);
+
+  useEffect(() => {
+    layerRef.current?.batchDraw();
+  }, [objects, drawing, tool, zoom]);
+
+  // 原生非被动 wheel 监听：仅在 Ctrl/Meta + 滚轮时阻止 WebView2 整页缩放并围绕光标缩放（50%–400%）
+  useEffect(() => {
+    const root = editorRootRef.current;
+    if (!root) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const prevZoom = zoomRef.current;
+      const nextZoom = computeNextZoom(prevZoom, e.deltaY, MIN_ZOOM, MAX_ZOOM);
+      if (nextZoom === prevZoom) return;
+
+      const vp = viewportRef.current;
+      const wrap = wrapRef.current;
+      if (vp && wrap) {
+        const vpRect = vp.getBoundingClientRect();
+        const wrapRect = wrap.getBoundingClientRect();
+        pendingZoomAnchorRef.current = {
+          stageX: (e.clientX - wrapRect.left) / prevZoom,
+          stageY: (e.clientY - wrapRect.top) / prevZoom,
+          vpX: e.clientX - vpRect.left,
+          vpY: e.clientY - vpRect.top,
+        };
+      }
+      setZoom(nextZoom);
+    };
+    root.addEventListener("wheel", onWheel, { passive: false });
+    return () => root.removeEventListener("wheel", onWheel);
+  }, []);
+
+  // 缩放后同帧校正滚动位置，将锚点画布像素钉在光标正下方
+  useLayoutEffect(() => {
+    const anchor = pendingZoomAnchorRef.current;
+    if (!anchor) return;
+    pendingZoomAnchorRef.current = null;
+    const vp = viewportRef.current;
+    const wrap = wrapRef.current;
+    if (!vp || !wrap) return;
+    const vpRect = vp.getBoundingClientRect();
+    const wrapRect = wrap.getBoundingClientRect();
+    const wrapContentLeft = wrapRect.left - vpRect.left + vp.scrollLeft;
+    const wrapContentTop = wrapRect.top - vpRect.top + vp.scrollTop;
+    vp.scrollLeft = Math.max(0, wrapContentLeft + anchor.stageX * zoom - anchor.vpX);
+    vp.scrollTop = Math.max(0, wrapContentTop + anchor.stageY * zoom - anchor.vpY);
+  }, [zoom, stageSize.width, stageSize.height]);
 
   // Transformer 仅在选择模式下跟随选中对象，绘制模式下彻底隐藏，防止控制点误触与新建标注冲突
   useEffect(() => {
@@ -705,6 +799,7 @@ export function ImageEditor({
       } else {
         setSelected(applyObjectSelection(selected, id, shift));
       }
+      layerRef.current?.batchDraw();
       return;
     }
 
@@ -810,7 +905,7 @@ export function ImageEditor({
       if (valid) {
         let finalized = drawing;
         if (drawing.kind === "rect" || drawing.kind === "ellipse" || drawing.kind === "mosaic") {
-          const norm = normalizeRect(
+          const norm = safeNormalizeRect(
             drawing.x ?? 0,
             drawing.y ?? 0,
             drawing.width ?? 0,
@@ -826,6 +921,7 @@ export function ImageEditor({
       if (!keepToolLocked) {
         setTool(toolAfterDraw(tool));
       }
+      layerRef.current?.batchDraw();
     }
   };
 
@@ -859,6 +955,17 @@ export function ImageEditor({
         e.preventDefault();
         setHistory((h) => redoHistory(h));
         setSelected(new Set());
+        return;
+      }
+      if (mod && (key === "=" || key === "+" || key === "-" || key === "_" || key === "0")) {
+        e.preventDefault();
+        if (key === "0") {
+          setZoom(1);
+        } else if (key === "=" || key === "+") {
+          setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + 0.25) * 100) / 100));
+        } else {
+          setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - 0.25) * 100) / 100));
+        }
         return;
       }
       if (e.key === "Escape") {
@@ -929,8 +1036,9 @@ export function ImageEditor({
     cropLayerRef.current?.visible(false);
     layerRef.current?.draw();
     cropLayerRef.current?.draw();
+    const isCrop = Boolean(crop && cropRect);
     const exportConfig: Parameters<Konva.Stage["toDataURL"]>[0] =
-      crop && cropRect
+      isCrop && cropRect
         ? {
             x: Math.round(cropRect.x * zoom),
             y: Math.round(cropRect.y * zoom),
@@ -942,11 +1050,22 @@ export function ImageEditor({
     const dataUrl = stage.toDataURL(exportConfig);
     cropLayerRef.current?.visible(true);
     cropLayerRef.current?.draw();
-    onSave(dataUrl, objects);
+
+    const rotationSteps = ((Math.round(rotation / 90) % 4) + 4) % 4;
+    const annotationDoc = isCrop
+      ? null
+      : objects.length === 0 && rotationSteps === 0
+        ? null
+        : serializeEditorObjectsToDoc(
+            objects,
+            getRotatedImageBox(drawSize, stageSize, rotation),
+            rotationSteps,
+          );
+    onSave(dataUrl, objects, { annotationDoc, didCrop: isCrop });
   };
 
   return (
-    <div className="image-editor" role="dialog" aria-label="图片编辑器">
+    <div className="image-editor" ref={editorRootRef} role="dialog" aria-label="图片编辑器">
       {/* 顶部悬浮主工具栏 */}
       <div className="image-editor-topbar">
         <div className="image-editor-tools" role="toolbar" aria-label="标注工具">
@@ -1124,7 +1243,7 @@ export function ImageEditor({
       )}
 
       {/* 中央画布区 */}
-      <div className="image-editor-stage-viewport">
+      <div className="image-editor-stage-viewport" ref={viewportRef}>
         <div className="image-editor-canvas-wrap" ref={wrapRef}>
           <Stage
             ref={stageRef}
@@ -1193,6 +1312,7 @@ export function ImageEditor({
                       key={o.id}
                       {...common}
                       points={o.points ?? []}
+                      hitStrokeWidth={Math.max(16, o.strokeWidth * 3)}
                       lineCap="round"
                       lineJoin="round"
                       tension={0.4}
@@ -1206,6 +1326,7 @@ export function ImageEditor({
                       {...common}
                       points={o.points ?? []}
                       strokeWidth={Math.max(12, o.strokeWidth * 4.5)}
+                      hitStrokeWidth={Math.max(20, o.strokeWidth * 4.5)}
                       opacity={0.36}
                       lineCap="round"
                       lineJoin="round"
@@ -1220,47 +1341,64 @@ export function ImageEditor({
                       {...common}
                       fill={o.stroke}
                       points={o.points ?? [0, 0, 10, 10]}
+                      hitStrokeWidth={Math.max(16, o.strokeWidth * 3)}
                       pointerLength={Math.max(10, o.strokeWidth * 3)}
                       pointerWidth={Math.max(10, o.strokeWidth * 2.8)}
                     />
                   );
                 }
                 if (o.kind === "rect") {
+                  const rectNorm = safeNormalizeRect(
+                    o.x ?? 0,
+                    o.y ?? 0,
+                    o.width ?? 0,
+                    o.height ?? 0,
+                  );
                   return (
                     <Rect
                       key={o.id}
                       {...common}
-                      x={o.x}
-                      y={o.y}
-                      width={o.width}
-                      height={o.height}
-                      cornerRadius={2}
+                      x={rectNorm.x}
+                      y={rectNorm.y}
+                      width={rectNorm.width}
+                      height={rectNorm.height}
+                      hitStrokeWidth={Math.max(16, o.strokeWidth * 3)}
+                      cornerRadius={safeCornerRadius(rectNorm.width, rectNorm.height, 2)}
                     />
                   );
                 }
                 if (o.kind === "ellipse") {
+                  const rx = safePositive((o.width ?? 0) / 2, 0);
+                  const ry = safePositive((o.height ?? 0) / 2, 0);
                   return (
                     <Ellipse
                       key={o.id}
                       {...common}
                       x={(o.x ?? 0) + (o.width ?? 0) / 2}
                       y={(o.y ?? 0) + (o.height ?? 0) / 2}
-                      radiusX={Math.abs((o.width ?? 0) / 2)}
-                      radiusY={Math.abs((o.height ?? 0) / 2)}
+                      radiusX={rx > 0 ? rx : Math.abs(rx)}
+                      radiusY={ry > 0 ? ry : Math.abs(ry)}
+                      hitStrokeWidth={Math.max(16, o.strokeWidth * 3)}
                     />
                   );
                 }
                 if (o.kind === "mosaic") {
+                  const mosaicNorm = safeNormalizeRect(
+                    o.x ?? 0,
+                    o.y ?? 0,
+                    o.width ?? 24,
+                    o.height ?? 24,
+                  );
                   const mosaicCanvas = mosaicCanvases.get(o.id);
                   return mosaicCanvas ? (
                     <KImage
                       key={o.id}
                       id={o.id}
                       image={mosaicCanvas}
-                      x={o.x ?? 0}
-                      y={o.y ?? 0}
-                      width={Math.abs(o.width ?? 24)}
-                      height={Math.abs(o.height ?? 24)}
+                      x={mosaicNorm.x}
+                      y={mosaicNorm.y}
+                      width={mosaicNorm.width}
+                      height={mosaicNorm.height}
                       rotation={o.rotation ?? 0}
                       scaleX={o.scaleX ?? 1}
                       scaleY={o.scaleY ?? 1}
@@ -1274,11 +1412,13 @@ export function ImageEditor({
                     <Rect
                       key={o.id}
                       {...common}
+                      x={mosaicNorm.x}
+                      y={mosaicNorm.y}
                       stroke="rgba(0,0,0,0.2)"
                       strokeWidth={1}
                       fill="rgba(180,180,175,0.85)"
-                      width={o.width}
-                      height={o.height}
+                      width={mosaicNorm.width}
+                      height={mosaicNorm.height}
                     />
                   );
                 }
@@ -1389,6 +1529,7 @@ export function ImageEditor({
                   lineCap="round"
                   lineJoin="round"
                   tension={0.4}
+                  listening={false}
                 />
               )}
               {drawing && drawing.kind === "highlighter" && (
@@ -1400,6 +1541,7 @@ export function ImageEditor({
                   lineCap="round"
                   lineJoin="round"
                   tension={0.35}
+                  listening={false}
                 />
               )}
               {drawing && drawing.kind === "arrow" && (
@@ -1410,43 +1552,78 @@ export function ImageEditor({
                   strokeWidth={drawing.strokeWidth}
                   pointerLength={Math.max(10, drawing.strokeWidth * 3)}
                   pointerWidth={Math.max(10, drawing.strokeWidth * 2.8)}
+                  listening={false}
                 />
               )}
-              {drawing && drawing.kind === "rect" && (
-                <Rect
-                  x={drawing.x}
-                  y={drawing.y}
-                  width={drawing.width}
-                  height={drawing.height}
-                  stroke={drawing.stroke}
-                  strokeWidth={drawing.strokeWidth}
-                  cornerRadius={2}
-                />
-              )}
-              {drawing && drawing.kind === "ellipse" && (
-                <Ellipse
-                  x={(drawing.x ?? 0) + (drawing.width ?? 0) / 2}
-                  y={(drawing.y ?? 0) + (drawing.height ?? 0) / 2}
-                  radiusX={Math.abs((drawing.width ?? 0) / 2)}
-                  radiusY={Math.abs((drawing.height ?? 0) / 2)}
-                  stroke={drawing.stroke}
-                  strokeWidth={drawing.strokeWidth}
-                />
-              )}
-              {drawing && drawing.kind === "mosaic" && (
-                <Rect
-                  {...normalizeRect(
+              {drawing &&
+                drawing.kind === "rect" &&
+                (() => {
+                  const previewRect = safeNormalizeRect(
                     drawing.x ?? 0,
                     drawing.y ?? 0,
                     drawing.width ?? 0,
                     drawing.height ?? 0,
-                  )}
-                  stroke="#ffffff"
-                  strokeWidth={1.5}
-                  dash={[5, 4]}
-                  fill="rgba(45, 90, 61, 0.22)"
-                />
-              )}
+                  );
+                  return (
+                    <Rect
+                      x={previewRect.x}
+                      y={previewRect.y}
+                      width={previewRect.width}
+                      height={previewRect.height}
+                      stroke={drawing.stroke}
+                      strokeWidth={drawing.strokeWidth}
+                      cornerRadius={safeCornerRadius(previewRect.width, previewRect.height, 2)}
+                      listening={false}
+                    />
+                  );
+                })()}
+              {drawing &&
+                drawing.kind === "ellipse" &&
+                (() => {
+                  const previewBox = safeNormalizeRect(
+                    drawing.x ?? 0,
+                    drawing.y ?? 0,
+                    drawing.width ?? 0,
+                    drawing.height ?? 0,
+                  );
+                  const rx = previewBox.width / 2;
+                  const ry = previewBox.height / 2;
+                  if (rx <= 0 || ry <= 0) return null;
+                  return (
+                    <Ellipse
+                      x={previewBox.x + rx}
+                      y={previewBox.y + ry}
+                      radiusX={rx}
+                      radiusY={ry}
+                      stroke={drawing.stroke}
+                      strokeWidth={drawing.strokeWidth}
+                      listening={false}
+                    />
+                  );
+                })()}
+              {drawing &&
+                drawing.kind === "mosaic" &&
+                (() => {
+                  const previewMosaic = safeNormalizeRect(
+                    drawing.x ?? 0,
+                    drawing.y ?? 0,
+                    drawing.width ?? 0,
+                    drawing.height ?? 0,
+                  );
+                  return (
+                    <Rect
+                      x={previewMosaic.x}
+                      y={previewMosaic.y}
+                      width={previewMosaic.width}
+                      height={previewMosaic.height}
+                      stroke="#ffffff"
+                      strokeWidth={1.5}
+                      dash={[5, 4]}
+                      fill="rgba(45, 90, 61, 0.22)"
+                      listening={false}
+                    />
+                  );
+                })()}
 
               {marquee && (
                 <Rect
@@ -1483,15 +1660,15 @@ export function ImageEditor({
                 <Rect
                   x={0}
                   y={0}
-                  width={stageSize.width}
-                  height={cropRect.y}
+                  width={Math.max(0, stageSize.width)}
+                  height={Math.max(0, cropRect.y)}
                   fill="rgba(0,0,0,0.45)"
                   listening={false}
                 />
                 <Rect
                   x={0}
                   y={cropRect.y + cropRect.height}
-                  width={stageSize.width}
+                  width={Math.max(0, stageSize.width)}
                   height={Math.max(0, stageSize.height - cropRect.y - cropRect.height)}
                   fill="rgba(0,0,0,0.45)"
                   listening={false}
@@ -1499,8 +1676,8 @@ export function ImageEditor({
                 <Rect
                   x={0}
                   y={cropRect.y}
-                  width={cropRect.x}
-                  height={cropRect.height}
+                  width={Math.max(0, cropRect.x)}
+                  height={Math.max(0, cropRect.height)}
                   fill="rgba(0,0,0,0.45)"
                   listening={false}
                 />
@@ -1508,7 +1685,7 @@ export function ImageEditor({
                   x={cropRect.x + cropRect.width}
                   y={cropRect.y}
                   width={Math.max(0, stageSize.width - cropRect.x - cropRect.width)}
-                  height={cropRect.height}
+                  height={Math.max(0, cropRect.height)}
                   fill="rgba(0,0,0,0.45)"
                   listening={false}
                 />
@@ -1676,8 +1853,8 @@ export function ImageEditor({
         <div className="image-editor-zoom">
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.15) * 100) / 100))}
-            title="缩小"
+            onClick={() => setZoom((z) => Math.max(MIN_ZOOM, Math.round((z - 0.25) * 100) / 100))}
+            title="缩小 (Ctrl+滚轮)"
             aria-label="缩小"
           >
             −
@@ -1692,8 +1869,8 @@ export function ImageEditor({
           </button>
           <button
             type="button"
-            onClick={() => setZoom((z) => Math.min(2, Math.round((z + 0.15) * 100) / 100))}
-            title="放大"
+            onClick={() => setZoom((z) => Math.min(MAX_ZOOM, Math.round((z + 0.25) * 100) / 100))}
+            title="放大 (Ctrl+滚轮)"
             aria-label="放大"
           >
             +

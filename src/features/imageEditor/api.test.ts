@@ -1,6 +1,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import { getAttachment, restoreOriginal, saveAttachment, saveOriginal } from "./api";
+import {
+  deleteAnnotations,
+  getAttachment,
+  loadAnnotations,
+  restoreOriginal,
+  saveAnnotations,
+  saveAttachment,
+  saveOriginal,
+} from "./api";
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(),
@@ -52,5 +60,22 @@ describe("imageEditor raw binary attachment api", () => {
     expect(out).toBeInstanceOf(Uint8Array);
     expect(Array.from(out)).toEqual([99, 88, 77]);
     expect(invoke).toHaveBeenCalledWith("attachments_restore_original", { name: "a.png" });
+  });
+
+  test("saveAnnotations / loadAnnotations / deleteAnnotations invoke sidecar commands", async () => {
+    mockedInvoke.mockResolvedValueOnce("annotations/a.png.json");
+    await expect(saveAnnotations("a.png", '{"version":1}')).resolves.toBe("annotations/a.png.json");
+    expect(invoke).toHaveBeenCalledWith("attachments_save_annotations", {
+      name: "a.png",
+      json: '{"version":1}',
+    });
+
+    mockedInvoke.mockResolvedValueOnce('{"version":1}');
+    await expect(loadAnnotations("a.png")).resolves.toBe('{"version":1}');
+    expect(invoke).toHaveBeenCalledWith("attachments_load_annotations", { name: "a.png" });
+
+    mockedInvoke.mockResolvedValueOnce(true);
+    await expect(deleteAnnotations("a.png")).resolves.toBe(true);
+    expect(invoke).toHaveBeenCalledWith("attachments_delete_annotations", { name: "a.png" });
   });
 });

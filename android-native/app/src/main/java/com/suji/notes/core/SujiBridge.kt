@@ -97,6 +97,9 @@ object SujiBridge {
 
     external fun nativeAttachmentsSaveOriginal(name: String, data: ByteArray): String
     external fun nativeAttachmentsRestoreOriginal(name: String): ByteArray?
+    external fun nativeAttachmentsSaveAnnotations(name: String, json: String): String
+    external fun nativeAttachmentsLoadAnnotations(name: String): String?
+    external fun nativeAttachmentsDeleteAnnotations(name: String): String
 
     external fun nativeBackupExport(destPath: String): String
     external fun nativeConfigGet(): String

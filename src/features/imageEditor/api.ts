@@ -31,6 +31,21 @@ export async function restoreOriginal(name: string): Promise<Uint8Array> {
   return new Uint8Array(buf);
 }
 
+/** 覆盖保存矢量标注 sidecar JSON 至 attachments/annotations/（不同步）。 */
+export function saveAnnotations(name: string, json: string): Promise<string> {
+  return invoke<string>("attachments_save_annotations", { name, json });
+}
+
+/** 读取矢量标注 sidecar JSON（不存在时返回 null）。 */
+export function loadAnnotations(name: string): Promise<string | null> {
+  return invoke<string | null>("attachments_load_annotations", { name });
+}
+
+/** 删除矢量标注 sidecar JSON。 */
+export function deleteAnnotations(name: string): Promise<boolean> {
+  return invoke<boolean>("attachments_delete_annotations", { name });
+}
+
 /** 把指定笔记正文里的 base64 图片迁移为独立附件引用，返回迁移后的正文。 */
 export function migrateImages(noteId: string): Promise<string> {
   return invoke<{ content: string }>("notes_migrate_images", { id: noteId }).then(

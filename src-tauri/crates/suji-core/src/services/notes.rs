@@ -2418,6 +2418,28 @@ impl NoteStore {
             .map_err(|error| AppError::new("originalReadFailed", error.message))
     }
 
+    /// 保存矢量标注 sidecar JSON 至 `attachments/annotations/`（不参与局域网同步）。
+    pub fn save_image_annotations(&self, name: &str, json: &str) -> Result<String, AppError> {
+        self.attachment_store()
+            .save_annotations(name, json)
+            .map(|path| path.to_string_lossy().to_string())
+            .map_err(|error| AppError::new("annotationSaveFailed", error.message))
+    }
+
+    /// 读取矢量标注 sidecar JSON，不存在返回 `Ok(None)`。
+    pub fn load_image_annotations(&self, name: &str) -> Result<Option<String>, AppError> {
+        self.attachment_store()
+            .load_annotations(name)
+            .map_err(|error| AppError::new("annotationReadFailed", error.message))
+    }
+
+    /// 删除矢量标注 sidecar JSON。
+    pub fn delete_image_annotations(&self, name: &str) -> Result<bool, AppError> {
+        self.attachment_store()
+            .delete_annotations(name)
+            .map_err(|error| AppError::new("annotationDeleteFailed", error.message))
+    }
+
     /// 兼容旧数据的图片引用迁移：
     /// 1. `<img src="images/_shared/...">` → `![](images/_shared/...)`（旧版 HTML 图片）；
     /// 2. 内联 `data:image/...;base64` → 内容哈希命名的独立附件短引用。
@@ -2602,7 +2624,7 @@ impl NoteStore {
 
     /// 同步认可的媒体根目录。图片与录音共用一条附件通道，正文引用原样保留：
     ///   - `images/_shared/<sha256>.png`、`images/<note_id>/<uuid>.png`
-    ///   - `attachments/<sha256>.<ext>`（图片编辑器保存结果与 base64 读时迁移产物；排除 `originals/`）
+    ///   - `attachments/<sha256>.<ext>`（图片编辑器保存结果与 base64 读时迁移产物；排除 `originals/` 与 `annotations/`）
     ///   - `audio/<note_id>/<uuid>.webm`（录音 / 插入的音频文件）
     pub(crate) fn sync_media_roots(&self) -> [(&'static str, PathBuf); 3] {
         [
@@ -2640,7 +2662,7 @@ impl NoteStore {
             "attachments" => {
                 if parts.len() != 2 {
                     return Err(reject(
-                        "attachments 下只允许单层图片文件，不跨端同步 originals/",
+                        "attachments 下只允许单层图片文件，不跨端同步 originals/ 与 annotations/",
                     ));
                 }
                 IMAGE_EXT
@@ -2700,7 +2722,7 @@ impl NoteStore {
                     };
                     if path.is_dir() {
                         // images/ 与 audio/ 允许根目录下再有一层（_shared 或 note_id）；
-                        // attachments/ 只同步顶层内容寻址图片，跳过 originals/ 子目录。
+                        // attachments/ 只同步顶层内容寻址图片，跳过 originals/ 与 annotations/ 子目录。
                         if prefix != "attachments" && rel_dir.is_empty() {
                             stack.push((path, rel_part));
                         }
@@ -6215,6 +6237,12 @@ mod tests {
         store
             .save_original_image("backup.png", b"\x89PNG-original")
             .expect("save original");
+        store
+            .save_image_annotations(
+                "backup.png",
+                r#"{"version":1,"rotationSteps":0,"objects":[]}"#,
+            )
+            .expect("save annotation sidecar");
 
         let list = store.sync_list_media().expect("list media");
         let rel = ref_path.trim_start_matches('/');
@@ -6223,6 +6251,16 @@ mod tests {
         assert!(store
             .safe_media_path("attachments/originals/backup.png")
             .is_err());
+        assert!(store
+            .safe_media_path("attachments/annotations/backup.png.json")
+            .is_err());
+
+        // clean_all_unused_images 不应触碰 attachments/annotations/
+        let _ = store.clean_all_unused_images().expect("clean all unused");
+        assert!(store
+            .load_image_annotations("backup.png")
+            .expect("load sidecar")
+            .is_some());
     }
 
     #[test]

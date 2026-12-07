@@ -6,6 +6,7 @@ import { showToast } from "../../components/Toast";
 import { copyImageToClipboard } from "../images/copyImage";
 import { resolveMarkdownImageSrc } from "../markdown/imageSrc";
 import { getErrorMessage } from "../notes/api";
+import { computeAnchoredLightboxZoom } from "./annotationDoc";
 import "./ImageLightbox.css";
 
 interface ImageLightboxProps {
@@ -55,6 +56,7 @@ export function ImageLightbox({
   const copiedTimerRef = useRef<number | null>(null);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const backdropRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
@@ -197,6 +199,36 @@ export function ImageLightbox({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [onClose, goTo, stepZoom, resetZoom, isMobile, handleCopyCurrentImage]);
+
+  // 原生非被动 wheel 监听：彻底阻止 WebView2 Ctrl+滚轮整页缩放并围绕光标锚点缩放
+  useEffect(() => {
+    const backdrop = backdropRef.current;
+    if (!backdrop) return;
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const stage = stageRef.current;
+      const rect = stage?.getBoundingClientRect() ?? backdrop.getBoundingClientRect();
+      const centerX = rect.left + rect.width / 2;
+      const centerY = rect.top + rect.height / 2;
+      const next = computeAnchoredLightboxZoom({
+        currentScale: scaleRef.current,
+        currentOffset: offsetRef.current,
+        deltaY: e.deltaY,
+        pointerRelCenterX: e.clientX - centerX,
+        pointerRelCenterY: e.clientY - centerY,
+        viewportWidth: rect.width,
+        viewportHeight: rect.height,
+        minScale: MIN_SCALE,
+        maxScale: MAX_SCALE,
+      });
+      setAnimateTransform(false);
+      setScale(next.scale);
+      setOffset(next.offset);
+    };
+    backdrop.addEventListener("wheel", onWheel, { passive: false });
+    return () => backdrop.removeEventListener("wheel", onWheel);
+  }, [currentRawSrc]);
 
   // 原生非被动触摸手势：双指缩放 / 放大后单指平移 / 1× 下左右切图 / 1× 下滑关闭 / 双击缩放
   useEffect(() => {
@@ -360,6 +392,7 @@ export function ImageLightbox({
 
   return createPortal(
     <div
+      ref={backdropRef}
       className="floral-lightbox-backdrop"
       style={{ background: `rgba(15, 16, 15, ${backdropAlpha})` }}
       role="dialog"
@@ -415,10 +448,6 @@ export function ImageLightbox({
         style={{ cursor: scale > 1.04 ? "grab" : "zoom-in" }}
         onDoubleClick={(e) => {
           if (!isMobile && isPointInsideImage(e.clientX, e.clientY)) toggleDoubleZoom();
-        }}
-        onWheel={(e) => {
-          e.preventDefault();
-          stepZoom(e.deltaY < 0 ? 0.25 : -0.25);
         }}
         onMouseDown={(e) => {
           dragMovedRef.current = false;

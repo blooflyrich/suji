@@ -1034,6 +1034,21 @@ async fn attachments_restore_original(name: String) -> Result<tauri::ipc::Respon
 }
 
 #[tauri::command]
+async fn attachments_save_annotations(name: String, json: String) -> Result<String, AppError> {
+    run_blocking(move || default_store()?.save_image_annotations(&name, &json)).await
+}
+
+#[tauri::command]
+async fn attachments_load_annotations(name: String) -> Result<Option<String>, AppError> {
+    run_blocking(move || default_store()?.load_image_annotations(&name)).await
+}
+
+#[tauri::command]
+async fn attachments_delete_annotations(name: String) -> Result<bool, AppError> {
+    run_blocking(move || default_store()?.delete_image_annotations(&name)).await
+}
+
+#[tauri::command]
 async fn notes_migrate_images(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -1638,6 +1653,9 @@ pub fn run() {
             attachments_get,
             attachments_save_original,
             attachments_restore_original,
+            attachments_save_annotations,
+            attachments_load_annotations,
+            attachments_delete_annotations,
             notes_migrate_images,
             log_error,
             diagnostics_report,
@@ -1873,6 +1891,9 @@ pub fn run() {
             attachments_get,
             attachments_save_original,
             attachments_restore_original,
+            attachments_save_annotations,
+            attachments_load_annotations,
+            attachments_delete_annotations,
             notes_migrate_images,
             log_error,
             diagnostics_report,

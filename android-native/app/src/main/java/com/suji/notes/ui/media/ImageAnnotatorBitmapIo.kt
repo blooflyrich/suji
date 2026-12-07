@@ -69,6 +69,15 @@ object AnnotatorBitmapIo {
         Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
     }
 
+    suspend fun rotateBitmapCwSteps(src: Bitmap, steps: Int): Bitmap = withContext(Dispatchers.Default) {
+        val norm = ((steps % 4) + 4) % 4
+        if (norm == 0) return@withContext src
+        val m = Matrix().apply { postRotate(norm * 90f) }
+        val rotated = Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+        if (rotated !== src) src.recycle()
+        rotated
+    }
+
     private fun scaleDownIfNeeded(src: Bitmap, maxEdge: Int): Bitmap {
         if (max(src.width, src.height) <= maxEdge) return src
         val ratio = maxEdge.toFloat() / max(src.width, src.height).toFloat()

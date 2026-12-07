@@ -158,12 +158,25 @@ import { audioExtensionFromFile, saveAudio, saveAudioFromPath } from "../feature
 import { useAudioRecorder } from "../features/media/useAudioRecorder";
 import {
   bytesToObjectUrl,
+  deleteAnnotations,
   extensionFromSource,
   getAttachment,
+  loadAnnotations,
   restoreOriginal,
+  saveAnnotations,
   saveAttachment,
   saveOriginal,
 } from "../features/imageEditor/api";
+import {
+  annotationKeyCandidates,
+  backupKeyForImageRef,
+  baseBackupKeyForImageRef,
+  basenameForImageRef,
+  detectImageMime,
+  parseAnnotationDoc,
+  type AnnotationDocV1,
+} from "../features/imageEditor/annotationDoc";
+import type { ImageEditorSaveMeta } from "../features/imageEditor/ImageEditor";
 import {
   describeSyncResult,
   getSyncSettings,
@@ -604,6 +617,11 @@ export function MainWindow({
     isObjectUrl?: boolean;
     hasOriginal: boolean;
     currentBytes?: Uint8Array;
+    originalBytes?: Uint8Array;
+    hadOriginalBackup?: boolean;
+    loadedFromOriginal?: boolean;
+    canvasBaseKey?: string | null;
+    initialDoc?: AnnotationDocV1 | null;
   } | null>(null);
   useEffect(() => {
     if (!imageEditSession?.isObjectUrl) return;
@@ -4419,24 +4437,92 @@ export function MainWindow({
     clearSwipeTitlebarStyles,
   ]);
 
-  /** 点击预览中的图片：raw binary 读取后转 Blob Object URL 打开编辑画布（原图按需拉取）。 */
+  /** 点击预览中的图片：raw binary 读取后转 Blob Object URL 打开编辑画布（存在矢量 sidecar 时加载原图还原可编辑层）。 */
   const handleImageClick = useCallback(
     async (src: string) => {
       try {
         let dataUrl: string;
         let isObjectUrl = false;
         let currentBytes: Uint8Array | undefined;
+        let diskOriginalBytes: Uint8Array | undefined;
+        let loadedFromOriginal = false;
+        let canvasBaseKey: string | null = null;
+        let initialDoc: AnnotationDocV1 | null = null;
+        const ext = extensionFromSource(src);
+
         if (/^data:image\//i.test(src)) {
           // 旧 base64 图片：直接作为底图；保存时会自动另存为独立附件（迁移）。
           dataUrl = src;
         } else {
           // 后端 attachments_get 已兼容旧版 `images/_shared/...` 布局并走 raw binary IPC。
           currentBytes = await getAttachment(src);
-          const ext = extensionFromSource(src);
-          dataUrl = bytesToObjectUrl(currentBytes, `image/${ext === "jpg" ? "jpeg" : ext}`);
+          const keyCandidates = annotationKeyCandidates(src);
+          for (const key of keyCandidates) {
+            try {
+              const orig = await restoreOriginal(key);
+              if (orig.length > 0) {
+                diskOriginalBytes = orig;
+                break;
+              }
+            } catch {
+              // 继续尝试下一个候选键
+            }
+          }
+          for (const key of keyCandidates) {
+            try {
+              const rawDoc = await loadAnnotations(key);
+              const parsed = parseAnnotationDoc(rawDoc);
+              if (parsed) {
+                initialDoc = parsed;
+                break;
+              }
+            } catch {
+              // 忽略读取 sidecar 异常，稳妥退回纯图编辑
+            }
+          }
+
+          let canvasBytes = currentBytes;
+          if (initialDoc && (initialDoc.objects.length > 0 || initialDoc.rotationSteps % 4 !== 0)) {
+            let baseBytes: Uint8Array | undefined;
+            if (initialDoc.baseKey) {
+              try {
+                const candidate = await restoreOriginal(initialDoc.baseKey);
+                if (candidate.length > 0) {
+                  baseBytes = candidate;
+                  canvasBaseKey = initialDoc.baseKey;
+                }
+              } catch {
+                // 缺少局部 baseKey 时回退，不丢画面
+              }
+            } else if (diskOriginalBytes) {
+              baseBytes = diskOriginalBytes;
+            }
+            if (baseBytes && baseBytes.length > 0) {
+              canvasBytes = baseBytes;
+              loadedFromOriginal = true;
+            } else {
+              initialDoc = null;
+            }
+          } else {
+            initialDoc = null;
+          }
+
+          dataUrl = bytesToObjectUrl(canvasBytes, detectImageMime(canvasBytes, ext));
           isObjectUrl = true;
         }
-        setImageEditSession({ src, dataUrl, isObjectUrl, hasOriginal: true, currentBytes });
+
+        setImageEditSession({
+          src,
+          dataUrl,
+          isObjectUrl,
+          hasOriginal: true,
+          currentBytes,
+          originalBytes: diskOriginalBytes,
+          hadOriginalBackup: Boolean(diskOriginalBytes),
+          loadedFromOriginal,
+          canvasBaseKey,
+          initialDoc,
+        });
       } catch (err) {
         showToast(
           `${t("imageEditor.loadFailed", { defaultValue: "加载图片失败" })}：${getErrorMessage(err)}`,
@@ -4447,9 +4533,9 @@ export function MainWindow({
     [t],
   );
 
-  /** 编辑器保存：edit 结果另存新附件，替换正文引用；按需读取历史原图并按新名落盘备份。 */
+  /** 编辑器保存：edit 结果另存新附件，替换正文引用；按需读取历史原图并写入新键矢量 sidecar（方案 3-A）。 */
   const handleImageEditorSave = useCallback(
-    async (pngDataUrl: string, _objects: unknown) => {
+    async (pngDataUrl: string, _objects: unknown, meta?: ImageEditorSaveMeta) => {
       if (!imageEditSession) return;
       try {
         const base64 = pngDataUrl.split(",")[1] ?? "";
@@ -4459,17 +4545,22 @@ export function MainWindow({
 
         // v1.3.4：原图字节必须同时按「编辑后的新附件名」落一份；按需从 originals/ 读取历史真原图，
         // 若不存在则以本次打开时的 currentBytes 兜底。
-        const prevName = (imageEditSession.src.split("/").pop() || `image-${Date.now()}`).replace(
-          /[^\w.-]/g,
-          "_",
-        );
-        let originalBytes: Uint8Array | undefined;
-        try {
-          const fromDisk = await restoreOriginal(prevName);
-          if (fromDisk.length > 0) originalBytes = fromDisk;
-        } catch {
-          // 无历史原图备份，走当前图兜底
+        let originalBytes: Uint8Array | undefined = imageEditSession.originalBytes;
+        if (!originalBytes) {
+          for (const key of annotationKeyCandidates(imageEditSession.src)) {
+            try {
+              const fromDisk = await restoreOriginal(key);
+              if (fromDisk.length > 0) {
+                originalBytes = fromDisk;
+                break;
+              }
+            } catch {
+              // 无历史原图备份，继续查找或走当前图兜底
+            }
+          }
         }
+        const hadOriginalBackup =
+          Boolean(imageEditSession.hadOriginalBackup) || Boolean(originalBytes);
         if (!originalBytes) {
           if (imageEditSession.currentBytes) {
             originalBytes = imageEditSession.currentBytes;
@@ -4483,12 +4574,48 @@ export function MainWindow({
           }
         }
         const ref = await saveAttachment(bytes, "png");
-        const newName = (ref.split("/").pop() || `image-${Date.now()}`).replace(/[^\w.-]/g, "_");
+        const newName = basenameForImageRef(ref);
+        const newBackupKey = backupKeyForImageRef(ref);
         try {
           await saveOriginal(newName, originalBytes);
         } catch {
           // 原图保存失败不阻断编辑结果保存
         }
+
+        if (meta?.didCrop || !meta?.annotationDoc) {
+          void deleteAnnotations(newName).catch(() => {});
+          if (newBackupKey !== newName) void deleteAnnotations(newBackupKey).catch(() => {});
+        } else {
+          let effectiveBaseKey: string | undefined;
+          if (imageEditSession.loadedFromOriginal) {
+            effectiveBaseKey = imageEditSession.canvasBaseKey ?? undefined;
+          } else if (hadOriginalBackup && imageEditSession.currentBytes?.length) {
+            const baseKey = baseBackupKeyForImageRef(newName);
+            try {
+              await saveOriginal(baseKey, imageEditSession.currentBytes);
+              effectiveBaseKey = baseKey;
+            } catch {
+              // 若保存局部底图失败则跳过 sidecar 避免下次错位
+              effectiveBaseKey = undefined;
+            }
+          }
+          const shouldWriteSidecar =
+            imageEditSession.loadedFromOriginal || !hadOriginalBackup || Boolean(effectiveBaseKey);
+          if (shouldWriteSidecar) {
+            const nextDoc: AnnotationDocV1 = {
+              ...meta.annotationDoc,
+              ...(effectiveBaseKey ? { baseKey: effectiveBaseKey } : {}),
+            };
+            try {
+              await saveAnnotations(newName, JSON.stringify(nextDoc));
+            } catch {
+              // sidecar 写入失败不阻断主图保存
+            }
+          } else {
+            void deleteAnnotations(newName).catch(() => {});
+          }
+        }
+
         // 替换正文中该图片的引用（第一个匹配），并同步 ref 避免立即 Ctrl+S 读到旧快照
         setContent((prev) => {
           const next = prev.replace(imageEditSession.src, ref);
@@ -4509,16 +4636,19 @@ export function MainWindow({
   const handleImageEditorRestore = useCallback(async () => {
     if (!imageEditSession) return;
     try {
-      const name = (imageEditSession.src.split("/").pop() || `image-${Date.now()}`).replace(
-        /[^\w.-]/g,
-        "_",
-      );
-      let bytes: Uint8Array | undefined;
-      try {
-        const fromDisk = await restoreOriginal(name);
-        if (fromDisk.length > 0) bytes = fromDisk;
-      } catch {
-        // 无历史备份时回退至打开时字节
+      let bytes: Uint8Array | undefined = imageEditSession.originalBytes;
+      if (!bytes) {
+        for (const key of annotationKeyCandidates(imageEditSession.src)) {
+          try {
+            const fromDisk = await restoreOriginal(key);
+            if (fromDisk.length > 0) {
+              bytes = fromDisk;
+              break;
+            }
+          } catch {
+            // 无历史备份时回退至打开时字节
+          }
+        }
       }
       if (!bytes) {
         if (imageEditSession.currentBytes) {
@@ -4534,6 +4664,11 @@ export function MainWindow({
       }
       const ext = extensionFromSource(imageEditSession.src);
       const ref = await saveAttachment(bytes, ext);
+      const restoredName = basenameForImageRef(ref);
+      const restoredBackupKey = backupKeyForImageRef(ref);
+      void deleteAnnotations(restoredName).catch(() => {});
+      if (restoredBackupKey !== restoredName)
+        void deleteAnnotations(restoredBackupKey).catch(() => {});
       setContent((prev) => {
         const next = prev.replace(imageEditSession.src, ref);
         contentValueRef.current = next;
@@ -9347,7 +9482,10 @@ export function MainWindow({
         <Suspense fallback={null}>
           <LazyImageEditor
             imageSrc={imageEditSession.dataUrl}
-            onSave={(pngDataUrl, objects) => void handleImageEditorSave(pngDataUrl, objects)}
+            initialDoc={imageEditSession.initialDoc}
+            onSave={(pngDataUrl, objects, meta) =>
+              void handleImageEditorSave(pngDataUrl, objects, meta)
+            }
             onCancel={() => setImageEditSession(null)}
             onRestoreOriginal={imageEditSession.hasOriginal ? handleImageEditorRestore : undefined}
           />

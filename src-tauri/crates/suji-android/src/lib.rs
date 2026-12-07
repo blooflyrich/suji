@@ -811,6 +811,52 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeAttachmentsRest
         .unwrap_or(std::ptr::null_mut())
 }
 
+#[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeAttachmentsSaveAnnotations(
+    mut env: JNIEnv,
+    _cls: JClass,
+    name_j: JString,
+    json_j: JString,
+) -> jstring {
+    let res = (|| -> Result<String, AppError> {
+        let name = get_string(&mut env, &name_j)?;
+        let json = get_string(&mut env, &json_j)?;
+        default_store()?.save_image_annotations(&name, &json)
+    })();
+    app_result_json(&mut env, res)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeAttachmentsLoadAnnotations(
+    mut env: JNIEnv,
+    _cls: JClass,
+    name_j: JString,
+) -> jstring {
+    let Ok(name) = get_string(&mut env, &name_j) else {
+        return std::ptr::null_mut();
+    };
+    let Ok(store) = default_store() else {
+        return std::ptr::null_mut();
+    };
+    let Ok(Some(json)) = store.load_image_annotations(&name) else {
+        return std::ptr::null_mut();
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeAttachmentsDeleteAnnotations(
+    mut env: JNIEnv,
+    _cls: JClass,
+    name_j: JString,
+) -> jstring {
+    let res = (|| -> Result<bool, AppError> {
+        let name = get_string(&mut env, &name_j)?;
+        default_store()?.delete_image_annotations(&name)
+    })();
+    app_result_json(&mut env, res)
+}
+
 // =========================================================================
 // 备份与配置
 // =========================================================================

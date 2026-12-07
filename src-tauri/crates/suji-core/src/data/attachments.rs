@@ -11,6 +11,8 @@ use crate::data::{error::DataError, hash::attachment_hash};
 
 pub const ATTACHMENTS_DIR: &str = "attachments";
 pub const ORIGINALS_DIR: &str = "originals";
+pub const ANNOTATIONS_DIR: &str = "annotations";
+pub const MAX_ANNOTATION_DOC_BYTES: usize = 2 * 1024 * 1024;
 
 /// 附件存储（纯文件 IO，无网络依赖）。
 pub struct AttachmentStore {
@@ -28,6 +30,10 @@ impl AttachmentStore {
 
     pub fn originals_dir(&self) -> PathBuf {
         self.attachments_dir().join(ORIGINALS_DIR)
+    }
+
+    pub fn annotations_dir(&self) -> PathBuf {
+        self.attachments_dir().join(ANNOTATIONS_DIR)
     }
 
     /// 写入图片字节，返回正文引用 `/attachments/<hash>.<ext>`。相同内容返回相同引用。
@@ -109,6 +115,51 @@ impl AttachmentStore {
         Ok(fs::read(self.originals_dir().join(safe_name))?)
     }
 
+    /// 原子覆盖保存矢量标注 sidecar JSON 至 `attachments/annotations/<safe_name>.json`（不同步）。
+    pub fn save_annotations(&self, name: &str, json: &str) -> Result<PathBuf, DataError> {
+        if json.trim().is_empty() || json.len() > MAX_ANNOTATION_DOC_BYTES {
+            return Err(DataError::new(
+                "invalidAnnotationDoc",
+                "标注 JSON 为空或超过 2MB 上限",
+            ));
+        }
+        fs::create_dir_all(self.annotations_dir())?;
+        let file_name = annotation_file_name(name);
+        let path = self.annotations_dir().join(&file_name);
+        let tmp_name = format!(
+            ".{file_name}.{}.{}.tmp",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        );
+        let tmp_path = self.annotations_dir().join(tmp_name);
+        fs::write(&tmp_path, json.as_bytes())?;
+        if fs::rename(&tmp_path, &path).is_err() {
+            let write_res = fs::write(&path, json.as_bytes());
+            let _ = fs::remove_file(&tmp_path);
+            write_res?;
+        }
+        Ok(path)
+    }
+
+    /// 读取矢量标注 sidecar JSON，不存在时返回 `Ok(None)`。
+    pub fn load_annotations(&self, name: &str) -> Result<Option<String>, DataError> {
+        let path = self.annotations_dir().join(annotation_file_name(name));
+        if !path.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(fs::read_to_string(path)?))
+    }
+
+    /// 删除矢量标注 sidecar JSON，返回是否实际删除了文件。
+    pub fn delete_annotations(&self, name: &str) -> Result<bool, DataError> {
+        let path = self.annotations_dir().join(annotation_file_name(name));
+        if !path.is_file() {
+            return Ok(false);
+        }
+        fs::remove_file(path)?;
+        Ok(true)
+    }
+
     /// 把正文里已有的 base64 图片迁移为独立附件引用。
     /// 读取时 base64 仍可正常显示（不破坏旧数据），用户编辑该图时才调用本方法迁移。
     pub fn migrate_base64_refs(&self, markdown: &str) -> Result<String, DataError> {
@@ -173,6 +224,15 @@ fn ext_from_mime(mime: &str) -> &'static str {
 
 fn is_base64_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/' || byte == b'='
+}
+
+fn annotation_file_name(name: &str) -> String {
+    let safe = sanitize_file_name(name);
+    if safe.to_ascii_lowercase().ends_with(".json") {
+        safe
+    } else {
+        format!("{safe}.json")
+    }
 }
 
 fn sanitize_file_name(name: &str) -> String {
@@ -297,6 +357,47 @@ mod tests {
     }
 
     #[test]
+    fn annotations_save_load_overwrite_and_delete() {
+        let dir = temp_data_dir("annotations");
+        let store = AttachmentStore::new(dir.clone());
+
+        assert_eq!(store.load_annotations("missing.png").unwrap(), None);
+        assert!(!store.delete_annotations("missing.png").unwrap());
+
+        let saved_path = store
+            .save_annotations("../../dir/photo.png", r#"{"version":1,"objects":[]}"#)
+            .unwrap();
+        assert!(saved_path.starts_with(store.annotations_dir()));
+        assert_eq!(
+            saved_path.file_name().and_then(|s| s.to_str()),
+            Some("photo.png.json")
+        );
+        assert_eq!(
+            store.load_annotations("photo.png").unwrap().as_deref(),
+            Some(r#"{"version":1,"objects":[]}"#)
+        );
+
+        // 同名键应覆盖更新而非像 originals 一样跳过
+        store
+            .save_annotations(
+                "photo.png",
+                r#"{"version":1,"rotationSteps":1,"objects":[]}"#,
+            )
+            .unwrap();
+        assert_eq!(
+            store.load_annotations("photo.png.json").unwrap().as_deref(),
+            Some(r#"{"version":1,"rotationSteps":1,"objects":[]}"#)
+        );
+
+        assert!(store.delete_annotations("photo.png").unwrap());
+        assert_eq!(store.load_annotations("photo.png").unwrap(), None);
+        assert!(!store.delete_annotations("photo.png").unwrap());
+        assert!(store.save_annotations("photo.png", "   ").is_err());
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn migrates_base64_image_to_attachment_reference() {
         let dir = temp_data_dir("migrate");
         let store = AttachmentStore::new(dir.clone());
@@ -316,7 +417,10 @@ mod tests {
             .split(')')
             .next()
             .unwrap();
-        assert_eq!(store.get(&format!("/attachments/{reference}")).unwrap(), b"hello");
+        assert_eq!(
+            store.get(&format!("/attachments/{reference}")).unwrap(),
+            b"hello"
+        );
         let _ = fs::remove_dir_all(dir);
     }
 

@@ -422,6 +422,23 @@ class SujiRepository(private val appContext: Context) {
         SujiBridge.nativeAttachmentsRestoreOriginal(name)
     }
 
+    suspend fun saveImageAnnotations(name: String, json: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            decodeEnvelope(SujiBridge.nativeAttachmentsSaveAnnotations(name, json), String.serializer())
+        }
+
+    suspend fun loadImageAnnotations(name: String): String? = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        SujiBridge.nativeAttachmentsLoadAnnotations(name)
+    }
+
+    suspend fun deleteImageAnnotations(name: String): Result<Boolean> =
+        withContext(Dispatchers.IO) {
+            ensureInitialized()
+            decodeEnvelope(SujiBridge.nativeAttachmentsDeleteAnnotations(name), Boolean.serializer())
+        }
+
     // =========================================================================
     // 配置与全量备份
     // =========================================================================
