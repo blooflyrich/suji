@@ -792,62 +792,76 @@ async fn images_clean_all_unused() -> Result<CleanAllUnusedImagesResult, AppErro
     run_blocking(|| default_store()?.clean_all_unused_images()).await
 }
 
+#[cfg(target_os = "windows")]
+fn enumerate_windows_fonts() -> Vec<String> {
+    use std::collections::BTreeSet;
+    use windows_sys::Win32::Foundation::{LPARAM, TRUE};
+    use windows_sys::Win32::Graphics::Gdi::{
+        EnumFontFamiliesExW, GetDC, ReleaseDC, DEFAULT_CHARSET, LOGFONTW, TEXTMETRICW,
+    };
+
+    unsafe extern "system" fn enum_font_proc(
+        lpelfe: *const LOGFONTW,
+        _lpntme: *const TEXTMETRICW,
+        _font_type: u32,
+        lparam: LPARAM,
+    ) -> i32 {
+        if lpelfe.is_null() || lparam == 0 {
+            return TRUE;
+        }
+        let set = &mut *(lparam as *mut BTreeSet<String>);
+        let face = &(*lpelfe).lfFaceName;
+        let len = face.iter().position(|&c| c == 0).unwrap_or(face.len());
+        let name = String::from_utf16_lossy(&face[..len]).trim().to_string();
+        // 跳过空名称与 GDI 竖排字体（以 `@` 开头）
+        if !name.is_empty() && !name.starts_with('@') {
+            set.insert(name);
+        }
+        1
+    }
+
+    let mut fonts = BTreeSet::<String>::new();
+    unsafe {
+        let hdc = GetDC(std::ptr::null_mut());
+        if !hdc.is_null() {
+            let mut lf: LOGFONTW = std::mem::zeroed();
+            lf.lfCharSet = DEFAULT_CHARSET;
+            EnumFontFamiliesExW(
+                hdc,
+                &lf,
+                Some(enum_font_proc),
+                (&mut fonts as *mut BTreeSet<String>) as LPARAM,
+                0,
+            );
+            ReleaseDC(std::ptr::null_mut(), hdc);
+        }
+    }
+    let mut list: Vec<String> = fonts.into_iter().collect();
+    list.sort_by_key(|a| a.to_lowercase());
+    list
+}
+
 #[tauri::command]
 async fn system_list_fonts() -> Result<Vec<String>, AppError> {
     #[cfg(target_os = "windows")]
     {
-        run_blocking(|| {
-            use std::collections::BTreeSet;
-            use windows_sys::Win32::Foundation::{LPARAM, TRUE};
-            use windows_sys::Win32::Graphics::Gdi::{
-                EnumFontFamiliesExW, GetDC, ReleaseDC, DEFAULT_CHARSET, LOGFONTW, TEXTMETRICW,
-            };
-
-            unsafe extern "system" fn enum_font_proc(
-                lpelfe: *const LOGFONTW,
-                _lpntme: *const TEXTMETRICW,
-                _font_type: u32,
-                lparam: LPARAM,
-            ) -> i32 {
-                if lpelfe.is_null() || lparam == 0 {
-                    return TRUE;
-                }
-                let set = &mut *(lparam as *mut BTreeSet<String>);
-                let face = &(*lpelfe).lfFaceName;
-                let len = face.iter().position(|&c| c == 0).unwrap_or(face.len());
-                let name = String::from_utf16_lossy(&face[..len]).trim().to_string();
-                // 跳过空名称与 GDI 竖排字体（以 `@` 开头）
-                if !name.is_empty() && !name.starts_with('@') {
-                    set.insert(name);
-                }
-                1
-            }
-
-            let mut fonts = BTreeSet::<String>::new();
-            unsafe {
-                let hdc = GetDC(std::ptr::null_mut());
-                if !hdc.is_null() {
-                    let mut lf: LOGFONTW = std::mem::zeroed();
-                    lf.lfCharSet = DEFAULT_CHARSET;
-                    EnumFontFamiliesExW(
-                        hdc,
-                        &lf,
-                        Some(enum_font_proc),
-                        (&mut fonts as *mut BTreeSet<String>) as LPARAM,
-                        0,
-                    );
-                    ReleaseDC(std::ptr::null_mut(), hdc);
-                }
-            }
-            let mut list: Vec<String> = fonts.into_iter().collect();
-            list.sort_by_key(|a| a.to_lowercase());
-            Ok(list)
-        })
-        .await
+        run_blocking(|| Ok(enumerate_windows_fonts())).await
     }
     #[cfg(not(target_os = "windows"))]
     {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(all(test, target_os = "windows"))]
+mod font_tests {
+    use super::enumerate_windows_fonts;
+
+    #[test]
+    fn enumerates_windows_system_fonts_without_vertical_aliases() {
+        let fonts = enumerate_windows_fonts();
+        assert!(!fonts.is_empty(), "Windows 系统字体列表不应为空");
+        assert!(fonts.iter().all(|f| !f.is_empty() && !f.starts_with('@')));
     }
 }
 

@@ -215,8 +215,7 @@ export const SettingsPanel = memo(function SettingsPanel({
       !active ||
       activeFontChoice !== "custom" ||
       !capabilities.desktopFeatures ||
-      systemFontsLoaded ||
-      systemFontsLoading
+      systemFontsLoaded
     ) {
       return;
     }
@@ -236,14 +235,9 @@ export const SettingsPanel = memo(function SettingsPanel({
       });
     return () => {
       cancelled = true;
+      setSystemFontsLoading(false);
     };
-  }, [
-    active,
-    activeFontChoice,
-    capabilities.desktopFeatures,
-    systemFontsLoaded,
-    systemFontsLoading,
-  ]);
+  }, [active, activeFontChoice, capabilities.desktopFeatures, systemFontsLoaded]);
 
   useEffect(() => {
     if (!active) return;
