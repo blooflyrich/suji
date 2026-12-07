@@ -2,16 +2,12 @@ package com.suji.notes.ui.media
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animate
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -36,9 +32,12 @@ import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -47,55 +46,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.pointerInput
-import kotlinx.coroutines.CoroutineScope
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
+import coil3.request.ImageRequest
+import coil3.size.Precision
+import coil3.size.Scale
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.state.LightboxSession
 import com.suji.notes.ui.theme.LocalSujiFontFamily
-import com.suji.notes.ui.theme.SujiTokens
 import kotlinx.coroutines.launch
-import me.saket.telephoto.zoomable.ZoomSpec
-import me.saket.telephoto.zoomable.coil3.ZoomableAsyncImage
-import me.saket.telephoto.zoomable.rememberZoomableImageState
-import me.saket.telephoto.zoomable.rememberZoomableState
 import java.io.File
-import kotlin.math.abs
-import kotlin.math.hypot
-
-/** 判断灯箱 1× 未缩放状态下当前位移是否应锁定为「上下 / 斜向拖拽退出」手势（纯函数，支持 JVM 单测）。 */
-internal fun shouldLockLightboxDismissDrag(
-    dx: Float,
-    dy: Float,
-    touchSlop: Float,
-    hasMultiplePages: Boolean
-): Boolean {
-    val dist = hypot(dx.toDouble(), dy.toDouble()).toFloat()
-    if (dist <= touchSlop) return false
-    val ratio = if (hasMultiplePages) 0.56f else 0.40f
-    return abs(dy) >= abs(dx) * ratio
-}
-
-/** 根据拖拽偏移量计算退出进度 `[0f, 1f]`。 */
-internal fun computeLightboxDismissProgress(offsetX: Float, offsetY: Float, thresholdPx: Float): Float {
-    val safe = thresholdPx.coerceAtLeast(1f)
-    return (hypot(offsetX.toDouble(), offsetY.toDouble()).toFloat() / safe).coerceIn(0f, 1f)
-}
+import kotlin.math.roundToInt
 
 private val InkGlassBg = Color(0xCC161816)
 private val InkGlassBorder = Color(0x38FFFFFF)
@@ -103,10 +80,10 @@ private val InkGlassInk = Color(0xFFF6F4EE)
 private val InkGlassDivider = Color(0x2EFFFFFF)
 
 /**
- * 全屏多图高清缩放灯箱（`HorizontalPager` + `telephoto` 5× 缩放）：
- * - 东方松烟墨高对比玻璃胶囊顶栏与页码点，纯白底截图/文档上依然清晰锐利；
- * - 未放大（1×）时支持向上、向下及任意斜上/斜下拖拽跟手缩放退场；左右横滑无损翻页；
- * - 根层严格屏蔽触摸穿透，杜绝禁用按钮或空白区误点到底层编辑器。
+ * 全屏多图高清缩放灯箱（`HorizontalPager` + Coil 3 + 纯 GPU 零重组多点缩放引擎）：
+ * - 支持双指捏合（1×–5×）、双击锚点缩放（1× ↔ 2.5×）、放大后单指平移及点按缩放胶囊一键归 1×；
+ * - 未放大（1×）时支持上下/斜向拖拽跟手缩放出屏退场，左右横滑无损翻页；
+ * - 根层严格屏蔽触摸穿透，杜绝点击漏到底层编辑器。
  */
 @Composable
 fun ImageLightboxOverlay(
@@ -151,7 +128,8 @@ private fun ImageLightboxContent(
     val pagerState = rememberPagerState(initialPage = safeInitial, pageCount = { session.images.size })
     var showChrome by remember { mutableStateOf(true) }
     var saving by remember { mutableStateOf(false) }
-    val zoomReaders = remember(session) { HashMap<Int, () -> Float>() }
+    val pageScaleStates = remember(session) { mutableStateMapOf<Int, MutableFloatState>() }
+    val pageResetters = remember(session) { HashMap<Int, () -> Unit>() }
     var isDraggingDismiss by remember { mutableStateOf(false) }
     var dismissedByDrag by remember { mutableStateOf(false) }
 
@@ -163,11 +141,20 @@ private fun ImageLightboxContent(
 
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val hasMultiplePages = session.images.size > 1
+    val currentScale by remember {
+        derivedStateOf { pageScaleStates[pagerState.currentPage]?.floatValue ?: 1f }
+    }
+    val isCurrentZoomed by remember { derivedStateOf { currentScale > 1.02f } }
+
+    LaunchedEffect(pagerState.settledPage) {
+        pageResetters.forEach { (page, reset) ->
+            if (page != pagerState.settledPage) reset()
+        }
+    }
 
     val savedMsg = sujiString(R.string.tr_lightbox_saved_to_gallery)
     val saveFailedMsg = sujiString(R.string.tr_lightbox_save_failed)
     val localOnlyMsg = sujiString(R.string.tr_lightbox_local_only_annotate)
-
     BackHandler(onBack = onDismiss)
 
     val currentSrc = session.images.getOrElse(pagerState.currentPage) { session.images.first() }
@@ -186,7 +173,8 @@ private fun ImageLightboxContent(
                 handleLightboxDismissDrag(
                     scope = scope, dragX = dragX, dragY = dragY, hasMultiplePages = hasMultiplePages,
                     fadeDistancePx = fadeDistancePx, triggerDistancePx = triggerDistancePx, flickVelocityPxPerMs = flickVelocityPxPerMs,
-                    isDismissed = { dismissedByDrag }, readZoomFraction = { zoomReaders[pagerState.currentPage]?.invoke() ?: 0f },
+                    isDismissed = { dismissedByDrag },
+                    readZoomScale = { pageScaleStates[pagerState.currentPage]?.floatValue ?: 1f },
                     onDraggingChange = { isDraggingDismiss = it },
                     onStartExit = { dismissedByDrag = true },
                     onDismissed = { latestOnDismiss() }
@@ -199,33 +187,28 @@ private fun ImageLightboxContent(
                 .graphicsLayer {
                     val ox = dragX.floatValue; val oy = dragY.floatValue
                     val p = computeLightboxDismissProgress(ox, oy, fadeDistancePx)
-                    translationX = ox
-                    translationY = oy
+                    translationX = ox; translationY = oy
                     val s = (1f - 0.30f * p).coerceIn(0.68f, 1f)
-                    scaleX = s
-                    scaleY = s
+                    scaleX = s; scaleY = s
                 }
         ) {
             HorizontalPager(
                 state = pagerState,
-                userScrollEnabled = !isDraggingDismiss,
+                userScrollEnabled = !isDraggingDismiss && !isCurrentZoomed,
                 modifier = Modifier.fillMaxSize(),
                 beyondViewportPageCount = 1
             ) { page ->
-                val src = session.images[page]
-                val model: Any = remember(src) {
-                    if (AnnotatorSpec.isRemoteImageRef(src)) src else resolveMediaFile(src)
-                }
-                val zoomableState = rememberZoomableState(zoomSpec = ZoomSpec(maxZoomFactor = 5f))
-                val imageState = rememberZoomableImageState(zoomableState)
-                zoomReaders[page] = { zoomableState.zoomFraction ?: 0f }
-                ZoomableAsyncImage(
-                    model = model,
-                    contentDescription = "${page + 1} / ${session.images.size}",
-                    state = imageState,
-                    contentScale = ContentScale.Fit,
-                    onClick = { if (!isDraggingDismiss) showChrome = !showChrome },
-                    modifier = Modifier.fillMaxSize()
+                LightboxZoomablePage(
+                    model = remember(session.images[page]) {
+                        val src = session.images[page]
+                        if (AnnotatorSpec.isRemoteImageRef(src)) src else resolveMediaFile(src)
+                    },
+                    description = "${page + 1} / ${session.images.size}",
+                    registerZoom = { scaleState, reset ->
+                        pageScaleStates[page] = scaleState
+                        pageResetters[page] = reset
+                    },
+                    onSingleTap = { if (!isDraggingDismiss) showChrome = !showChrome }
                 )
             }
         }
@@ -239,6 +222,8 @@ private fun ImageLightboxContent(
             LightboxTopBar(
                 currentIndex = pagerState.currentPage,
                 totalCount = session.images.size,
+                zoomScale = currentScale,
+                onResetZoom = { pageResetters[pagerState.currentPage]?.invoke() },
                 showAnnotate = session.canAnnotate && session.noteId.isNotBlank(),
                 showSave = isCurrentLocal,
                 saving = saving,
@@ -277,11 +262,78 @@ private fun ImageLightboxContent(
     }
 }
 
+@Composable
+private fun LightboxZoomablePage(
+    model: Any,
+    description: String,
+    registerZoom: (MutableFloatState, reset: () -> Unit) -> Unit,
+    onSingleTap: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val scale = remember(model) { mutableFloatStateOf(1f) }
+    val offsetX = remember(model) { mutableFloatStateOf(0f) }
+    val offsetY = remember(model) { mutableFloatStateOf(0f) }
+    var viewportSize by remember { mutableStateOf(IntSize.Zero) }
+    var intrinsicAspect by remember(model) { mutableStateOf<Float?>(null) }
+    val latestSingleTap by rememberUpdatedState(onSingleTap)
+
+    registerZoom(scale) { scale.floatValue = 1f; offsetX.floatValue = 0f; offsetY.floatValue = 0f }
+
+    val request = remember(context, model) {
+        ImageRequest.Builder(context)
+            .data(model)
+            .size(2560, 4096)
+            .scale(Scale.FIT)
+            .precision(Precision.INEXACT)
+            .build()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clipToBounds()
+            .onSizeChanged { viewportSize = it }
+            .pointerInput(model) {
+                handleLightboxPageZoomGestures(
+                    scope = scope,
+                    scaleState = scale,
+                    offsetXState = offsetX,
+                    offsetYState = offsetY,
+                    readViewport = { viewportSize.width.toFloat() to viewportSize.height.toFloat() },
+                    readAspect = { intrinsicAspect },
+                    onSingleTap = { latestSingleTap() }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        AsyncImage(
+            model = request,
+            contentDescription = description,
+            contentScale = ContentScale.Fit,
+            onSuccess = { state ->
+                val sz = state.painter.intrinsicSize
+                if (sz.width > 0f && sz.height > 0f) intrinsicAspect = sz.width / sz.height
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    val s = scale.floatValue
+                    scaleX = s; scaleY = s
+                    translationX = offsetX.floatValue
+                    translationY = offsetY.floatValue
+                }
+        )
+    }
+}
+
 /** 东方松烟墨高对比悬浮胶囊顶栏（深墨雾底 + 细亮描边 + 柔光暗幕，纯白底截图上亦清晰易读）。 */
 @Composable
 private fun LightboxTopBar(
     currentIndex: Int,
     totalCount: Int,
+    zoomScale: Float,
+    onResetZoom: () -> Unit,
     showAnnotate: Boolean,
     showSave: Boolean,
     saving: Boolean,
@@ -303,6 +355,14 @@ private fun LightboxTopBar(
             contentAlignment = Alignment.Center
         ) {
             Text("${currentIndex + 1} / $totalCount", fontFamily = FontFamily.Monospace, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = InkGlassInk, maxLines = 1, softWrap = false)
+        }
+        if (zoomScale > 1.05f) {
+            Box(
+                modifier = Modifier.height(34.dp).clip(pillShape).background(InkGlassBg).border(0.85.dp, InkGlassBorder, pillShape).clickable(onClick = onResetZoom).padding(horizontal = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text("${(zoomScale * 100f).roundToInt()}%", fontFamily = FontFamily.Monospace, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold, color = InkGlassInk, maxLines = 1, softWrap = false)
+            }
         }
         Spacer(Modifier.weight(1f))
         if (showAnnotate || showSave) {
@@ -361,79 +421,6 @@ private fun LightboxPageDots(current: Int, total: Int) {
         for (i in 0 until maxDots) {
             val active = i == current.coerceAtMost(maxDots - 1)
             Box(Modifier.size(if (active) 7.dp else 5.dp).clip(CircleShape).background(if (active) InkGlassInk else InkGlassInk.copy(alpha = 0.36f)))
-        }
-    }
-}
-
-private suspend fun PointerInputScope.handleLightboxDismissDrag(
-    scope: CoroutineScope,
-    dragX: MutableFloatState,
-    dragY: MutableFloatState,
-    hasMultiplePages: Boolean,
-    fadeDistancePx: Float,
-    triggerDistancePx: Float,
-    flickVelocityPxPerMs: Float,
-    isDismissed: () -> Boolean,
-    readZoomFraction: () -> Float,
-    onDraggingChange: (Boolean) -> Unit,
-    onStartExit: () -> Unit,
-    onDismissed: () -> Unit
-) {
-    val slop = viewConfiguration.touchSlop
-    fun animateDragTo(targetX: Float, targetY: Float, exitAfter: Boolean) {
-        val sx = dragX.floatValue; val sy = dragY.floatValue
-        scope.launch {
-            animate(0f, 1f, animationSpec = if (exitAfter) tween(155, easing = SujiTokens.EaseOut) else spring(0.82f, 460f)) { p, _ ->
-                dragX.floatValue = sx + (targetX - sx) * p
-                dragY.floatValue = sy + (targetY - sy) * p
-            }
-            if (exitAfter) onDismissed()
-        }
-    }
-    awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        if (isDismissed()) return@awaitEachGesture
-        val startPos = down.position; var lastPos = startPos; var lastTime = down.uptimeMillis
-        var vx = 0f; var vy = 0f; var locked = false; var rejected = false
-        while (true) {
-            val event = awaitPointerEvent(PointerEventPass.Initial)
-            if (event.changes.count { it.pressed } >= 2) {
-                if (locked) { onDraggingChange(false); animateDragTo(0f, 0f, exitAfter = false) }
-                break
-            }
-            val ch = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
-            if (ch == null || !ch.pressed) {
-                if (locked) {
-                    ch?.consume(); onDraggingChange(false)
-                    val cx = dragX.floatValue; val cy = dragY.floatValue
-                    val dist = hypot(cx.toDouble(), cy.toDouble()).toFloat()
-                    val speed = hypot(vx.toDouble(), vy.toDouble()).toFloat()
-                    val exit = dist >= triggerDistancePx || (dist > slop * 2.2f && speed >= flickVelocityPxPerMs && abs(vy) >= abs(vx) * 0.45f)
-                    if (exit) {
-                        onStartExit()
-                        val len = dist.coerceAtLeast(1f)
-                        animateDragTo(cx + (cx / len) * fadeDistancePx * 1.15f, cy + (cy / len) * fadeDistancePx * 1.15f, exitAfter = true)
-                    } else animateDragTo(0f, 0f, exitAfter = false)
-                }
-                break
-            }
-            if (rejected) continue
-            val delta = ch.position - startPos
-            if (!locked) {
-                if (readZoomFraction() > 0.02f) { rejected = true; continue }
-                if (hypot(delta.x.toDouble(), delta.y.toDouble()) > slop) {
-                    if (shouldLockLightboxDismissDrag(delta.x, delta.y, slop, hasMultiplePages)) { locked = true; onDraggingChange(true) }
-                    else { rejected = true; continue }
-                }
-            }
-            if (locked) {
-                ch.consume()
-                val dt = (ch.uptimeMillis - lastTime).coerceAtLeast(1L)
-                vx = (ch.position.x - lastPos.x) / dt; vy = (ch.position.y - lastPos.y) / dt
-                lastPos = ch.position; lastTime = ch.uptimeMillis
-                dragX.floatValue = delta.x
-                dragY.floatValue = delta.y
-            }
         }
     }
 }

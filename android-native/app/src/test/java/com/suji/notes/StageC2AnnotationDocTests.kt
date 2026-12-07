@@ -3,6 +3,8 @@ package com.suji.notes
 import com.suji.notes.ui.media.AnnotationDocCodec
 import com.suji.notes.ui.media.AnnotatorObject
 import com.suji.notes.ui.media.AnnotatorTool
+import com.suji.notes.ui.media.LightboxZoomMath
+import com.suji.notes.ui.media.LightboxZoomState
 import com.suji.notes.ui.media.NormalizedPoint
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -79,5 +81,44 @@ class StageC2AnnotationDocTests {
         assertNull(AnnotationDocCodec.decodeDoc("""{"version":2,"objects":[]}"""))
         assertEquals("#d93829", AnnotationDocCodec.argbToHex(0xFFD93829.toInt()))
         assertEquals("base_attachments_abc.png", AnnotationDocCodec.baseBackupKeyForImageRef("/attachments/abc.png"))
+    }
+
+    @Test
+    fun lightboxZoomMathPinchDoubleTapAndPanClamp() {
+        // 1× 下不可平移
+        assertEquals(0f to 0f, LightboxZoomMath.clampPan(1f, 120f, -80f, 1080f, 2400f, 0.5f))
+
+        // 9:20 长竖图：在 1080x2400 下拟合宽 1080、高 2400；放大 2× 后上下左右各可移 540 / 1200
+        val (clampedX, clampedY) = LightboxZoomMath.clampPan(2f, 900f, -2000f, 1080f, 2400f, 1080f / 2400f)
+        assertEquals(540f, clampedX, 0.5f)
+        assertEquals(-1200f, clampedY, 0.5f)
+
+        // 宽横图（2000x1000）：拟合宽 1080、高 540；放大 2× 后高度 1080 <= 2400，垂直偏移必须锁死为 0
+        val (wideX, wideY) = LightboxZoomMath.clampPan(2f, 800f, 300f, 1080f, 2400f, 2f)
+        assertEquals(540f, wideX, 0.5f)
+        assertEquals(0f, wideY, 0.01f)
+
+        // 围绕右上方双指中心放大，offset 必须向左下方补偿且不超过 MAX_SCALE=5
+        val pinched = LightboxZoomMath.applyPinchStep(
+            cur = LightboxZoomState(1f, 0f, 0f),
+            zoomFactor = 2f,
+            panX = 0f,
+            panY = 0f,
+            centroidX = 840f,
+            centroidY = 600f,
+            boxW = 1080f,
+            boxH = 2400f,
+            intrinsicAspect = 1080f / 2400f
+        )
+        assertEquals(2f, pinched.scale, 0.001f)
+        assertTrue(pinched.offsetX < 0f)
+        assertTrue(pinched.offsetY > 0f)
+
+        // 双击 1× -> 2.5×，再双击回 1×
+        val zoomed = LightboxZoomMath.computeDoubleTapTarget(1f, 900f, 1200f, 1080f, 2400f, 1080f / 2400f)
+        assertEquals(LightboxZoomMath.DOUBLE_TAP_SCALE, zoomed.scale, 0.001f)
+        assertTrue(zoomed.offsetX < 0f)
+        val reset = LightboxZoomMath.computeDoubleTapTarget(zoomed.scale, 540f, 1200f, 1080f, 2400f, 1080f / 2400f)
+        assertEquals(LightboxZoomState(1f, 0f, 0f), reset)
     }
 }

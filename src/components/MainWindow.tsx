@@ -622,6 +622,7 @@ export function MainWindow({
     loadedFromOriginal?: boolean;
     canvasBaseKey?: string | null;
     initialDoc?: AnnotationDocV1 | null;
+    restoreRevision?: number;
   } | null>(null);
   useEffect(() => {
     if (!imageEditSession?.isObjectUrl) return;
@@ -4632,7 +4633,7 @@ export function MainWindow({
     [imageEditSession, markDirty, t],
   );
 
-  /** 恢复原图：按需读取 originals/ 字节（无历史备份时兜底当前图）另存为新附件并替换引用。 */
+  /** 恢复原图：按需读取 originals/ 字节（无历史备份时兜底当前图），原地刷新编辑器底图并清空标注层，不退出工作台。 */
   const handleImageEditorRestore = useCallback(async () => {
     if (!imageEditSession) return;
     try {
@@ -4663,27 +4664,33 @@ export function MainWindow({
         }
       }
       const ext = extensionFromSource(imageEditSession.src);
-      const ref = await saveAttachment(bytes, ext);
-      const restoredName = basenameForImageRef(ref);
-      const restoredBackupKey = backupKeyForImageRef(ref);
-      void deleteAnnotations(restoredName).catch(() => {});
-      if (restoredBackupKey !== restoredName)
-        void deleteAnnotations(restoredBackupKey).catch(() => {});
-      setContent((prev) => {
-        const next = prev.replace(imageEditSession.src, ref);
-        contentValueRef.current = next;
-        return next;
-      });
-      markDirty();
-      setImageEditSession(null);
-      showToast(t("imageEditor.restored", { defaultValue: "已恢复原图" }), "info");
+      const nextDataUrl = bytesToObjectUrl(bytes, detectImageMime(bytes, ext));
+      setImageEditSession((prev) =>
+        prev
+          ? {
+              ...prev,
+              dataUrl: nextDataUrl,
+              isObjectUrl: true,
+              originalBytes: bytes,
+              hadOriginalBackup: true,
+              loadedFromOriginal: true,
+              canvasBaseKey: null,
+              initialDoc: null,
+              restoreRevision: (prev.restoreRevision ?? 0) + 1,
+            }
+          : null,
+      );
+      showToast(
+        t("annotator.restoredStay", { defaultValue: "已恢复原图，可继续标注或点保存" }),
+        "info",
+      );
     } catch (err) {
       showToast(
         `${t("imageEditor.restoreFailed", { defaultValue: "恢复原图失败" })}：${getErrorMessage(err)}`,
         "error",
       );
     }
-  }, [imageEditSession, markDirty, t]);
+  }, [imageEditSession, t]);
 
   const ensureNoteSaved = useCallback(async (): Promise<string | null> => {
     if (selectedId) return selectedId;
@@ -9483,6 +9490,7 @@ export function MainWindow({
           <LazyImageEditor
             imageSrc={imageEditSession.dataUrl}
             initialDoc={imageEditSession.initialDoc}
+            restoreRevision={imageEditSession.restoreRevision}
             onSave={(pngDataUrl, objects, meta) =>
               void handleImageEditorSave(pngDataUrl, objects, meta)
             }

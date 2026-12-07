@@ -91,6 +91,8 @@ export interface ImageEditorProps {
   initialObjects?: EditorObject[];
   /** 方案 3-A：本地矢量 Sidecar 文档（配合真原图实现二次编辑）。 */
   initialDoc?: AnnotationDocV1 | null;
+  /** 原地恢复原图版本号，递增时清空画布矢量、旋转与裁剪状态留在当前工作台。 */
+  restoreRevision?: number;
   /** 保存回调：拿到合成后的 PNG data URL、对象快照与矢量 Sidecar 元数据。 */
   onSave: (pngDataUrl: string, objects: EditorObject[], meta?: ImageEditorSaveMeta) => void;
   onCancel: () => void;
@@ -365,6 +367,7 @@ export function ImageEditor({
   imageSrc,
   initialObjects = [],
   initialDoc = null,
+  restoreRevision = 0,
   onSave,
   onCancel,
   onRestoreOriginal,
@@ -412,6 +415,7 @@ export function ImageEditor({
     initialDoc ? (((Math.round(initialDoc.rotationSteps) % 4) + 4) % 4) * 90 : 0,
   );
   const hydratedDocRef = useRef<AnnotationDocV1 | null>(null);
+  const lastRestoreRevisionRef = useRef(restoreRevision);
 
   /** 文字输入浮层：新建时 id 为空，双击已有文字时带上对象 id。 */
   const [textEdit, setTextEdit] = useState<{
@@ -603,6 +607,24 @@ export function ImageEditor({
   useEffect(() => {
     layerRef.current?.batchDraw();
   }, [objects, drawing, tool, zoom]);
+
+  // 原地「恢复原图」触发：清空矢量层、裁剪与旋转状态，留在编辑器内继续标注或点保存
+  useEffect(() => {
+    if (restoreRevision <= 0 || restoreRevision === lastRestoreRevisionRef.current) return;
+    lastRestoreRevisionRef.current = restoreRevision;
+    hydratedDocRef.current = null;
+    pendingZoomAnchorRef.current = null;
+    setHistory(createHistory([]));
+    setSelected(new Set());
+    setDrawing(null);
+    setMarquee(null);
+    setTextEdit(null);
+    setCrop(false);
+    setCropRect(null);
+    setRotation(0);
+    setZoom(1);
+    layerRef.current?.batchDraw();
+  }, [restoreRevision]);
 
   // 原生非被动 wheel 监听：仅在 Ctrl/Meta + 滚轮时阻止 WebView2 整页缩放并围绕光标缩放（50%–400%）
   useEffect(() => {

@@ -21,6 +21,10 @@
 -keepclasseswithmembers class com.suji.notes.core.** {
     kotlinx.serialization.KSerializer serializer(...);
 }
+-keep,includedescriptorclasses class com.suji.notes.ui.media.AnnotationDoc* { *; }
+-keepclassmembers class com.suji.notes.ui.media.AnnotationDoc* {
+    *** Companion;
+}
 
 # Keep Coil 3 ServiceLoader fetchers/decoders & Telephoto zoomable classes
 -keep class coil3.** { *; }
