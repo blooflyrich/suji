@@ -55,6 +55,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import com.suji.notes.core.QuickNoteDrainResult
+import com.suji.notes.core.QuickNoteIngestor
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -67,146 +69,6 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.hypot
-
-data class FloatingLocalNote(
-  val id: String,
-  val title: String,
-  val preview: String,
-  val category: String,
-  val updatedAt: String,
-  val kind: String,
-  val fileName: String,
-  val pinned: Boolean = false,
-  val masked: Boolean = false,
-)
-
-data class FloatingLoadedNoteBody(
-  val plainText: String,
-  val hasEmbeddedMedia: Boolean,
-  val mediaCount: Int,
-)
-
-/**
- * 直接只读读取素记本地 metadata.json 与 notes/ 文件，供悬浮窗内「笔记列表」秒开浏览与检索，
- * 写入一律走 FloatingBubbleStore -> MainActivity -> Rust NoteStore，避免并发写冲突。
- */
-object FloatingLocalNoteReader {
-  private val IMG_TAG_RE = Regex("""<img\b[^>]*>""", RegexOption.IGNORE_CASE)
-  private val AUDIO_TAG_RE = Regex("""<audio\b[^>]*>[\s\S]*?</audio>|<audio\b[^>]*>""", RegexOption.IGNORE_CASE)
-  private val MD_IMG_RE = Regex("""!\[[^\]]*\]\([^)]+\)""")
-  private val BR_TAG_RE = Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE)
-  private val BLOCK_END_TAG_RE = Regex("""</(div|p|li|h[1-6]|blockquote)>""", RegexOption.IGNORE_CASE)
-  private val ANY_HTML_TAG_RE = Regex("""<[^>]+>""")
-  private val MULTI_NEWLINE_RE = Regex("""\n{3,}""")
-
-  private fun dataDir(context: Context): File {
-    val path = context.applicationContext.applicationInfo?.dataDir
-    if (!path.isNullOrBlank()) {
-      val f = File(path)
-      if (f.exists()) return f
-    }
-    return context.applicationContext.filesDir
-  }
-
-  private fun stripBom(raw: String): String =
-    if (raw.startsWith("\uFEFF")) raw.substring(1) else raw
-
-  fun listNotes(context: Context): List<FloatingLocalNote> {
-    return try {
-      val metaFile = File(dataDir(context), "metadata.json")
-      if (!metaFile.exists()) return emptyList()
-      val raw = stripBom(metaFile.readText(Charsets.UTF_8))
-      val root = JSONObject(raw)
-      val arr = root.optJSONArray("notes") ?: return emptyList()
-      val seen = HashSet<String>()
-      val out = ArrayList<FloatingLocalNote>(arr.length())
-      for (i in 0 until arr.length()) {
-        val obj = arr.optJSONObject(i) ?: continue
-        val deletedAt = obj.optString("deletedAt", "")
-        if (deletedAt.isNotBlank() && deletedAt != "null") continue
-        // v3.1.0：悬浮窗内笔记列表严禁暴露暗匣笔记，防窥遮罩笔记隐藏正文摘要
-        val privacy = obj.optString("privacy", "").trim()
-        if (privacy == "vault") continue
-        val id = obj.optString("id", "").trim()
-        if (id.isEmpty() || !seen.add(id)) continue
-        out.add(
-          FloatingLocalNote(
-            id = id,
-            title = obj.optString("title", ""),
-            preview = if (privacy == "masked") "私密内容已隐藏" else obj.optString("preview", ""),
-            category = obj.optString("category", ""),
-            updatedAt = obj.optString("updatedAt", ""),
-            kind = obj.optString("kind", "markdown").ifBlank { "markdown" },
-            fileName = obj.optString("fileName", ""),
-            pinned = obj.optBoolean("pinned", false),
-            masked = privacy == "masked",
-          )
-        )
-      }
-      out.sortWith(compareByDescending<FloatingLocalNote> { it.pinned }.thenByDescending { it.updatedAt })
-      out
-    } catch (_: Throwable) {
-      emptyList()
-    }
-  }
-
-  private fun findNoteFile(notesRoot: File, note: FloatingLocalNote): File? {
-    if (note.fileName.isNotBlank()) {
-      if (note.category.isNotBlank()) {
-        val inCat = File(File(notesRoot, note.category), note.fileName)
-        if (inCat.isFile) return inCat
-      }
-      val direct = File(notesRoot, note.fileName)
-      if (direct.isFile) return direct
-    }
-    val prefix = "${note.id}_"
-    fun scan(dir: File): File? {
-      val children = dir.listFiles() ?: return null
-      for (child in children) {
-        if (child.isDirectory) {
-          scan(child)?.let { return it }
-        } else if (child.name.startsWith(prefix) && child.name.endsWith(".md")) {
-          return child
-        }
-      }
-      return null
-    }
-    return scan(notesRoot)
-  }
-
-  fun readNoteBody(context: Context, note: FloatingLocalNote): FloatingLoadedNoteBody {
-    return try {
-      val notesRoot = File(dataDir(context), "notes")
-      val file = findNoteFile(notesRoot, note) ?: return FloatingLoadedNoteBody("", false, 0)
-      val raw = stripBom(file.readText(Charsets.UTF_8))
-      val mediaCount = IMG_TAG_RE.findAll(raw).count() +
-        AUDIO_TAG_RE.findAll(raw).count() +
-        MD_IMG_RE.findAll(raw).count()
-      val hasMedia = mediaCount > 0
-
-      val plain = if (note.kind == "plain") {
-        raw
-          .replace(IMG_TAG_RE, " [图片] ")
-          .replace(AUDIO_TAG_RE, " [录音] ")
-          .replace(BR_TAG_RE, "\n")
-          .replace(BLOCK_END_TAG_RE, "\n")
-          .replace(ANY_HTML_TAG_RE, "")
-          .replace("&nbsp;", " ")
-          .replace("&amp;", "&")
-          .replace("&lt;", "<")
-          .replace("&gt;", ">")
-          .replace("&quot;", "\"")
-          .replace(MULTI_NEWLINE_RE, "\n\n")
-          .trim()
-      } else {
-        raw.trim()
-      }
-      FloatingLoadedNoteBody(plain, hasMedia, mediaCount)
-    } catch (_: Throwable) {
-      FloatingLoadedNoteBody("", false, 0)
-    }
-  }
-}
 
 /**
  * 底部栏手势容器：轻点正常触发内部按钮（截屏/清空/保存），
@@ -518,6 +380,33 @@ object FloatingBubbleStore {
     item.put("createdAt", System.currentTimeMillis())
     arr.put(item)
     sp.edit().putString(KEY_PENDING, arr.toString()).apply()
+  }
+
+  @Synchronized
+  fun peekPendingJson(context: Context): String {
+    val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    return sp.getString(KEY_PENDING, "[]") ?: "[]"
+  }
+
+  @Synchronized
+  fun removePendingItems(context: Context, processedIds: Set<String>) {
+    if (processedIds.isEmpty()) return
+    val sp = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+    val raw = sp.getString(KEY_PENDING, "[]") ?: "[]"
+    if (raw.isBlank() || raw == "[]") return
+    val arr = try {
+      JSONArray(raw)
+    } catch (_: Throwable) {
+      return
+    }
+    val remaining = JSONArray()
+    for (i in 0 until arr.length()) {
+      val item = arr.optJSONObject(i) ?: continue
+      val id = item.optString("id", "").trim()
+      if (id.isNotEmpty() && id in processedIds) continue
+      remaining.put(item)
+    }
+    sp.edit().putString(KEY_PENDING, remaining.toString()).apply()
   }
 
   @Synchronized
@@ -921,15 +810,19 @@ class FloatingBubbleService : Service() {
   private var existingPreviewMeta: TextView? = null
   private var existingPreviewBody: TextView? = null
   private var saveBtnText: TextView? = null
+  private var cardFormatBar: FloatingNoteFormatBarController? = null
 
   private var cardPageMode: Int = PAGE_EDITOR
   private var editingNoteId: String? = null
   private var editingUpdateMode: String? = null
+  private var editingNoteMasked: Boolean = false
+  private var isLoadingExistingNote: Boolean = false
   private var editingExistingPreview: String = ""
   private var editingExistingMediaCount: Int = 0
   private var listSearchQuery: String = ""
   private var cachedLocalNotes: List<FloatingLocalNote> = emptyList()
   private val cachedNotePlainBodies = HashMap<String, String>()
+  @Volatile private var openNoteGen = 0
 
   private var draftTitle: String = ""
   private var draftBody: String = ""
@@ -1499,7 +1392,9 @@ class FloatingBubbleService : Service() {
       },
     )
     menuCard.addView(
-      makeMenuItem("⤢", "全屏素记", highlight = false, iconSizeSp = 17f) { openFullEditorWithDraft() },
+      makeMenuItem("⤢", "全屏素记", highlight = false, iconSizeSp = 17f) {
+        openSujiInFloatingOrLastScreen(fromCard = false)
+      },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         topMargin = itemGap
       },
@@ -1885,8 +1780,7 @@ class FloatingBubbleService : Service() {
       audioPaths = listOf(audioPath),
       openEditor = false,
     )
-    MainActivity.tryDispatchPendingQuickNotes()
-    Toast.makeText(this, "已保存语音随记 ✓", Toast.LENGTH_SHORT).show()
+    drainAndNotifyInPlace(isUpdate = false, successToast = "已保存语音随记 ✓")
   }
 
   /** 在悬浮窗内直接从 Android 剪贴板粘贴图片（兼容三星截屏后自动入剪贴板）。 */
@@ -2142,6 +2036,8 @@ class FloatingBubbleService : Service() {
     val hintColor = if (th.isDark) Color.parseColor("#8A857C") else Color.parseColor("#A4A298")
 
     val cardFrame = FrameLayout(this).apply {
+      isFocusable = true
+      isFocusableInTouchMode = true
       background = GradientDrawable().apply {
         setColor(cardBgColor)
         cornerRadius = dp(18f).toFloat()
@@ -2228,7 +2124,7 @@ class FloatingBubbleService : Service() {
       },
     )
 
-    header.addView(makeHeaderBtn("⤢ 全屏") { openFullEditorWithDraft() },
+    header.addView(makeHeaderBtn("⤢ 全屏") { openSujiInFloatingOrLastScreen(fromCard = true) },
       LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
         rightMargin = dp(6f)
       })
@@ -2508,6 +2404,16 @@ class FloatingBubbleService : Service() {
       },
     )
 
+    // 输入法上方快捷编辑栏（仅获焦或软键盘可见时显示，绝不破坏中文 IME composition）
+    val formatBar = FloatingNoteFormatBarController(this, th)
+    cardFormatBar = formatBar
+    contentBox.addView(
+      formatBar.rootView,
+      LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+        bottomMargin = dp(4f)
+      },
+    )
+
     // 底部操作栏：支持手指向右滑动直接返回找其他笔记！
     val footer = SwipeableFooterLayout(
       context = this,
@@ -2725,6 +2631,7 @@ class FloatingBubbleService : Service() {
       wm.addView(cardFrame, cardParams)
       floatingCardView = cardFrame
       floatingCardParams = cardParams
+      cardFormatBar?.attachToCard(cardFrame, titleEdit, bodyEdit) { cardPageMode == PAGE_EDITOR }
       refreshEditorModeUi()
       refreshAttachmentsStrip()
       applyCardPageVisibility()
@@ -2750,6 +2657,10 @@ class FloatingBubbleService : Service() {
   private fun switchCardPage(nextPage: Int) {
     if (nextPage == PAGE_LIST) {
       syncDraftFromCardInputs()
+      floatingCardView?.requestFocus()
+      cardTitleInput?.clearFocus()
+      cardBodyInput?.clearFocus()
+      cardFormatBar?.syncVisibility(forceHide = true)
       floatingCardView?.let { v ->
         try {
           val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager
@@ -2759,6 +2670,9 @@ class FloatingBubbleService : Service() {
     }
     cardPageMode = nextPage
     applyCardPageVisibility()
+    if (nextPage == PAGE_EDITOR) {
+      cardFormatBar?.syncVisibility(forceHide = false)
+    }
   }
 
   private fun applyCardPageVisibility() {
@@ -2798,21 +2712,47 @@ class FloatingBubbleService : Service() {
       isReplace -> "保存修改"
       else -> "保存笔记"
     }
-    if (isAppend) {
-      existingPreviewCard?.visibility = View.VISIBLE
-      existingPreviewMeta?.text = "📎 已有正文与 $editingExistingMediaCount 个媒体（保存自动无损保留）"
-      existingPreviewBody?.text = editingExistingPreview.ifBlank { "（该笔记仅含图片/录音）" }
-      cardBodyInput?.hint = "在末尾追加新文字、截图或录音…"
-    } else {
-      existingPreviewCard?.visibility = View.GONE
-      cardBodyInput?.hint = "随手记录想法，不打断当前页面…"
+    when {
+      isAppend -> {
+        existingPreviewCard?.visibility = View.VISIBLE
+        existingPreviewBody?.visibility = View.VISIBLE
+        existingPreviewMeta?.text = if (editingNoteMasked) {
+          "🔒 防窥追加模式 · 原文已遮蔽，保存将追加至末尾"
+        } else {
+          "📎 无损追加模式 · 已保留原正文与 $editingExistingMediaCount 个媒体"
+        }
+        existingPreviewBody?.text = editingExistingPreview.ifBlank { "（该笔记仅含图片/录音）" }
+        cardBodyInput?.hint = "在末尾追加新文字、截图或录音…"
+      }
+      isReplace -> {
+        existingPreviewCard?.visibility = View.VISIBLE
+        existingPreviewBody?.visibility = View.GONE
+        existingPreviewMeta?.text = if (isLoadingExistingNote) {
+          "⏳ 正在加载原笔记正文…"
+        } else {
+          "✎ 全文编辑模式 · 直接修改正文，保存将覆盖原笔记"
+        }
+        cardBodyInput?.hint = if (isLoadingExistingNote) {
+          "正在加载笔记正文…"
+        } else {
+          "原笔记正文为空，可直接输入内容（保存将更新原笔记）…"
+        }
+      }
+      else -> {
+        existingPreviewCard?.visibility = View.GONE
+        existingPreviewBody?.visibility = View.VISIBLE
+        cardBodyInput?.hint = "随手记录想法，不打断当前页面…"
+      }
     }
   }
 
   private fun startFreshNoteInCard() {
     if (isRecordingAudio) stopVoiceRecording(save = true)
+    openNoteGen++
+    isLoadingExistingNote = false
     editingNoteId = null
     editingUpdateMode = null
+    editingNoteMasked = false
     editingExistingPreview = ""
     editingExistingMediaCount = 0
     draftTitle = ""
@@ -2830,37 +2770,67 @@ class FloatingBubbleService : Service() {
 
   private fun openExistingNoteInCard(note: FloatingLocalNote) {
     if (isRecordingAudio) stopVoiceRecording(save = true)
+    val gen = ++openNoteGen
     editingNoteId = note.id
+    editingNoteMasked = note.masked
     draftTitle = note.title
     draftImages.clear()
     draftImageOriginals.clear()
     draftAudios.clear()
     if (note.masked) {
+      isLoadingExistingNote = false
       editingUpdateMode = "append"
       editingExistingPreview = "🔒 防窥笔记已遮蔽原文，可安全追加记录"
       editingExistingMediaCount = 0
       draftBody = ""
-    } else {
-      val loaded = FloatingLocalNoteReader.readNoteBody(this, note)
-      if (loaded.hasEmbeddedMedia) {
-        editingUpdateMode = "append"
-        editingExistingPreview = loaded.plainText
-        editingExistingMediaCount = loaded.mediaCount
-        draftBody = ""
-      } else {
-        editingUpdateMode = "replace"
-        editingExistingPreview = ""
-        editingExistingMediaCount = 0
-        draftBody = loaded.plainText
-      }
+      cardTitleInput?.setText(draftTitle)
+      cardBodyInput?.setText(draftBody)
+      cardPageMode = PAGE_EDITOR
+      applyCardPageVisibility()
+      refreshAttachmentsStrip()
+      cardBodyInput?.requestFocus()
+      cardBodyInput?.setSelection(cardBodyInput?.text?.length ?: 0)
+      return
     }
+
+    isLoadingExistingNote = true
+    editingUpdateMode = "replace"
+    editingExistingPreview = ""
+    editingExistingMediaCount = 0
+    draftBody = ""
     cardTitleInput?.setText(draftTitle)
-    cardBodyInput?.setText(draftBody)
+    cardBodyInput?.setText("")
     cardPageMode = PAGE_EDITOR
     applyCardPageVisibility()
     refreshAttachmentsStrip()
-    cardBodyInput?.requestFocus()
-    cardBodyInput?.setSelection(cardBodyInput?.text?.length ?: 0)
+
+    ioExec.execute {
+      val loaded = FloatingLocalNoteReader.readNoteBody(this, note)
+      ui.post {
+        if (gen != openNoteGen || floatingCardView == null || editingNoteId != note.id) return@post
+        isLoadingExistingNote = false
+        val resolvedTitle = loaded.resolvedTitle?.takeIf { it.isNotBlank() }
+        if (resolvedTitle != null) {
+          draftTitle = resolvedTitle
+          cardTitleInput?.setText(draftTitle)
+        }
+        if (loaded.hasEmbeddedMedia) {
+          editingUpdateMode = "append"
+          editingExistingPreview = loaded.plainText
+          editingExistingMediaCount = loaded.mediaCount
+          draftBody = ""
+        } else {
+          editingUpdateMode = "replace"
+          editingExistingPreview = ""
+          editingExistingMediaCount = 0
+          draftBody = loaded.plainText
+        }
+        cardBodyInput?.setText(draftBody)
+        refreshEditorModeUi()
+        cardBodyInput?.requestFocus()
+        cardBodyInput?.setSelection(cardBodyInput?.text?.length ?: 0)
+      }
+    }
   }
 
   private fun renderLocalNotesList() {
@@ -3163,7 +3133,11 @@ class FloatingBubbleService : Service() {
   }
 
   private fun dismissFloatingCard(restoreBubble: Boolean) {
+    openNoteGen++
+    isLoadingExistingNote = false
     dismissFloatingImageEditor()
+    cardFormatBar?.detach()
+    cardFormatBar = null
     val view = floatingCardView
     if (view != null) {
       try {
@@ -3202,6 +3176,10 @@ class FloatingBubbleService : Service() {
   }
 
   private fun saveFloatingDraftInPlace() {
+    if (isLoadingExistingNote) {
+      Toast.makeText(this, "笔记正文正在加载，请稍候", Toast.LENGTH_SHORT).show()
+      return
+    }
     if (isRecordingAudio) stopVoiceRecording(save = true)
     syncDraftFromCardInputs()
     val targetId = editingNoteId
@@ -3230,32 +3208,19 @@ class FloatingBubbleService : Service() {
       audioPaths = audios,
       openEditor = false,
     )
-    editingNoteId = null
-    editingUpdateMode = null
-    editingExistingPreview = ""
-    editingExistingMediaCount = 0
-    draftTitle = ""
-    draftBody = ""
-    draftImages.clear()
-    draftImageOriginals.clear()
-    draftAudios.clear()
+    clearCardDraftState()
     dismissFloatingCard(restoreBubble = true)
-    MainActivity.tryDispatchPendingQuickNotes()
-    Toast.makeText(this, if (targetId != null) "已更新原笔记 ✓" else "已保存至素记 ✓", Toast.LENGTH_SHORT).show()
+    drainAndNotifyInPlace(
+      isUpdate = targetId != null,
+      successToast = if (targetId != null) "已更新原笔记 ✓" else "已保存至素记 ✓",
+    )
   }
 
-  private fun openFullEditorWithDraft() {
-    if (isRecordingAudio) stopVoiceRecording(save = true)
-    syncDraftFromCardInputs()
-    val targetId = editingNoteId
-    val mode = editingUpdateMode
-    val title = draftTitle.trim()
-    val body = draftBody.trim()
-    val images = draftImages.filter { File(it).exists() }
-    val originals = images.mapNotNull { p -> draftImageOriginals[p]?.takeIf { File(it).isFile }?.let { p to it } }.toMap()
-    val audios = draftAudios.filter { File(it).exists() }
+  private fun clearCardDraftState() {
     editingNoteId = null
     editingUpdateMode = null
+    editingNoteMasked = false
+    isLoadingExistingNote = false
     editingExistingPreview = ""
     editingExistingMediaCount = 0
     draftTitle = ""
@@ -3263,29 +3228,79 @@ class FloatingBubbleService : Service() {
     draftImages.clear()
     draftImageOriginals.clear()
     draftAudios.clear()
-    dismissFloatingCard(restoreBubble = false)
-    applyBubbleVisibility(false)
-    val effectiveMode = if (targetId != null && body.isEmpty() && images.isEmpty() && audios.isEmpty()) "open" else mode
-    FloatingBubbleStore.enqueueQuickNote(
-      context = this,
-      targetNoteId = targetId,
-      updateMode = effectiveMode,
-      title = title,
-      text = body,
-      imagePaths = images,
-      imageOriginals = originals,
-      audioPaths = audios,
-      openEditor = true,
-    )
-    val intent = Intent(this, MainActivity::class.java).apply {
-      addFlags(
-        Intent.FLAG_ACTIVITY_NEW_TASK or
-          Intent.FLAG_ACTIVITY_SINGLE_TOP or
-          Intent.FLAG_ACTIVITY_REORDER_TO_FRONT
-      )
+  }
+
+  private fun drainAndNotifyInPlace(isUpdate: Boolean, successToast: String) {
+    val appCtx = applicationContext
+    QuickNoteIngestor.drainAsync(appCtx) { result ->
+      MainActivity.onExternalQuickNoteDrained(result)
+      ui.post { showDrainToast(result, isUpdate, successToast) }
     }
-    startActivity(intent)
-    MainActivity.tryDispatchPendingQuickNotes()
+  }
+
+  private fun showDrainToast(
+    result: QuickNoteDrainResult,
+    isUpdate: Boolean,
+    successToast: String,
+  ) {
+    when {
+      result.failedCount > 0 -> {
+        val reason = result.lastError?.take(48).orEmpty().ifBlank { "请稍后重试" }
+        Toast.makeText(this, "保存失败，草稿已保留：$reason", Toast.LENGTH_LONG).show()
+      }
+      isUpdate && result.missingTargetCount > 0 && !result.didIngest -> {
+        Toast.makeText(this, "原笔记已不存在，未能更新", Toast.LENGTH_SHORT).show()
+      }
+      else -> {
+        Toast.makeText(this, successToast, Toast.LENGTH_SHORT).show()
+      }
+    }
+  }
+
+  private fun openSujiInFloatingOrLastScreen(fromCard: Boolean) {
+    if (isRecordingAudio) stopVoiceRecording(save = true)
+    dismissQuickMenu()
+    dismissQuickVoicePill(restoreBubble = false)
+
+    if (fromCard) {
+      syncDraftFromCardInputs()
+      val targetId = editingNoteId
+      val mode = editingUpdateMode
+      val title = draftTitle.trim()
+      val body = draftBody.trim()
+      val images = draftImages.filter { File(it).exists() }
+      val originals = images.mapNotNull { p -> draftImageOriginals[p]?.takeIf { File(it).isFile }?.let { p to it } }.toMap()
+      val audios = draftAudios.filter { File(it).exists() }
+      val hasSubstantiveDraft =
+        cardPageMode == PAGE_EDITOR &&
+          (targetId != null || title.isNotEmpty() || body.isNotEmpty() || images.isNotEmpty() || audios.isNotEmpty())
+      clearCardDraftState()
+      dismissFloatingCard(restoreBubble = false)
+
+      if (hasSubstantiveDraft) {
+        val effectiveMode = if (targetId != null && body.isEmpty() && images.isEmpty() && audios.isEmpty()) "open" else mode
+        FloatingBubbleStore.enqueueQuickNote(
+          context = this,
+          targetNoteId = targetId,
+          updateMode = effectiveMode,
+          title = title,
+          text = body,
+          imagePaths = images,
+          imageOriginals = originals,
+          audioPaths = audios,
+          openEditor = true,
+        )
+        QuickNoteIngestor.drainAsync(applicationContext) { result ->
+          MainActivity.onExternalQuickNoteDrained(result)
+        }
+      }
+    } else {
+      dismissFloatingCard(restoreBubble = false)
+    }
+
+    applyBubbleVisibility(false)
+    val (screenW, screenH) = realDisplaySize()
+    FloatingQuickLauncher.launchMainInFreeformOrFallback(this, screenW, screenH)
   }
 
   private fun isPointInTrashZone(cx: Float, cy: Float, screenW: Float, screenH: Float): Boolean {

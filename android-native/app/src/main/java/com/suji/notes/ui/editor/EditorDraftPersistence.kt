@@ -189,6 +189,50 @@ class EditorDraftPersistence(
         externalReloadJob?.cancel()
     }
 
+    /**
+     * Activity 退入后台（ON_PAUSE）时立即冲刷未落盘的 450ms 防抖草稿，防止之后回盖悬浮窗对同一篇笔记的修改。
+     * 注意：绝不置位 `exitFlushed`，以便切回前台时仍可接收悬浮窗写入引发的热同步与后续正常编辑退页保存。
+     */
+    fun flushOnPause() {
+        if (exitFlushed) return
+        pendingSaveWhilePaused = false
+        debounceJob?.cancel()
+        val snap = readSnapshot()
+        scope.launch {
+            withContext(NonCancellable) {
+                mutex.withLock {
+                    if (exitFlushed) return@withLock
+                    val resolved = resolveDraftContent(snap)
+                    if (snap.noteId.isBlank()) {
+                        if (!resolved.isEmpty) {
+                            materializeUnlocked(snap, resolved.content)
+                        } else {
+                            onStateUpdate(EditorSaveState.SAVED)
+                        }
+                        return@withLock
+                    }
+                    val target = SavedContentTuple(snap.title, resolved.content, snap.category)
+                    if (lastSaved == target) {
+                        onStateUpdate(EditorSaveState.SAVED)
+                        return@withLock
+                    }
+                    onStateUpdate(EditorSaveState.SAVING)
+                    repo.updateNote(
+                        snap.noteId,
+                        SaveNoteRequest(snap.title, resolved.content, snap.category, snap.kind),
+                        suppressBroadcast = true
+                    ).onSuccess { updated ->
+                        lastSaved = target
+                        onLocalSaved(updated, snap.plainBlocks)
+                        onStateUpdate(EditorSaveState.SAVED)
+                    }.onFailure {
+                        onStateUpdate(EditorSaveState.ERROR)
+                    }
+                }
+            }
+        }
+    }
+
     /** 退页同步 O(1) 捕获当前快照并经 `NonCancellable` 后台序列化冲刷或静默清理空白草稿。 */
     fun flushBeforeExit() {
         if (exitFlushed) return

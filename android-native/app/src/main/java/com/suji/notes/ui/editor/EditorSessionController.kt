@@ -427,6 +427,7 @@ class EditorSessionController(
 
     fun setSwipeTransitionActive(active: Boolean) = persistence.setAutoSavePaused(active)
     fun saveNowAsync(manual: Boolean = true) = persistence.saveNow(manual)
+    fun flushOnPause() = persistence.flushOnPause()
     fun flushBeforeExit() { wordCounter.cancel(); persistence.flushBeforeExit() }
     fun markDeletedSkipFlush() { wordCounter.cancel(); persistence.cancelPendingAndSkipFlush() }
 }

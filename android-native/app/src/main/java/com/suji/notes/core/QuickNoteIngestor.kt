@@ -1,9 +1,7 @@
 package com.suji.notes.core
 
 import android.content.Context
-import com.suji.notes.FloatingBubbleStore
 import com.suji.notes.SujiApplication
-import com.suji.notes.ui.editor.PlainHtmlCodec
 import com.suji.notes.ui.media.AnnotatorSpec
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,29 +10,27 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.json.Json
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-data class QuickNoteDrainResult(
-    val openNoteId: String? = null,
-    val isFreshDraft: Boolean = false,
-    val openNewDraft: Boolean = false,
-    val didIngest: Boolean = false
-)
-
 /**
- * 悬浮速记球直通 Rust 核心入库引擎（1:1 对齐 v3.2.2 `MainWindow.tsx:2558-2745` + `quickTextToPlainHtml`）：
+ * 悬浮速记球直通 Rust 核心入库引擎：
  * - 互斥串行队列防并发乱序；
+ * - 先读取队列预览，逐条确认 `createNote` / `updateNote` 成功后才移除已处理项并清理临时媒体，防止写盘失败静默丢稿；
  * - 完整处理 `updateMode == "open"`（不写库不扰同步）、目标已被删（不建垃圾笔记）、普通笔记 HTML 严格转义；
- * - 仅在图片/音频落盘成功时清理临时文件（失败零数据丢失）；
  * - 暂存冷启动待打开笔记 ID，彻底杜绝悬浮球点“全屏编辑”冷启动丢导航竞态。
  */
 object QuickNoteIngestor {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val drainMutex = Mutex()
+    private val queueJson = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
 
     @Volatile
     private var pendingOpenResult: QuickNoteDrainResult? = null
@@ -46,7 +42,7 @@ object QuickNoteIngestor {
     }
 
     fun stashPendingOpen(result: QuickNoteDrainResult) {
-        if (!result.openNoteId.isNullOrBlank()) {
+        if (result.openNewDraft || !result.openNoteId.isNullOrBlank()) {
             pendingOpenResult = result
         }
     }
@@ -58,92 +54,106 @@ object QuickNoteIngestor {
         val appCtx = context.applicationContext
         scope.launch {
             val result = drainBlocking(appCtx)
-            if (result.didIngest || result.openNewDraft || !result.openNoteId.isNullOrBlank()) {
-                if (onDrained != null) {
-                    onDrained(result)
-                } else if (result.openNewDraft || !result.openNoteId.isNullOrBlank()) {
-                    pendingOpenResult = result
-                }
+            if (onDrained != null) {
+                onDrained(result)
+            } else if (result.openNewDraft || !result.openNoteId.isNullOrBlank()) {
+                pendingOpenResult = result
             }
         }
     }
 
     suspend fun drainBlocking(context: Context): QuickNoteDrainResult = withContext(Dispatchers.IO) {
         drainMutex.withLock {
-        val raw = FloatingBubbleStore.takePendingJson(context)
-        if (raw.isBlank() || raw == "[]") return@withLock QuickNoteDrainResult()
+            val queueStore = AndroidQuickNoteQueueStore(context.applicationContext)
+            val repoAdapter = SujiQuickNoteRepositoryAdapter(SujiApplication.instance.repository)
+            drainWithDependencies(queueStore, repoAdapter)
+        }
+    }
 
-        val arr = runCatching { JSONArray(raw) }.getOrNull() ?: return@withLock QuickNoteDrainResult()
-        if (arr.length() == 0) return@withLock QuickNoteDrainResult()
+    internal suspend fun drainWithDependencies(
+        queueStore: QuickNoteQueueStore,
+        repo: QuickNoteRepositoryAdapter
+    ): QuickNoteDrainResult {
+        val raw = queueStore.peekPendingJson()
+        if (raw.isBlank() || raw == "[]") return QuickNoteDrainResult()
 
-        val repo = SujiApplication.instance.repository
-        repo.ensureInitialized()
+        val items = runCatching {
+            queueJson.decodeFromString(ListSerializer(PendingQuickNoteItem.serializer()), raw)
+        }.getOrElse { err ->
+            return QuickNoteDrainResult(
+                failedCount = 1,
+                lastError = err.message ?: "暂存队列解析失败"
+            )
+        }
+        if (items.isEmpty()) return QuickNoteDrainResult()
 
+        val initRes = repo.ensureInitialized()
+        if (initRes.isFailure) {
+            return QuickNoteDrainResult(
+                failedCount = items.size,
+                lastError = initRes.exceptionOrNull()?.message ?: "存储核心尚未就绪"
+            )
+        }
+
+        val processedIds = LinkedHashSet<String>()
+        val filesToDelete = mutableListOf<String>()
         var openResult = QuickNoteDrainResult()
         var ingestedAny = false
+        var processedCount = 0
+        var failedCount = 0
+        var missingTargetCount = 0
+        var lastError: String? = null
         val stampFmt = SimpleDateFormat("MM-dd HH:mm", Locale.getDefault())
 
-        for (i in 0 until arr.length()) {
-            val obj = arr.optJSONObject(i) ?: continue
-            val targetId = obj.optString("targetNoteId", "").trim()
-            val updateMode = obj.optString("updateMode", "").trim()
-            val titleRaw = obj.optString("title", "").trim()
-            val textRaw = obj.optString("text", "")
-            val openEditor = obj.optBoolean("openEditor", false)
+        for (item in items) {
+            val targetId = item.targetNoteId?.trim().orEmpty()
+            val updateMode = item.updateMode?.trim().orEmpty()
+            val titleRaw = item.title.trim()
+            val textRaw = item.text
+            val openEditor = item.openEditor
 
-            val imagePaths = mutableListOf<String>()
-            obj.optJSONArray("imagePaths")?.let { ja ->
-                for (k in 0 until ja.length()) {
-                    val p = ja.optString(k, "").trim()
-                    if (p.isNotEmpty() && File(p).exists()) imagePaths.add(p)
+            val imagePaths = item.imagePaths.map { it.trim() }.filter { it.isNotEmpty() && File(it).exists() }
+            val imageOriginals = item.imageOriginals.entries
+                .mapNotNull { (k, v) ->
+                    val orig = v.trim()
+                    if (orig.isNotEmpty() && File(orig).isFile) k to orig else null
                 }
-            }
-            val imageOriginals = mutableMapOf<String, String>()
-            obj.optJSONObject("imageOriginals")?.let { jo ->
-                val keys = jo.keys()
-                while (keys.hasNext()) {
-                    val key = keys.next()
-                    val orig = jo.optString(key, "").trim()
-                    if (orig.isNotEmpty() && File(orig).isFile) imageOriginals[key] = orig
-                }
-            }
-            val audioPaths = mutableListOf<String>()
-            obj.optJSONArray("audioPaths")?.let { ja ->
-                for (k in 0 until ja.length()) {
-                    val p = ja.optString(k, "").trim()
-                    if (p.isNotEmpty() && File(p).exists()) audioPaths.add(p)
-                }
-            }
+                .toMap()
+            val audioPaths = item.audioPaths.map { it.trim() }.filter { it.isNotEmpty() && File(it).exists() }
 
             if (targetId.isNotEmpty()) {
-                val existing = repo.getNote(targetId).getOrNull()
-                if (existing == null) {
-                    // 目标笔记已被删除：直接跳过，绝不回落新建垃圾笔记
+                val existingRes = repo.getNote(targetId)
+                if (existingRes.isFailure) {
+                    val errMsg = existingRes.exceptionOrNull()?.message.orEmpty()
+                    if (isNoteNotFoundError(errMsg)) {
+                        missingTargetCount++
+                        if (item.id.isNotBlank()) processedIds.add(item.id)
+                    } else {
+                        failedCount++
+                        lastError = errMsg.ifBlank { "读取原笔记失败" }
+                    }
                     continue
                 }
-                // `updateMode == "open"`：仅打开目标笔记，不触碰内容与 updatedAt
+                val existing = existingRes.getOrThrow()
+
                 if (updateMode == "open" && imagePaths.isEmpty() && audioPaths.isEmpty()) {
+                    if (item.id.isNotBlank()) processedIds.add(item.id)
                     if (openEditor) {
                         openResult = QuickNoteDrainResult(openNoteId = existing.id, isFreshDraft = false)
                     }
                     continue
                 }
 
-                val savedImgs = imagePaths.mapNotNull { path ->
-                    val saved = repo.saveImageFromPath(existing.id, path).getOrNull()
-                    if (saved != null) {
-                        backupAndCleanupOriginal(repo, saved, path, imageOriginals[path])
-                        runCatching { File(path).delete() }
-                    }
-                    saved
-                }
-                val savedAudios = audioPaths.mapNotNull { path ->
-                    val saved = repo.saveAudioFromPath(existing.id, path).getOrNull()
-                    if (saved != null) runCatching { File(path).delete() }
-                    saved
-                }
-
-                val nextContent = composeUpdatedContent(
+                val itemTempFiles = mutableListOf<String>()
+                val (savedImgs, savedAudios) = saveItemMedia(
+                    repo = repo,
+                    noteId = existing.id,
+                    imagePaths = imagePaths,
+                    imageOriginals = imageOriginals,
+                    audioPaths = audioPaths,
+                    tempFilesOut = itemTempFiles
+                )
+                val nextContent = QuickNoteContentComposer.composeUpdatedContent(
                     existing = existing,
                     updateMode = updateMode,
                     textRaw = textRaw,
@@ -151,29 +161,32 @@ object QuickNoteIngestor {
                     savedAudios = savedAudios
                 )
                 val nextTitle = titleRaw.ifBlank { existing.title }
-                repo.updateNote(
+                val updateRes = repo.updateNote(
                     existing.id,
-                    SaveNoteRequest(
-                        title = nextTitle,
-                        content = nextContent,
-                        category = existing.category,
-                        kind = existing.kind
-                    )
+                    SaveNoteRequest(nextTitle, nextContent, existing.category, existing.kind)
                 )
-                ingestedAny = true
-                if (openEditor) {
-                    openResult = QuickNoteDrainResult(
-                        openNoteId = existing.id,
-                        isFreshDraft = false,
-                        didIngest = true
-                    )
+                if (updateRes.isSuccess) {
+                    if (item.id.isNotBlank()) processedIds.add(item.id)
+                    filesToDelete.addAll(itemTempFiles)
+                    ingestedAny = true
+                    processedCount++
+                    if (openEditor) {
+                        openResult = QuickNoteDrainResult(
+                            openNoteId = existing.id,
+                            isFreshDraft = false,
+                            didIngest = true
+                        )
+                    }
+                } else {
+                    failedCount++
+                    lastError = updateRes.exceptionOrNull()?.message ?: "更新原笔记失败"
                 }
                 continue
             }
 
-            // 空白全屏编辑时绝不提前写盘（彻底杜绝触发局域网同步自动补「未命名笔记」或退出闪现「无标题笔记」）
             val isCompletelyEmpty = titleRaw.isBlank() && textRaw.isBlank() && imagePaths.isEmpty() && audioPaths.isEmpty()
             if (isCompletelyEmpty) {
+                if (item.id.isNotBlank()) processedIds.add(item.id)
                 if (openEditor) {
                     openResult = QuickNoteDrainResult(
                         openNoteId = null,
@@ -184,7 +197,7 @@ object QuickNoteIngestor {
                 }
                 continue
             }
-            val kind = "plain"
+
             val title = when {
                 titleRaw.isNotBlank() -> titleRaw
                 audioPaths.isNotEmpty() && textRaw.isBlank() -> "语音速记 ${stampFmt.format(Date())}"
@@ -193,176 +206,134 @@ object QuickNoteIngestor {
                     ?: "速记 ${stampFmt.format(Date())}"
             }
 
-            val initialTextContent = if (kind == "plain") quickTextToPlainHtml(textRaw) else textRaw
-            val created = repo.createNote(
-                SaveNoteRequest(title = title, content = initialTextContent, category = "", kind = kind)
-            ).getOrNull() ?: continue
-            ingestedAny = true
+            val createRes = repo.createNote(
+                SaveNoteRequest(
+                    title = title,
+                    content = QuickNoteContentComposer.quickTextToPlainHtml(textRaw),
+                    category = "",
+                    kind = "plain"
+                )
+            )
+            if (createRes.isFailure) {
+                failedCount++
+                lastError = createRes.exceptionOrNull()?.message ?: "创建速记失败"
+                continue
+            }
+            val created = createRes.getOrThrow()
 
+            var commitOk = true
+            val itemTempFiles = mutableListOf<String>()
             if (imagePaths.isNotEmpty() || audioPaths.isNotEmpty()) {
-                val savedImgs = imagePaths.mapNotNull { path ->
-                    val saved = repo.saveImageFromPath(created.id, path).getOrNull()
-                    if (saved != null) {
-                        backupAndCleanupOriginal(repo, saved, path, imageOriginals[path])
-                        runCatching { File(path).delete() }
-                    }
-                    saved
-                }
-                val savedAudios = audioPaths.mapNotNull { path ->
-                    val saved = repo.saveAudioFromPath(created.id, path).getOrNull()
-                    if (saved != null) runCatching { File(path).delete() }
-                    saved
-                }
-                val fullBody = composeNewContentWithMedia(
+                val (savedImgs, savedAudios) = saveItemMedia(
+                    repo = repo,
+                    noteId = created.id,
+                    imagePaths = imagePaths,
+                    imageOriginals = imageOriginals,
+                    audioPaths = audioPaths,
+                    tempFilesOut = itemTempFiles
+                )
+                val fullBody = QuickNoteContentComposer.composeNewContentWithMedia(
                     isPlain = created.isPlain,
                     textRaw = textRaw,
                     savedImgs = savedImgs,
                     savedAudios = savedAudios
                 )
-                repo.updateNote(
+                val updateRes = repo.updateNote(
                     created.id,
                     SaveNoteRequest(title = title, content = fullBody, category = "", kind = created.kind)
                 )
+                if (updateRes.isFailure) {
+                    commitOk = false
+                    failedCount++
+                    lastError = updateRes.exceptionOrNull()?.message ?: "写入速记附件失败"
+                }
             }
-            if (openEditor) {
-                openResult = QuickNoteDrainResult(
-                    openNoteId = created.id,
-                    isFreshDraft = isCompletelyEmpty,
-                    didIngest = true
-                )
+
+            if (commitOk) {
+                if (item.id.isNotBlank()) processedIds.add(item.id)
+                filesToDelete.addAll(itemTempFiles)
+                ingestedAny = true
+                processedCount++
+                if (openEditor) {
+                    openResult = QuickNoteDrainResult(
+                        openNoteId = created.id,
+                        isFreshDraft = false,
+                        didIngest = true
+                    )
+                }
             }
         }
 
-        if (ingestedAny && !openResult.didIngest) {
-            openResult.copy(didIngest = true)
-        } else {
-            openResult
+        if (processedIds.isNotEmpty()) {
+            queueStore.removeProcessed(processedIds)
         }
-    }
+        for (path in filesToDelete) {
+            runCatching { File(path).delete() }
+        }
+        if (ingestedAny) {
+            repo.triggerSyncIfNeeded()
+        }
+
+        return openResult.copy(
+            didIngest = ingestedAny || openResult.didIngest,
+            processedCount = processedCount,
+            failedCount = failedCount,
+            missingTargetCount = missingTargetCount,
+            lastError = lastError
+        )
     }
 
-    private suspend fun backupAndCleanupOriginal(
-        repo: SujiRepository,
+    private suspend fun saveItemMedia(
+        repo: QuickNoteRepositoryAdapter,
+        noteId: String,
+        imagePaths: List<String>,
+        imageOriginals: Map<String, String>,
+        audioPaths: List<String>,
+        tempFilesOut: MutableList<String>
+    ): Pair<List<String>, List<String>> {
+        val savedImgs = mutableListOf<String>()
+        for (path in imagePaths) {
+            val saved = repo.saveImageFromPath(noteId, path).getOrNull()
+            if (saved != null) {
+                savedImgs.add(saved)
+                backupOriginalIfPresent(repo, saved, path, imageOriginals[path])?.let {
+                    tempFilesOut.add(it)
+                }
+                tempFilesOut.add(path)
+            }
+        }
+        val savedAudios = mutableListOf<String>()
+        for (path in audioPaths) {
+            val saved = repo.saveAudioFromPath(noteId, path).getOrNull()
+            if (saved != null) {
+                savedAudios.add(saved)
+                tempFilesOut.add(path)
+            }
+        }
+        return savedImgs to savedAudios
+    }
+
+    private fun isNoteNotFoundError(message: String): Boolean {
+        val lower = message.lowercase(Locale.ROOT)
+        return lower.contains("notenotfound") || lower.contains("was not found")
+    }
+
+    private suspend fun backupOriginalIfPresent(
+        repo: QuickNoteRepositoryAdapter,
         savedRef: String,
         editedPath: String,
         originalPath: String?
-    ) {
-        if (originalPath.isNullOrBlank() || originalPath == editedPath) return
+    ): String? {
+        if (originalPath.isNullOrBlank() || originalPath == editedPath) return null
         val origFile = File(originalPath)
-        if (!origFile.isFile) return
-        val bytes = runCatching { origFile.readBytes() }.getOrNull() ?: return
+        if (!origFile.isFile) return null
+        val bytes = runCatching { origFile.readBytes() }.getOrNull() ?: return null
         if (bytes.isNotEmpty()) {
             runCatching { repo.saveOriginalImage(AnnotatorSpec.backupKeyForImageRef(savedRef), bytes) }
         }
-        runCatching { origFile.delete() }
+        return originalPath
     }
 
-    /** 1:1 复刻 `floatingBubble.ts:406-417` `quickTextToPlainHtml`：严格 HTML 转义 + `<div>` 块级包裹。 */
-    fun quickTextToPlainHtml(text: String): String {
-        if (text.isBlank()) return ""
-        return text
-            .replace("\r\n", "\n")
-            .replace("\r", "\n")
-            .split("\n")
-            .joinToString("") { line ->
-                if (line.isEmpty()) "<div><br></div>"
-                else "<div>${PlainHtmlCodec.escapeHtml(line)}</div>"
-            }
-    }
-
-    private fun buildMediaSnippet(isPlain: Boolean, images: List<String>, audios: List<String>): String {
-        val parts = mutableListOf<String>()
-        for (img in images) {
-            val safe = PlainHtmlCodec.escapeAttr(img)
-            parts.add(if (isPlain) """<div><img src="$safe" alt="" /></div>""" else "![]($img)")
-        }
-        for (aud in audios) {
-            val safe = PlainHtmlCodec.escapeAttr(aud)
-            parts.add(if (isPlain) """<div><audio src="$safe" controls></audio></div>""" else """<audio src="$safe" controls></audio>""")
-        }
-        return parts.joinToString(if (isPlain) "" else "\n\n")
-    }
-
-    private fun composeNewContentWithMedia(
-        isPlain: Boolean,
-        textRaw: String,
-        savedImgs: List<String>,
-        savedAudios: List<String>
-    ): String {
-        val mediaSnippet = buildMediaSnippet(isPlain, savedImgs, savedAudios)
-        if (isPlain) {
-            val textHtml = quickTextToPlainHtml(textRaw)
-            return buildString {
-                // 1:1 v3.2.2：媒体在前、配文在后，末尾附空行方便继续编辑
-                if (mediaSnippet.isNotBlank()) append(mediaSnippet)
-                if (textHtml.isNotBlank()) {
-                    if (isNotEmpty()) append("<div><br></div>")
-                    append(textHtml)
-                }
-                if (isNotEmpty()) append("<div><br></div>")
-            }
-        }
-        return buildString {
-            if (mediaSnippet.isNotBlank()) append(mediaSnippet)
-            if (textRaw.isNotBlank()) {
-                if (isNotEmpty()) append("\n\n")
-                append(textRaw)
-            }
-        }
-    }
-
-    private fun composeUpdatedContent(
-        existing: Note,
-        updateMode: String,
-        textRaw: String,
-        savedImgs: List<String>,
-        savedAudios: List<String>
-    ): String {
-        val mediaSuffix = buildMediaSnippet(existing.isPlain, savedImgs, savedAudios)
-        if (existing.isPlain) {
-            val textHtml = quickTextToPlainHtml(textRaw)
-            return if (updateMode == "replace") {
-                buildString {
-                    if (mediaSuffix.isNotBlank()) append(mediaSuffix)
-                    if (textHtml.isNotBlank()) {
-                        if (isNotEmpty()) append("<div><br></div>")
-                        append(textHtml)
-                    }
-                }
-            } else {
-                buildString {
-                    append(existing.content)
-                    if (mediaSuffix.isNotBlank()) {
-                        if (isNotEmpty()) append("<div><br></div>")
-                        append(mediaSuffix)
-                    }
-                    if (textHtml.isNotBlank()) {
-                        if (isNotEmpty()) append("<div><br></div>")
-                        append(textHtml)
-                    }
-                }
-            }
-        }
-        return if (updateMode == "replace") {
-            buildString {
-                if (mediaSuffix.isNotBlank()) append(mediaSuffix)
-                if (textRaw.isNotBlank()) {
-                    if (isNotEmpty()) append("\n\n")
-                    append(textRaw)
-                }
-            }
-        } else {
-            buildString {
-                append(existing.content)
-                if (mediaSuffix.isNotBlank()) {
-                    if (isNotEmpty()) append("\n\n")
-                    append(mediaSuffix)
-                }
-                if (textRaw.isNotBlank()) {
-                    if (isNotEmpty()) append("\n\n")
-                    append(textRaw)
-                }
-            }
-        }
-    }
+    fun quickTextToPlainHtml(text: String): String =
+        QuickNoteContentComposer.quickTextToPlainHtml(text)
 }

@@ -192,8 +192,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun drainPendingQuickNotes() {
         QuickNoteIngestor.drainAsync(applicationContext) { result ->
-            runOnUiThread {
-                vm.onQuickNoteDrained(result)
+            if (result.didIngest || result.openNewDraft || !result.openNoteId.isNullOrBlank()) {
+                runOnUiThread {
+                    vm.onQuickNoteDrained(result)
+                }
             }
         }
     }
@@ -235,6 +237,19 @@ class MainActivity : AppCompatActivity() {
             val act = activeInstance?.get() ?: return false
             act.drainPendingQuickNotes()
             return true
+        }
+
+        @JvmStatic
+        fun onExternalQuickNoteDrained(result: com.suji.notes.core.QuickNoteDrainResult) {
+            if (!result.didIngest && !result.openNewDraft && result.openNoteId.isNullOrBlank()) return
+            val act = activeInstance?.get()
+            if (act != null) {
+                act.runOnUiThread {
+                    act.vm.onQuickNoteDrained(result)
+                }
+            } else {
+                QuickNoteIngestor.stashPendingOpen(result)
+            }
         }
     }
 }

@@ -34,6 +34,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewModelScope
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.design.PaperBackgroundLayer
@@ -109,6 +112,7 @@ fun NoteEditorScreen(
         onRegisterFlush { controller.flushBeforeExit() }
         onDispose { controller.flushBeforeExit() }
     }
+    EditorPauseFlushEffect(controller)
 
     val media = rememberEditorMediaActions(controller, vm, uiScope, ::clearAndDismiss)
     val activeSlash = if (controller.isPlain) flags.plainSlash?.second else flags.mdSlash
@@ -186,6 +190,20 @@ fun NoteEditorScreen(
                 if (id.isNotBlank()) { controller.markDeletedSkipFlush(); vm.noteActions.softDeleteNote(id); onCloseToHome() }
             }
         )
+    }
+}
+
+@Composable
+private fun EditorPauseFlushEffect(controller: EditorSessionController) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, controller) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                controller.flushOnPause()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 }
 
