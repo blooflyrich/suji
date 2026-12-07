@@ -269,6 +269,9 @@ object AnnotatorSpec {
         NormalizedPoint(max(a.x, b.x), max(a.y, b.y))
     )
 
+    fun computeTextSizePx(widthFraction: Float, scale: Float, minSide: Float): Float =
+        (max(widthFraction * minSide, 2f) * 3.8f * scale).coerceIn(minSide * 0.014f, minSide * 0.24f)
+
     /** 估算对象在归一化图片坐标系 `[0..1]` 下的外接包围盒，用于命中检测与选中调节框绘制。 */
     fun computeObjectBounds(obj: AnnotatorObject, imageW: Float, imageH: Float): NormalizedRect {
         val safeW = imageW.coerceAtLeast(1f)
@@ -284,13 +287,14 @@ object AnnotatorSpec {
             }
             AnnotatorTool.TEXT -> {
                 val c = obj.points.first()
-                val lines = obj.text.ifEmpty { " " }.split('\n')
-                val fontSizePx = (obj.widthFraction * minSide * 3.8f * obj.scale).coerceIn(minSide * 0.028f, minSide * 0.18f)
+                val lines = obj.text.trimEnd().ifEmpty { " " }.split('\n')
+                val fontSizePx = computeTextSizePx(obj.widthFraction, obj.scale, minSide)
                 val maxUnits = lines.maxOf { line ->
                     line.fold(0f) { acc, ch -> acc + if (ch.code > 127) 1f else 0.6f }
-                }.coerceAtLeast(1.2f)
-                val padX = if (obj.textBg) fontSizePx * 0.65f else fontSizePx * 0.25f
-                val padY = if (obj.textBg) fontSizePx * 0.42f else fontSizePx * 0.20f
+                }.coerceAtLeast(1f)
+                val strokeHalf = if (obj.textBg) max(1.2f, fontSizePx * 0.07f) * 0.5f else 0f
+                val padX = if (obj.textBg) fontSizePx * 0.56f + strokeHalf else fontSizePx * 0.24f
+                val padY = if (obj.textBg) fontSizePx * 0.34f + strokeHalf else fontSizePx * 0.18f
                 val halfW = (maxUnits * fontSizePx * 0.5f + padX) / safeW
                 val halfH = (lines.size * fontSizePx * 1.24f * 0.5f + padY) / safeH
                 NormalizedRect(c.x - halfW, c.y - halfH, c.x + halfW, c.y + halfH)
@@ -308,54 +312,45 @@ object AnnotatorSpec {
     }
 
     fun hitTestHandle(
-        obj: AnnotatorObject,
-        pt: NormalizedPoint,
-        imageW: Float,
-        imageH: Float,
-        radiusX: Float,
-        radiusY: Float
+        obj: AnnotatorObject, pt: NormalizedPoint, imageW: Float, imageH: Float,
+        radiusX: Float, radiusY: Float, padX: Float = 0f, padY: Float = 0f,
+        bounds: NormalizedRect = computeObjectBounds(obj, imageW, imageH)
     ): AnnotatorHandle {
         if (obj.tool == AnnotatorTool.ARROW && obj.points.size >= 2) {
             val s = obj.points.first(); val e = obj.points.last()
-            if (isNear(pt, s, radiusX, radiusY)) return AnnotatorHandle.ARROW_START
-            if (isNear(pt, e, radiusX, radiusY)) return AnnotatorHandle.ARROW_END
-            return AnnotatorHandle.NONE
+            return when {
+                isNear(pt, s, radiusX, radiusY) -> AnnotatorHandle.ARROW_START
+                isNear(pt, e, radiusX, radiusY) -> AnnotatorHandle.ARROW_END
+                else -> AnnotatorHandle.NONE
+            }
         }
         if (obj.tool == AnnotatorTool.BRUSH || obj.tool == AnnotatorTool.HIGHLIGHTER) return AnnotatorHandle.NONE
-        val b = computeObjectBounds(obj, imageW, imageH)
+        val l = bounds.left - padX; val r = bounds.right + padX
+        val t = bounds.top - padY; val b = bounds.bottom + padY
         return when {
-            isNear(pt, NormalizedPoint(b.left, b.top), radiusX, radiusY) -> AnnotatorHandle.TOP_LEFT
-            isNear(pt, NormalizedPoint(b.right, b.top), radiusX, radiusY) -> AnnotatorHandle.TOP_RIGHT
-            isNear(pt, NormalizedPoint(b.left, b.bottom), radiusX, radiusY) -> AnnotatorHandle.BOTTOM_LEFT
-            isNear(pt, NormalizedPoint(b.right, b.bottom), radiusX, radiusY) -> AnnotatorHandle.BOTTOM_RIGHT
+            isNear(pt, NormalizedPoint(l, t), radiusX, radiusY) -> AnnotatorHandle.TOP_LEFT
+            isNear(pt, NormalizedPoint(r, t), radiusX, radiusY) -> AnnotatorHandle.TOP_RIGHT
+            isNear(pt, NormalizedPoint(l, b), radiusX, radiusY) -> AnnotatorHandle.BOTTOM_LEFT
+            isNear(pt, NormalizedPoint(r, b), radiusX, radiusY) -> AnnotatorHandle.BOTTOM_RIGHT
             else -> AnnotatorHandle.NONE
         }
     }
 
     /** 从最顶层对象往下做宽松触控命中检测，保证文字/序号/箭头/框选/马赛克/画笔都极易点中拖动。 */
     fun hitTestObject(
-        objects: List<AnnotatorObject>,
-        pt: NormalizedPoint,
-        imageW: Float,
-        imageH: Float,
-        padNorm: Float = 0.032f
+        objects: List<AnnotatorObject>, pt: NormalizedPoint, imageW: Float, imageH: Float,
+        padNorm: Float = 0.032f,
+        boundsOf: (AnnotatorObject) -> NormalizedRect = { computeObjectBounds(it, imageW, imageH) }
     ): AnnotatorObject? {
         for (obj in objects.asReversed()) {
             val hit = when (obj.tool) {
-                AnnotatorTool.ARROW -> {
-                    if (obj.points.size < 2) false
-                    else pointToSegmentDist(pt, obj.points.first(), obj.points.last()) <= padNorm * 1.15f
-                }
-                AnnotatorTool.BRUSH, AnnotatorTool.HIGHLIGHTER -> {
+                AnnotatorTool.ARROW -> obj.points.size >= 2 &&
+                    pointToSegmentDist(pt, obj.points.first(), obj.points.last()) <= padNorm * 1.15f
+                AnnotatorTool.BRUSH, AnnotatorTool.HIGHLIGHTER ->
                     if (obj.points.size == 1) hypot((pt.x - obj.points[0].x).toDouble(), (pt.y - obj.points[0].y).toDouble()) <= padNorm
-                    else (1 until obj.points.size).any { i ->
-                        pointToSegmentDist(pt, obj.points[i - 1], obj.points[i]) <= padNorm * 1.1f
-                    }
-                }
+                    else (1 until obj.points.size).any { i -> pointToSegmentDist(pt, obj.points[i - 1], obj.points[i]) <= padNorm * 1.1f }
                 AnnotatorTool.RECT, AnnotatorTool.ELLIPSE, AnnotatorTool.MOSAIC,
-                AnnotatorTool.TEXT, AnnotatorTool.STEP -> {
-                    computeObjectBounds(obj, imageW, imageH).contains(pt.x, pt.y, pad = padNorm * 0.55f)
-                }
+                AnnotatorTool.TEXT, AnnotatorTool.STEP -> boundsOf(obj).contains(pt.x, pt.y, pad = padNorm * 0.55f)
                 AnnotatorTool.SELECT -> false
             }
             if (hit) return obj
@@ -369,19 +364,16 @@ object AnnotatorSpec {
         })
 
     fun resizeObject(
-        original: AnnotatorObject,
-        handle: AnnotatorHandle,
-        target: NormalizedPoint,
-        anchorBounds: NormalizedRect
+        original: AnnotatorObject, handle: AnnotatorHandle, target: NormalizedPoint, anchorBounds: NormalizedRect,
+        imageW: Float = 1f, imageH: Float = 1f, startPoint: NormalizedPoint? = null
     ): AnnotatorObject {
-        val tx = target.x.coerceIn(0f, 1f)
-        val ty = target.y.coerceIn(0f, 1f)
+        val tx = target.x.coerceIn(0f, 1f); val ty = target.y.coerceIn(0f, 1f)
         return when (original.tool) {
-            AnnotatorTool.ARROW -> {
-                if (original.points.size < 2) original
-                else if (handle == AnnotatorHandle.ARROW_START) original.copy(points = listOf(NormalizedPoint(tx, ty), original.points.last()))
-                else if (handle == AnnotatorHandle.ARROW_END) original.copy(points = listOf(original.points.first(), NormalizedPoint(tx, ty)))
-                else original
+            AnnotatorTool.ARROW -> when {
+                original.points.size < 2 -> original
+                handle == AnnotatorHandle.ARROW_START -> original.copy(points = listOf(NormalizedPoint(tx, ty), original.points.last()))
+                handle == AnnotatorHandle.ARROW_END -> original.copy(points = listOf(original.points.first(), NormalizedPoint(tx, ty)))
+                else -> original
             }
             AnnotatorTool.RECT, AnnotatorTool.ELLIPSE, AnnotatorTool.MOSAIC -> {
                 val (fx, fy) = when (handle) {
@@ -391,17 +383,19 @@ object AnnotatorSpec {
                     AnnotatorHandle.BOTTOM_RIGHT -> anchorBounds.left to anchorBounds.top
                     else -> return original
                 }
-                val l = min(fx, tx); var r = max(fx, tx)
-                val t = min(fy, ty); var b = max(fy, ty)
+                val l = min(fx, tx); var r = max(fx, tx); val t = min(fy, ty); var b = max(fy, ty)
                 if (r - l < 0.025f) r = (l + 0.025f).coerceAtMost(1f)
                 if (b - t < 0.025f) b = (t + 0.025f).coerceAtMost(1f)
                 original.copy(points = listOf(NormalizedPoint(l, t), NormalizedPoint(r, b)))
             }
             AnnotatorTool.TEXT, AnnotatorTool.STEP -> {
-                val baseDist = hypot((anchorBounds.width * 0.5f).toDouble(), (anchorBounds.height * 0.5f).toDouble()).toFloat().coerceAtLeast(0.02f)
-                val curDist = hypot((tx - anchorBounds.centerX).toDouble(), (ty - anchorBounds.centerY).toDouble()).toFloat().coerceAtLeast(0.01f)
-                val nextScale = (original.scale * (curDist / baseDist)).coerceIn(0.55f, 3.2f)
-                original.copy(scale = nextScale)
+                val sw = imageW.coerceAtLeast(1f); val sh = imageH.coerceAtLeast(1f)
+                val baseDx = ((startPoint?.x ?: (anchorBounds.centerX + anchorBounds.width * 0.5f)) - anchorBounds.centerX) * sw
+                val baseDy = ((startPoint?.y ?: (anchorBounds.centerY + anchorBounds.height * 0.5f)) - anchorBounds.centerY) * sh
+                val curDx = (target.x - anchorBounds.centerX) * sw; val curDy = (target.y - anchorBounds.centerY) * sh
+                val baseDist = hypot(baseDx.toDouble(), baseDy.toDouble()).toFloat().coerceAtLeast(if (sw > 1f || sh > 1f) 8f else 0.02f)
+                val curDist = hypot(curDx.toDouble(), curDy.toDouble()).toFloat().coerceAtLeast(if (sw > 1f || sh > 1f) 4f else 0.01f)
+                original.copy(scale = (original.scale * (curDist / baseDist)).coerceIn(0.45f, 3.5f))
             }
             else -> original
         }

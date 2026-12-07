@@ -25,6 +25,7 @@ class AnnotatorDrawScratch {
         strokeCap = Paint.Cap.ROUND
         strokeJoin = Paint.Join.ROUND
     }
+    val measurePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     val boldTypeface: Typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
     val path = Path()
     val rectF = RectF()
@@ -100,8 +101,7 @@ class AnnotatorDrawScratch {
         fitW: Float,
         fitH: Float
     ): Bitmap? {
-        val targetW = fitW.roundToInt().coerceIn(1, 2048)
-        val targetH = fitH.roundToInt().coerceIn(1, 2048)
+        val (targetW, targetH) = computeCommittedLayerSize(fitW, fitH)
         val baseHash = System.identityHashCode(baseBitmap)
         val existing = committedBitmap
         if (existing != null && !existing.isRecycled &&
@@ -199,4 +199,72 @@ internal fun drawCropMask(canvas: Canvas, fit: FitImageRect, c: NormalizedRect, 
     }
     lMark(cr.left, cr.top, 1f, 1f); lMark(cr.right, cr.top, -1f, 1f)
     lMark(cr.left, cr.bottom, 1f, -1f); lMark(cr.right, cr.bottom, -1f, -1f)
+}
+
+internal fun computeCommittedLayerSize(fitW: Float, fitH: Float, maxEdge: Int = 2048): Pair<Int, Int> {
+    val safeW = fitW.coerceAtLeast(1f)
+    val safeH = fitH.coerceAtLeast(1f)
+    val longest = max(safeW, safeH)
+    val ratio = if (longest > maxEdge.toFloat()) maxEdge.toFloat() / longest else 1f
+    return (safeW * ratio).roundToInt().coerceAtLeast(1) to (safeH * ratio).roundToInt().coerceAtLeast(1)
+}
+
+internal data class TextLayoutMetrics(
+    val lines: List<String>,
+    val textSize: Float,
+    val lineHeight: Float,
+    val maxLineWidth: Float,
+    val totalHeight: Float,
+    val padX: Float,
+    val padY: Float,
+    val strokeWidth: Float
+) {
+    val cardHalfW: Float get() = maxLineWidth * 0.5f + padX
+    val cardHalfH: Float get() = totalHeight * 0.5f + padY
+    val outerHalfW: Float get() = cardHalfW + strokeWidth * 0.5f
+    val outerHalfH: Float get() = cardHalfH + strokeWidth * 0.5f
+}
+
+internal fun measureTextLayout(
+    obj: AnnotatorObject,
+    minSide: Float,
+    paint: Paint,
+    scratch: AnnotatorDrawScratch? = null
+): TextLayoutMetrics? {
+    val lines = obj.text.trimEnd().split('\n').ifEmpty { return null }
+    if (lines.all { it.isBlank() }) return null
+    val textSize = AnnotatorSpec.computeTextSizePx(obj.widthFraction, obj.scale, minSide)
+    paint.typeface = scratch?.boldTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    paint.textSize = textSize
+    paint.textAlign = Paint.Align.CENTER
+    val lineH = textSize * 1.24f
+    val maxLineW = lines.maxOf { paint.measureText(it) }.coerceAtLeast(textSize)
+    val totalH = lines.size * lineH
+    val padX = if (obj.textBg) textSize * 0.56f else textSize * 0.24f
+    val padY = if (obj.textBg) textSize * 0.34f else textSize * 0.18f
+    val strokeW = if (obj.textBg) max(1.2f, textSize * 0.07f) else 0f
+    return TextLayoutMetrics(lines, textSize, lineH, maxLineW, totalH, padX, padY, strokeW)
+}
+
+internal fun measureAnnotatorObjectBounds(
+    obj: AnnotatorObject,
+    imageW: Float,
+    imageH: Float,
+    scratch: AnnotatorDrawScratch? = null
+): NormalizedRect {
+    if (obj.tool != AnnotatorTool.TEXT || obj.points.isEmpty()) {
+        return AnnotatorSpec.computeObjectBounds(obj, imageW, imageH)
+    }
+    val safeW = imageW.coerceAtLeast(1f)
+    val safeH = imageH.coerceAtLeast(1f)
+    val paint = scratch?.measurePaint ?: Paint(Paint.ANTI_ALIAS_FLAG)
+    val m = measureTextLayout(obj, min(safeW, safeH), paint, scratch)
+        ?: return AnnotatorSpec.computeObjectBounds(obj, safeW, safeH)
+    val c = obj.points.first()
+    return NormalizedRect(
+        c.x - m.outerHalfW / safeW,
+        c.y - m.outerHalfH / safeH,
+        c.x + m.outerHalfW / safeW,
+        c.y + m.outerHalfH / safeH
+    )
 }

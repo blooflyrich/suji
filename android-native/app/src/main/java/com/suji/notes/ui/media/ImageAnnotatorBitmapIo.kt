@@ -200,7 +200,7 @@ object AnnotatorBitmapIo {
                 val fm = paint.fontMetrics
                 canvas.drawText(obj.stepNumber.toString(), px, py - (fm.ascent + fm.descent) * 0.5f, paint)
             }
-            AnnotatorTool.TEXT -> drawTextObject(canvas, paint, obj, cx(obj.points.first().x), cy(obj.points.first().y), minSide, baseWidth, scratch)
+            AnnotatorTool.TEXT -> drawTextObject(canvas, paint, obj, cx(obj.points.first().x), cy(obj.points.first().y), minSide, scratch)
             AnnotatorTool.SELECT -> Unit
         }
     }
@@ -212,25 +212,17 @@ object AnnotatorBitmapIo {
         tx: Float,
         ty: Float,
         minSide: Float,
-        baseWidth: Float,
         scratch: AnnotatorDrawScratch?
     ) {
-        val lines = obj.text.trimEnd().split('\n').ifEmpty { return }
-        if (lines.all { it.isBlank() }) return
-        val textSize = (baseWidth * 3.8f * obj.scale).coerceIn(minSide * 0.028f, minSide * 0.18f)
-        paint.typeface = scratch?.boldTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        paint.textSize = textSize
-        paint.textAlign = Paint.Align.CENTER
-        val lineH = textSize * 1.24f
-        val maxLineW = lines.maxOf { paint.measureText(it) }.coerceAtLeast(textSize)
-        val totalH = lines.size * lineH
+        val m = measureTextLayout(obj, minSide, paint, scratch) ?: return
+        val textSize = m.textSize
+        val lineH = m.lineHeight
+        val totalH = m.totalHeight
         val isLightInk = AnnotatorSpec.isLightColor(obj.colorArgb)
 
         if (obj.textBg) {
-            val padX = textSize * 0.56f
-            val padY = textSize * 0.34f
             val rect = (scratch?.rectF ?: RectF()).apply {
-                set(tx - maxLineW * 0.5f - padX, ty - totalH * 0.5f - padY, tx + maxLineW * 0.5f + padX, ty + totalH * 0.5f + padY)
+                set(tx - m.cardHalfW, ty - m.cardHalfH, tx + m.cardHalfW, ty + m.cardHalfH)
             }
             val shadowRect = (scratch?.shadowRectF ?: RectF()).apply {
                 set(rect.left, rect.top + textSize * 0.08f, rect.right, rect.bottom + textSize * 0.12f)
@@ -242,14 +234,14 @@ object AnnotatorBitmapIo {
             paint.color = if (isLightInk) 0xD21A1C1A.toInt() else 0xEBFFFDF8.toInt()
             canvas.drawRoundRect(rect, corner, corner, paint)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = max(1.2f, textSize * 0.07f)
+            paint.strokeWidth = m.strokeWidth
             paint.color = obj.colorArgb
             canvas.drawRoundRect(rect, corner, corner, paint)
         }
 
         val fm = paint.fontMetrics
         val firstCenterY = ty - totalH * 0.5f + lineH * 0.5f
-        lines.forEachIndexed { idx, line ->
+        m.lines.forEachIndexed { idx, line ->
             val baseY = firstCenterY + idx * lineH - (fm.ascent + fm.descent) * 0.5f
             if (!obj.textBg) {
                 paint.style = Paint.Style.STROKE
@@ -352,7 +344,7 @@ object AnnotatorBitmapIo {
             drawKnob(left + e.x * w, top + e.y * h)
             return
         }
-        val b = AnnotatorSpec.computeObjectBounds(obj, w, h)
+        val b = measureAnnotatorObjectBounds(obj, w, h, scratch)
         val pad = handleRadiusPx * 0.45f
         val r = (scratch?.rectF ?: RectF()).apply {
             set(left + b.left * w - pad, top + b.top * h - pad, left + b.right * w + pad, top + b.bottom * h + pad)

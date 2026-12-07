@@ -11,6 +11,7 @@ import com.suji.notes.ui.media.AnnotatorTool
 import com.suji.notes.ui.media.AnnotatorToolOrder
 import com.suji.notes.ui.media.NormalizedPoint
 import com.suji.notes.ui.media.SujiMediaExporter
+import com.suji.notes.ui.media.computeCommittedLayerSize
 import com.suji.notes.ui.media.computeLightboxDismissProgress
 import com.suji.notes.ui.media.shouldLockLightboxDismissDrag
 import com.suji.notes.ui.poster.PosterBlock
@@ -219,6 +220,60 @@ class Stage4BMediaAndPosterTests {
             )
         )
         assertEquals(mapOf(AnnotatorTool.BRUSH to 4, AnnotatorTool.STEP to 2), parsed)
+    }
+
+    @Test
+    fun annotatorTextScalingPreservesRatioAndCommittedLayerScalesProportionally() {
+        // 1) 超高竖屏视口下离屏图层须等比缩放至 maxEdge=2048，绝不单边钳死拉变形
+        val (lw, lh) = computeCommittedLayerSize(1080f, 2400f)
+        assertEquals(922, lw)
+        assertEquals(2048, lh)
+        assertEquals(1080f / 2400f, lw.toFloat() / lh.toFloat(), 0.002f)
+        assertEquals(800 to 1200, computeCommittedLayerSize(800f, 1200f))
+
+        // 2) 细/中/粗三档预设在 scale=1.0 下均有清晰字号梯度（无 clamp 死区）
+        val thinPx = AnnotatorSpec.computeTextSizePx(AnnotatorSpec.WIDTH_PRESETS[0], 1f, 1000f)
+        val midPx = AnnotatorSpec.computeTextSizePx(AnnotatorSpec.WIDTH_PRESETS[1], 1f, 1000f)
+        val thickPx = AnnotatorSpec.computeTextSizePx(AnnotatorSpec.WIDTH_PRESETS[2], 1f, 1000f)
+        assertTrue(thinPx < midPx && midPx < thickPx)
+
+        // 3) 竖图 (1080x2400) 上从当前触点出发缩放文字：起点零跳变、双轴等距放大、外框宽高比不失真
+        val txt = AnnotatorObject(
+            id = "tx",
+            tool = AnnotatorTool.TEXT,
+            colorArgb = 0xFFD93829.toInt(),
+            widthFraction = AnnotatorSpec.WIDTH_PRESETS[1],
+            points = listOf(NormalizedPoint(0.5f, 0.5f)),
+            text = "素记测试卡片",
+            textBg = true
+        )
+        val imgW = 1080f; val imgH = 2400f
+        val baseBounds = AnnotatorSpec.computeObjectBounds(txt, imgW, imgH)
+        val startPt = NormalizedPoint(baseBounds.right + 0.01f, baseBounds.bottom + 0.01f)
+        val noJump = AnnotatorSpec.resizeObject(txt, AnnotatorHandle.BOTTOM_RIGHT, startPt, baseBounds, imgW, imgH, startPt)
+        assertEquals(1f, noJump.scale, 0.001f)
+
+        val doubledPt = NormalizedPoint(
+            baseBounds.centerX + (startPt.x - baseBounds.centerX) * 2f,
+            baseBounds.centerY + (startPt.y - baseBounds.centerY) * 2f
+        )
+        val grown = AnnotatorSpec.resizeObject(txt, AnnotatorHandle.BOTTOM_RIGHT, doubledPt, baseBounds, imgW, imgH, startPt)
+        assertEquals(2f, grown.scale, 0.01f)
+        val grownBounds = AnnotatorSpec.computeObjectBounds(grown, imgW, imgH)
+        val baseRatio = (baseBounds.width * imgW) / (baseBounds.height * imgH)
+        val grownRatio = (grownBounds.width * imgW) / (grownBounds.height * imgH)
+        assertEquals(baseRatio, grownRatio, 0.01f)
+
+        // 4) 带外框 padding 的角点命中检测精确匹配外虚线框角点
+        val padX = 0.02f; val padY = 0.01f
+        assertEquals(
+            AnnotatorHandle.BOTTOM_RIGHT,
+            AnnotatorSpec.hitTestHandle(
+                txt,
+                NormalizedPoint(baseBounds.right + padX, baseBounds.bottom + padY),
+                imgW, imgH, 0.03f, 0.03f, padX, padY, baseBounds
+            )
+        )
     }
 
     @Test

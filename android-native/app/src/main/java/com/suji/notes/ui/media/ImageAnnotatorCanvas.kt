@@ -95,7 +95,9 @@ internal fun ImageAnnotatorCanvas(
             boxSize = boxSize, fit = fitRect, objects = objects, selectedId = selectedId,
             tool = activeTool, colorArgb = activeColorArgb, widthFrac = activeWidthFraction,
             cropActive = cropActive, readCropRect = readCropRect, readViewport = readViewport,
+            handleRadiusPx = handleRadiusPx,
             handleHitPx = with(density) { 26.dp.toPx() },
+            scratch = scratch,
             onViewport = onViewportChange, onSelect = onSelectObject,
             onCommitObjects = onCommitObjects, onAddNew = onAddNewObject,
             onCropChange = onCropRectChange, onTextEdit = onRequestTextEdit,
@@ -183,7 +185,9 @@ private class CanvasGestureSnapshot(
     val cropActive: Boolean,
     val readCropRect: () -> NormalizedRect,
     val readViewport: () -> ViewportTransform,
+    val handleRadiusPx: Float,
     val handleHitPx: Float,
+    val scratch: AnnotatorDrawScratch,
     val onViewport: (ViewportTransform) -> Unit,
     val onSelect: (String?) -> Unit,
     val onCommitObjects: (List<AnnotatorObject>, String?) -> Unit,
@@ -233,12 +237,20 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
             else mode = DragKind.PAN_IMAGE
         } else if (s0.tool == AnnotatorTool.SELECT) {
             val sel = s0.objects.firstOrNull { it.id == s0.selectedId }
-            val hHit = sel?.let { AnnotatorSpec.hitTestHandle(it, startNorm, s0.fit.width, s0.fit.height, hRadX, hRadY) } ?: AnnotatorHandle.NONE
-            if (sel != null && hHit != AnnotatorHandle.NONE) {
+            val invHandle = (s0.handleRadiusPx / vp0.scale.coerceAtLeast(1f)).coerceAtLeast(5f)
+            val selPadX = (invHandle * 0.45f) / s0.fit.width.coerceAtLeast(1f)
+            val selPadY = (invHandle * 0.45f) / s0.fit.height.coerceAtLeast(1f)
+            val selBounds = sel?.let { measureAnnotatorObjectBounds(it, s0.fit.width, s0.fit.height, s0.scratch) }
+            val hHit = if (sel != null && selBounds != null) {
+                AnnotatorSpec.hitTestHandle(sel, startNorm, s0.fit.width, s0.fit.height, hRadX, hRadY, selPadX, selPadY, selBounds)
+            } else AnnotatorHandle.NONE
+            if (sel != null && selBounds != null && hHit != AnnotatorHandle.NONE) {
                 mode = DragKind.RESIZE_OBJECT; targetObj = sel; activeHandle = hHit
-                anchorBounds = AnnotatorSpec.computeObjectBounds(sel, s0.fit.width, s0.fit.height)
+                anchorBounds = selBounds
             } else {
-                val hitObj = AnnotatorSpec.hitTestObject(s0.objects, startNorm, s0.fit.width, s0.fit.height, max(hRadX, hRadY) * 0.9f)
+                val hitObj = AnnotatorSpec.hitTestObject(
+                    s0.objects, startNorm, s0.fit.width, s0.fit.height, max(hRadX, hRadY) * 0.9f
+                ) { measureAnnotatorObjectBounds(it, s0.fit.width, s0.fit.height, s0.scratch) }
                 if (hitObj != null) {
                     mode = DragKind.MOVE_OBJECT; targetObj = hitObj; s0.onSelect(hitObj.id)
                 } else {
@@ -308,7 +320,8 @@ private suspend fun PointerInputScope.handleAnnotatorGestures(read: () -> Canvas
                     currentLive = updated; s0.onLiveOverride(updated)
                 }
                 DragKind.RESIZE_OBJECT -> targetObj?.let { orig ->
-                    val updated = AnnotatorSpec.resizeObject(orig, activeHandle, clampedCur, anchorBounds)
+                    val targetPt = if (orig.tool == AnnotatorTool.TEXT || orig.tool == AnnotatorTool.STEP) curNorm else clampedCur
+                    val updated = AnnotatorSpec.resizeObject(orig, activeHandle, targetPt, anchorBounds, s0.fit.width, s0.fit.height, startNorm)
                     currentLive = updated; s0.onLiveOverride(updated)
                 }
                 DragKind.DRAW_OBJECT -> {
