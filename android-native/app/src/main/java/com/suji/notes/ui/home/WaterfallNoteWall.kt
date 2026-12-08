@@ -1,7 +1,6 @@
 package com.suji.notes.ui.home
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -13,7 +12,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -69,6 +67,8 @@ import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.NoteSearchHit
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
+import com.suji.notes.ui.design.rememberSujiHaptics
+import com.suji.notes.ui.design.sujiPressScale
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
@@ -210,9 +210,7 @@ private fun WaterfallNoteCard(
     }
 
     val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val scale by animateFloatAsState(if (pressed) 0.975f else 1f, tween(110), label = "cardPress")
-    val cardModifier = modifier.fillMaxWidth().graphicsLayer { scaleX = scale; scaleY = scale }
+    val cardModifier = modifier.fillMaxWidth().sujiPressScale(interaction, pressedScale = 0.972f)
 
     val cardInner: @Composable () -> Unit = {
         Column(
@@ -324,6 +322,7 @@ private fun WaterfallCardBody(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val haptics = rememberSujiHaptics()
     val untitled = sujiString(R.string.tr_common_untitled_note)
     val blankLabel = sujiString(R.string.tr_common_blank_note)
     val titleText = remember(note.title, note.preview, note.privacy, untitled) {
@@ -360,7 +359,10 @@ private fun WaterfallCardBody(
             )
             if (note.pinned) {
                 Box(
-                    modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)).clickable(onClick = onTogglePin),
+                    modifier = Modifier.size(18.dp).clip(RoundedCornerShape(5.dp)).clickable {
+                        haptics.confirm()
+                        onTogglePin()
+                    },
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Rounded.PushPin, "取消置顶", tint = colors.accent, modifier = Modifier.size(11.dp).rotate(25f))
@@ -395,7 +397,7 @@ private fun WaterfallCardBody(
                         tag = tag,
                         active = matched,
                         compact = true,
-                        onClick = { onTagClick(tag) },
+                        onClick = { haptics.tick(); onTagClick(tag) },
                         modifier = Modifier.widthIn(max = 72.dp)
                     )
                 }

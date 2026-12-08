@@ -39,6 +39,7 @@ import com.suji.notes.ui.design.SujiIconSlot
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSegmentedBar
 import com.suji.notes.ui.design.SujiSingleLineInput
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
@@ -53,6 +54,7 @@ internal fun TagDrawerHeader(
     onClose: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
             Text(sujiString(R.string.tr_tags_panel_title), fontSize = 14.5.sp, fontWeight = FontWeight.SemiBold, color = colors.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -69,6 +71,7 @@ internal fun TagDrawerHeader(
 @Composable
 internal fun TagDrawerSelectedBar(selectedCount: Int, matchedNoteCount: Int, onClear: () -> Unit, onDone: () -> Unit) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     Row(
         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(11.dp)).background(colors.accentMist.copy(alpha = 0.58f)).padding(horizontal = 10.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -88,6 +91,7 @@ internal fun TagDrawerSearchAndSort(
     onSortModeChange: (TagSortMode) -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier
@@ -144,6 +148,7 @@ internal fun TagDrawerBodyContent(
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     val selectedLower = remember(selectedTags) { selectedTags.map { it.lowercase() }.toSet() }
     val pinnedLower = remember(pinnedTags) { pinnedTags.map { it.lowercase() }.toSet() }
     val scopedPinned = remember(stats, pinnedTags) { TagOrganizerEngine.resolveScopedPinnedStats(stats, pinnedTags) }
@@ -157,6 +162,7 @@ internal fun TagDrawerBodyContent(
         else emptyList()
     }
     val handleTap: (String) -> Unit = { tag ->
+        haptics.tick()
         if (manageMode) onOpenTagActions(tag)
         else {
             onToggleTag(tag)
@@ -240,6 +246,7 @@ private fun TagDrawerPinnedSection(
     onUnpin: (String) -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text("${sujiString(R.string.tr_tags_pinned_section)} · ${scopedPinned.size}", fontFamily = FontFamily.Monospace, fontSize = 10.5.sp, color = colors.inkGhost)
         if (manageMode) {
@@ -291,6 +298,7 @@ private fun TagDrawerHierarchyContent(
     onLongPressTag: (String) -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     val familyGroups = remember(groups) { groups.filter { it.children.isNotEmpty() } }
     val standaloneTags = remember(groups) { groups.mapNotNull { g -> if (g.children.isEmpty()) g.rootStat else null } }
 

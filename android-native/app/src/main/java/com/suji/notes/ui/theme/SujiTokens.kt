@@ -1,6 +1,8 @@
 package com.suji.notes.ui.theme
 
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
 /**
@@ -38,6 +40,10 @@ object SujiTokens {
     val EaseOut = CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
     /** 宣纸柔和阻尼缓出曲线（起势轻快、尾段绵长丝滑，用于笔记展开与呼吸 reveal） */
     val EaseSilky = CubicBezierEasing(0.16f, 1f, 0.30f, 1f)
+    val SpringSwitch = spring<Dp>(dampingRatio = 0.78f, stiffness = 520f)
+    val SpringCardRelease = spring<Float>(dampingRatio = 0.72f, stiffness = 480f)
+    val SpringCheckBounce = spring<Float>(dampingRatio = 0.58f, stiffness = 540f)
+    val SpringPinRotate = spring<Float>(dampingRatio = 0.62f, stiffness = 460f)
     const val RouteAnimDurationMs = 230
     const val EditorCloseDurationMs = 230
     const val SwipeCloseDurationMs = 185

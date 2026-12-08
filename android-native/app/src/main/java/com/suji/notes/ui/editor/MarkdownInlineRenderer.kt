@@ -18,7 +18,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lightbulb
 import androidx.compose.material.icons.rounded.PriorityHigh
@@ -375,27 +374,12 @@ fun MarkdownListEntryView(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (entry.isTask) {
-                val boxShape = RoundedCornerShape(5.dp)
-                val checkedBg = colors.accent.copy(alpha = 0.72f)
-                // 按首行真实行高垂直居中，无论字号与字体如何切换，复选框始终与第一行文字中心齐平
-                Box(
-                    modifier = Modifier.height(firstLineHeightDp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(16.dp)
-                            .clip(boxShape)
-                            .background(if (doneTask) checkedBg else Color.Transparent)
-                            .border(1.3.dp, if (doneTask) checkedBg else colors.inkGhost, boxShape)
-                            .clickable { if (entry.taskOrdinal >= 0) onToggleTask(entry.taskOrdinal) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (doneTask) {
-                            Icon(Icons.Rounded.Check, null, tint = colors.onAccent, modifier = Modifier.size(11.dp))
-                        }
-                    }
-                }
+                MarkdownTaskCheckbox(
+                    taskOrdinal = entry.taskOrdinal,
+                    checked = doneTask,
+                    rowHeight = firstLineHeightDp,
+                    onToggle = { onToggleTask(entry.taskOrdinal) }
+                )
             } else {
                 Box(
                     modifier = Modifier.height(firstLineHeightDp).widthIn(min = 14.dp),

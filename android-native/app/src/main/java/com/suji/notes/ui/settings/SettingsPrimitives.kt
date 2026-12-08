@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.sp
 import com.suji.notes.ui.design.LocalSujiClickGuard
 import com.suji.notes.ui.design.SujiCompactSwitch
 import com.suji.notes.ui.design.SujiPill
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
@@ -186,6 +187,7 @@ fun SettingsToggleRow(
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
     val clickGuard = LocalSujiClickGuard.current
+    val haptics = rememberSujiHaptics()
     val shape = RoundedCornerShape(11.dp)
 
     Column(
@@ -215,7 +217,12 @@ fun SettingsToggleRow(
                         indication = null,
                         enabled = enabled,
                         role = Role.Switch
-                    ) { if (!clickGuard()) onCheckedChange(!checked) }
+                    ) {
+                        if (!clickGuard()) {
+                            haptics.tick()
+                            onCheckedChange(!checked)
+                        }
+                    }
                     .padding(horizontal = 5.dp),
                 contentAlignment = Alignment.Center
             ) {

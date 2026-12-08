@@ -65,6 +65,7 @@ import com.suji.notes.R
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
@@ -300,6 +301,7 @@ private fun FocusedGlassActionMenu(
     onDeleteNote: (String) -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     val dividerColor = colors.paperDeep.copy(alpha = 0.28f)
     val bandColor = colors.paperDeep.copy(alpha = if (colors.isDark) 0.30f else 0.22f)
 
@@ -337,7 +339,7 @@ private fun FocusedGlassActionMenu(
                     label = if (note.pinned) "取消置顶" else "置顶笔记",
                     active = note.pinned,
                     iconRotation = 25f,
-                    onClick = { onDismiss(); onTogglePin(note.id) }
+                    onClick = { haptics.confirm(); onDismiss(); onTogglePin(note.id) }
                 )
                 HorizontalDivider(color = dividerColor, thickness = 0.55.dp, modifier = Modifier.padding(horizontal = 15.dp))
                 ContextMenuRow(Icons.AutoMirrored.Rounded.Label, "管理印签", onClick = { onDismiss(); onOpenTags(note) })
@@ -350,7 +352,12 @@ private fun FocusedGlassActionMenu(
             }
             Box(Modifier.fillMaxWidth().height(4.5.dp).background(bandColor))
             Column(modifier = Modifier.padding(vertical = 3.dp)) {
-                ContextMenuRow(Icons.Rounded.DeleteOutline, "移入回收站", tintOverride = colors.danger, onClick = { onDismiss(); onDeleteNote(note.id) })
+                ContextMenuRow(
+                    icon = Icons.Rounded.DeleteOutline,
+                    label = "移入回收站",
+                    tintOverride = colors.danger,
+                    onClick = { haptics.destructive(); onDismiss(); onDeleteNote(note.id) }
+                )
             }
         }
     }

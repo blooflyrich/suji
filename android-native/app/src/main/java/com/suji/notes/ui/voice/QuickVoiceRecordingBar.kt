@@ -70,6 +70,7 @@ import androidx.core.content.ContextCompat
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.editor.EditorAudioCoordinator
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.state.VoiceRecordMode
@@ -153,6 +154,7 @@ private fun ActiveVoiceRecordingPill(
     onToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val haptics = rememberSujiHaptics()
     val scope = rememberCoroutineScope()
     val recorder = remember { SujiAudioRecorder(context) }
 
@@ -173,11 +175,8 @@ private fun ActiveVoiceRecordingPill(
         EditorAudioCoordinator.stopAny()
         scope.launch {
             withContext(Dispatchers.IO) { recorder.start() }
-                .onSuccess { started = true }
-                .onFailure {
-                    onToast("$startFailedMsg：${it.message.orEmpty()}")
-                    onDismiss()
-                }
+                .onSuccess { started = true; haptics.confirm() }
+                .onFailure { onToast("$startFailedMsg：${it.message.orEmpty()}"); onDismiss() }
         }
     }
 
@@ -217,13 +216,12 @@ private fun ActiveVoiceRecordingPill(
     fun handleCancel(fromBackKey: Boolean) {
         if (isSaving) return
         if (VoiceNoteFormatter.shouldRequireDoubleTapCancel(recorder.elapsedMs) && !confirmCancelArmed) {
-            confirmCancelArmed = true
+            confirmCancelArmed = true; haptics.tick()
             if (fromBackKey) onToast(confirmBackMsg)
             return
         }
         CoroutineScope(Dispatchers.IO).launch { recorder.cancelAndCleanup() }
-        onToast(cancelledMsg)
-        onDismiss()
+        onToast(cancelledMsg); onDismiss()
     }
 
     fun handleFinish() {
@@ -233,16 +231,12 @@ private fun ActiveVoiceRecordingPill(
             val result = withContext(Dispatchers.IO) { recorder.stopAndGetFile() }
             if (result == null || VoiceNoteFormatter.isTooShort(result.second)) {
                 runCatching { result?.first?.delete() }
-                onToast(tooShortMsg)
-                onDismiss()
-                return@launch
+                onToast(tooShortMsg); onDismiss(); return@launch
             }
             try {
-                onCommitAudioFile(result.first)
+                onCommitAudioFile(result.first); haptics.confirm()
             } finally {
-                runCatching { result.first.delete() }
-                isSaving = false
-                onDismiss()
+                runCatching { result.first.delete() }; isSaving = false; onDismiss()
             }
         }
     }

@@ -49,6 +49,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -223,11 +224,12 @@ fun SujiCompactSwitch(
         animationSpec = tween(160, easing = SujiTokens.EaseOut),
         label = "sujiSwitchTrack"
     )
-    val thumbOffset by animateDpAsState(
+    val thumbOffsetState = animateDpAsState(
         targetValue = if (checked) SujiTokens.SwitchTrackWidth - SujiTokens.SwitchThumbSize - 2.dp else 2.dp,
-        animationSpec = tween(160, easing = SujiTokens.EaseOut),
+        animationSpec = SujiTokens.SpringSwitch,
         label = "sujiSwitchThumb"
     )
+    val haptics = rememberSujiHaptics()
     val interaction = remember { MutableInteractionSource() }
     val clickGuard = LocalSujiClickGuard.current
     Box(
@@ -237,13 +239,16 @@ fun SujiCompactSwitch(
             .clip(CircleShape)
             .background(trackColor)
             .clickable(interactionSource = interaction, indication = null, enabled = enabled, role = Role.Switch) {
-                if (!clickGuard()) onCheckedChange(!checked)
+                if (!clickGuard()) {
+                    haptics.tick()
+                    onCheckedChange(!checked)
+                }
             },
         contentAlignment = Alignment.CenterStart
     ) {
         Box(
             modifier = Modifier
-                .offset(x = thumbOffset)
+                .offset { IntOffset(thumbOffsetState.value.roundToPx(), 0) }
                 .size(SujiTokens.SwitchThumbSize)
                 .shadow(2.dp, CircleShape, spotColor = Color.Black.copy(alpha = 0.22f))
                 .clip(CircleShape)
@@ -279,15 +284,16 @@ fun SujiSegmentedBar(
             .padding(2.dp)
     ) {
         val segWidth = maxWidth / options.size
-        val indicatorX by animateDpAsState(
+        val indicatorXState = animateDpAsState(
             targetValue = segWidth * selectedIndex,
-            animationSpec = tween(180, easing = SujiTokens.EaseOut),
+            animationSpec = SujiTokens.SpringSwitch,
             label = "sujiSegX"
         )
+        val haptics = rememberSujiHaptics()
 
         Box(
             modifier = Modifier
-                .offset(x = indicatorX)
+                .offset { IntOffset(indicatorXState.value.roundToPx(), 0) }
                 .width(segWidth)
                 .fillMaxHeight()
                 .shadow(1.5.dp, pillShape, spotColor = colors.ink.copy(alpha = 0.10f))
@@ -305,7 +311,10 @@ fun SujiSegmentedBar(
                         .fillMaxHeight()
                         .clip(pillShape)
                         .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, role = Role.Tab) {
-                            if (!clickGuard()) onSelect(id)
+                            if (!clickGuard()) {
+                                if (!isSelected) haptics.tick()
+                                onSelect(id)
+                            }
                         }
                         .padding(horizontal = 4.dp),
                     contentAlignment = Alignment.Center

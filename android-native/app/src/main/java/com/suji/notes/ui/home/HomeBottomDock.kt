@@ -6,6 +6,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -73,6 +74,8 @@ import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.design.SujiIconSlot
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiSingleLineInput
+import com.suji.notes.ui.design.rememberSujiHaptics
+import com.suji.notes.ui.design.sujiPressScale
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
@@ -173,17 +176,18 @@ fun HomeBottomDock(
                     modifier = Modifier.weight(1f)
                 )
 
+                val micInteraction = remember { MutableInteractionSource() }
                 SujiGlassSurface(
                     hazeState = dockHaze,
                     shape = CircleShape,
                     enablePrism = false,
                     elevation = 7.dp,
-                    modifier = Modifier.size(SujiTokens.DockHeight)
+                    modifier = Modifier.size(SujiTokens.DockHeight).sujiPressScale(micInteraction, 0.93f)
                 ) {
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable(role = Role.Button) { clearSearchFocus(); onQuickVoice() },
+                        modifier = Modifier.fillMaxSize().clickable(micInteraction, LocalIndication.current, role = Role.Button) {
+                            clearSearchFocus(); onQuickVoice()
+                        },
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(Icons.Rounded.Mic, "快速语音速记", tint = colors.accent, modifier = Modifier.size(20.dp))
@@ -340,24 +344,31 @@ private fun BottomDockCreateSplitButton(
     onToggleMenu: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     val fabShape = RoundedCornerShape(24.dp)
+    val splitInteraction = remember { MutableInteractionSource() }
     Row(
         modifier = Modifier
             .height(SujiTokens.DockHeight)
+            .sujiPressScale(splitInteraction, 0.95f)
             .clip(fabShape)
             .background(Brush.linearGradient(listOf(colors.accentLight, colors.accent)))
             .border(0.75.dp, Color.White.copy(alpha = 0.26f), fabShape),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(
-            modifier = Modifier.fillMaxHeight().clickable(role = Role.Button, onClick = onCreateDefault).padding(start = 13.dp, end = 9.dp),
+            modifier = Modifier
+                .fillMaxHeight()
+                .clickable(splitInteraction, LocalIndication.current, role = Role.Button) { haptics.tick(); onCreateDefault() }
+                .padding(start = 13.dp, end = 9.dp),
             contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.Add, sujiString(R.string.tr_main_sidebar_new_note), tint = colors.onAccent, modifier = Modifier.size(21.dp))
-        }
+        ) { Icon(Icons.Rounded.Add, sujiString(R.string.tr_main_sidebar_new_note), tint = colors.onAccent, modifier = Modifier.size(21.dp)) }
         Box(Modifier.width(0.8.dp).height(20.dp).background(colors.onAccent.copy(alpha = 0.28f)))
         Box(
-            modifier = Modifier.fillMaxHeight().clickable(role = Role.Button, onClick = onToggleMenu).padding(start = 6.dp, end = 9.dp),
+            modifier = Modifier
+                .fillMaxHeight()
+                .clickable(splitInteraction, LocalIndication.current, role = Role.Button) { haptics.tick(); onToggleMenu() }
+                .padding(start = 6.dp, end = 9.dp),
             contentAlignment = Alignment.Center
         ) {
             Icon(
@@ -380,13 +391,7 @@ private fun CreateNotePopupMenu(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
-    SujiGlassSurface(
-        hazeState = dockHaze,
-        shape = RoundedCornerShape(18.dp),
-        enablePrism = false,
-        elevation = 10.dp,
-        modifier = Modifier.width(232.dp)
-    ) {
+    SujiGlassSurface(modifier = Modifier.width(232.dp), hazeState = dockHaze, shape = RoundedCornerShape(18.dp), enablePrism = false, elevation = 10.dp) {
         Column(modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
             CreateNoteMenuItem("Markdown 笔记", "源码与实时预览，支持公式/代码", defaultNoteKind != "plain", onCreateMarkdown)
             HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.6.dp)
@@ -398,50 +403,24 @@ private fun CreateNotePopupMenu(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Icon(Icons.Rounded.FileDownload, null, tint = colors.inkFaint, modifier = Modifier.size(15.dp))
-                Text(
-                    text = sujiString(R.string.tr_main_sidebar_import_markdown),
-                    style = sujiTightTextStyle(fontFamily, 12.5.sp, 16.sp, colors.inkSoft),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                Text(sujiString(R.string.tr_main_sidebar_import_markdown), style = sujiTightTextStyle(fontFamily, 12.5.sp, 16.sp, colors.inkSoft), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }
 }
 
 @Composable
-private fun CreateNoteMenuItem(
-    title: String,
-    subtitle: String,
-    isDefault: Boolean,
-    onClick: () -> Unit
-) {
+private fun CreateNoteMenuItem(title: String, subtitle: String, isDefault: Boolean, onClick: () -> Unit) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
     Column(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = 14.dp, vertical = 10.5.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = title,
-                style = sujiTightTextStyle(fontFamily, 13.sp, 17.sp, colors.ink, FontWeight.SemiBold),
-                maxLines = 1,
-                softWrap = false,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = sujiTightTextStyle(fontFamily, 13.sp, 17.sp, colors.ink, FontWeight.SemiBold), maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
             if (isDefault) SujiPill(text = sujiString(R.string.tr_common_default), height = 18.dp, tinted = true)
         }
-        Text(
-            text = subtitle,
-            style = sujiTightTextStyle(fontFamily, 10.5.sp, 14.sp, colors.inkGhost),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Text(subtitle, style = sujiTightTextStyle(fontFamily, 10.5.sp, 14.sp, colors.inkGhost), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }

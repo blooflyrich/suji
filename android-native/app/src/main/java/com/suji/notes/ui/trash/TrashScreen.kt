@@ -47,6 +47,7 @@ import com.suji.notes.ui.design.PaperBackgroundLayer
 import com.suji.notes.ui.design.SujiIconSlot
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiTopBar
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.home.NoteDisplayUtils
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
@@ -97,6 +98,7 @@ fun TrashScreen(
     onBack: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     val scope = rememberCoroutineScope()
 
     var items by remember { mutableStateOf<List<NoteMetadata>>(emptyList()) }
@@ -185,11 +187,13 @@ fun TrashScreen(
                 },
                 onDismissConfirm = { confirmMode = TrashConfirmMode.NONE },
                 onConfirmEmptyAll = {
+                    haptics.destructive()
                     val onlyVisible = TrashPrivacyFilter.shouldPurgeOnlyVisible(rawCount, items.size, vaultOpen)
                     val targetIds = items.map { it.id }
                     runBatch({ "已彻底清空 $it 篇笔记" }) { if (onlyVisible) repo.purgeNotesBatch(targetIds) else repo.emptyTrash() }
                 },
                 onBatchRestore = {
+                    haptics.confirm()
                     val ids = selectedIds.toList()
                     runBatch({ "已恢复 $it 篇笔记" }) { repo.restoreNotesBatch(ids) }
                 },
@@ -197,6 +201,7 @@ fun TrashScreen(
                     confirmMode = if (confirmMode == TrashConfirmMode.BATCH_PURGE) TrashConfirmMode.NONE else TrashConfirmMode.BATCH_PURGE
                 },
                 onConfirmBatchPurge = {
+                    haptics.destructive()
                     val ids = selectedIds.toList()
                     runBatch({ "已彻底删除 $it 篇笔记" }) { repo.purgeNotesBatch(ids) }
                 }
@@ -217,10 +222,10 @@ fun TrashScreen(
                 busyId = busyId,
                 batchBusy = batchBusy,
                 onToggleSelect = { id -> selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id },
-                onRestore = { id -> runSingle(id, "已恢复笔记") { repo.restoreNote(id) } },
+                onRestore = { id -> haptics.confirm(); runSingle(id, "已恢复笔记") { repo.restoreNote(id) } },
                 onRequestPurge = { id -> confirmPurgeId = id },
                 onCancelPurge = { confirmPurgeId = null },
-                onConfirmPurge = { id -> runSingle(id, "已彻底删除") { repo.purgeNote(id) } },
+                onConfirmPurge = { id -> haptics.destructive(); runSingle(id, "已彻底删除") { repo.purgeNote(id) } },
                 modifier = Modifier.weight(1f).fillMaxWidth()
             )
         }

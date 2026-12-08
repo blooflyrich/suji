@@ -52,6 +52,7 @@ import com.suji.notes.core.ListLayoutMode
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiIconSlot
 import com.suji.notes.ui.design.SujiSingleLineInput
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
@@ -79,6 +80,7 @@ fun HomeSubHeaderBar(
     onCommitNewCategory: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
 
     Column(modifier = Modifier.fillMaxWidth()) {
         if (!inVaultView && selectedCategory.isNotBlank()) {
@@ -131,7 +133,7 @@ fun HomeSubHeaderBar(
                         Icons.Rounded.Dashboard
                     },
                     contentDescription = if (listLayout == ListLayoutMode.WATERFALL) "切换为目录树清单" else "切换为双列图文卡片墙",
-                    onClick = onToggleLayout,
+                    onClick = { haptics.tick(); onToggleLayout() },
                     slotWidth = 28.dp,
                     slotHeight = 28.dp,
                     iconSize = 15.dp,
@@ -288,6 +290,7 @@ fun TagFilterRibbon(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val haptics = rememberSujiHaptics()
     if (stats.isEmpty()) {
         if (!isWaterfall) return
         Row(
@@ -351,7 +354,7 @@ fun TagFilterRibbon(
                             .then(
                                 if (hasFilter) Modifier.border(0.7.dp, colors.paperDeep.copy(alpha = 0.65f), pillShape) else Modifier
                             )
-                            .clickable(onClick = onClearTags)
+                            .clickable { if (hasFilter) haptics.tick(); onClearTags() }
                             .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -388,7 +391,7 @@ fun TagFilterRibbon(
                         count = count,
                         active = selectedLower.contains(tag.lowercase()),
                         pinned = pinnedLower.contains(tag.lowercase()),
-                        onClick = { onToggleTag(tag) },
+                        onClick = { haptics.tick(); onToggleTag(tag) },
                         onLongClick = { onLongPressTag(tag) }
                     )
                 }

@@ -7,9 +7,11 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
@@ -46,6 +48,7 @@ import com.suji.notes.core.NoteMetadata
 import com.suji.notes.core.NoteSearchHit
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
+import com.suji.notes.ui.design.sujiPressScale
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
@@ -298,12 +301,15 @@ private fun NoteListRowCard(
     }
     val indent = (depth * 14).dp
     val guideColor = colors.accent.copy(alpha = 0.16f)
+    val interaction = remember { MutableInteractionSource() }
 
     val inner: @Composable () -> Unit = {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .combinedClickable(
+                    interactionSource = interaction,
+                    indication = LocalIndication.current,
                     onClick = onClick,
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -352,6 +358,7 @@ private fun NoteListRowCard(
 
     val wrapModifier = Modifier
         .fillMaxWidth()
+        .sujiPressScale(interaction, pressedScale = 0.976f)
         .drawBehind {
             if (depth > 0) {
                 val x = ((depth - 1) * 14 + 13).dp.toPx()

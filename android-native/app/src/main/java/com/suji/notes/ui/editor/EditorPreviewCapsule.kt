@@ -1,5 +1,7 @@
 package com.suji.notes.ui.editor
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
@@ -42,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
@@ -68,6 +71,7 @@ fun PreviewRightHandFloatingCapsule(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val haptics = rememberSujiHaptics()
     var mountSettled by remember { mutableStateOf(false) }
     var scrollHidden by remember(scrollState) { mutableStateOf(false) }
     var lastScroll by remember(scrollState) { mutableIntStateOf(scrollState.value) }
@@ -136,17 +140,51 @@ fun PreviewRightHandFloatingCapsule(
                 ) {
                     Icon(Icons.Rounded.FolderOpen, "移动到分类", tint = colors.inkSoft, modifier = Modifier.size(16.dp))
                 }
+                val pinBg by animateColorAsState(
+                    targetValue = if (pinned) colors.accentMist else colors.paper.copy(alpha = 0f),
+                    animationSpec = tween(150, easing = SujiTokens.EaseOut),
+                    label = "capsulePinBg"
+                )
+                val pinRotState = animateFloatAsState(
+                    targetValue = if (pinned) 25f else 0f,
+                    animationSpec = SujiTokens.SpringPinRotate,
+                    label = "capsulePinRot"
+                )
+                val pinScale = remember { Animatable(1f) }
+                var prevPinned by remember { mutableStateOf(pinned) }
+                LaunchedEffect(pinned) {
+                    if (prevPinned != pinned) {
+                        prevPinned = pinned
+                        pinScale.animateTo(0.84f, tween(55, easing = SujiTokens.EaseOut))
+                        pinScale.animateTo(1f, SujiTokens.SpringCheckBounce)
+                    }
+                }
                 Row(
                     modifier = Modifier
                         .height(36.dp)
                         .clip(RoundedCornerShape(50))
-                        .background(if (pinned) colors.accentMist else colors.paper.copy(alpha = 0f))
-                        .clickable(enabled = !hidden, onClick = onTogglePin)
+                        .background(pinBg)
+                        .clickable(enabled = !hidden) {
+                            haptics.confirm()
+                            onTogglePin()
+                        }
                         .padding(horizontal = 11.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Icon(Icons.Rounded.PushPin, null, tint = if (pinned) colors.accent else colors.inkSoft, modifier = Modifier.size(13.dp))
+                    Icon(
+                        imageVector = Icons.Rounded.PushPin,
+                        contentDescription = null,
+                        tint = if (pinned) colors.accent else colors.inkSoft,
+                        modifier = Modifier
+                            .size(13.dp)
+                            .graphicsLayer {
+                                val s = pinScale.value
+                                scaleX = s
+                                scaleY = s
+                                rotationZ = pinRotState.value
+                            }
+                    )
                     Text(
                         text = if (pinned) "已置顶" else "置顶",
                         style = sujiTightTextStyle(fontFamily, 12.sp, 15.sp, if (pinned) colors.accent else colors.inkSoft, FontWeight.Medium),

@@ -53,6 +53,7 @@ import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.design.SujiIconSlot
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.design.SujiTopBar
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
@@ -232,6 +233,7 @@ fun EditorMoreMenuOverlay(
     onDeleteNote: () -> Unit
 ) {
     val colors = LocalSujiColors.current
+    val haptics = rememberSujiHaptics()
     var deleteConfirm by remember(visible) { mutableStateOf(false) }
 
     if (visible) {
@@ -285,7 +287,7 @@ fun EditorMoreMenuOverlay(
                         MoreMenuRow(sujiString(R.string.tr_note_menu_export)) { onDismiss(); onExportMarkdown() }
                     }
                     MoreMenuDivider()
-                    MoreMenuRow(if (pinned) "取消置顶" else "置顶笔记") { onDismiss(); onTogglePin() }
+                    MoreMenuRow(if (pinned) "取消置顶" else "置顶笔记") { haptics.confirm(); onDismiss(); onTogglePin() }
                     MoreMenuDivider()
                     MoreMenuRow(sujiString(R.string.tr_note_menu_move_to_category)) { onDismiss(); onMoveCategory() }
                     MoreMenuDivider()
@@ -324,7 +326,7 @@ fun EditorMoreMenuOverlay(
                                         text = "移入回收站",
                                         height = 28.dp,
                                         borderColor = colors.danger.copy(alpha = 0.55f),
-                                        onClick = { onDismiss(); onDeleteNote() },
+                                        onClick = { haptics.destructive(); onDismiss(); onDeleteNote() },
                                         modifier = Modifier.weight(1f)
                                     )
                                     SujiPill(
@@ -335,7 +337,7 @@ fun EditorMoreMenuOverlay(
                                 }
                             }
                         } else {
-                            MoreMenuRow(sujiString(R.string.tr_note_menu_delete), danger = true) { deleteConfirm = true }
+                            MoreMenuRow(sujiString(R.string.tr_note_menu_delete), danger = true) { haptics.tick(); deleteConfirm = true }
                         }
                     }
                 }

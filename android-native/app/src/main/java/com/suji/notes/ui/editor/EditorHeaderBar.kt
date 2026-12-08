@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import com.suji.notes.R
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.home.NoteDisplayUtils
 import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.theme.LocalSujiColors
@@ -91,6 +92,7 @@ fun EditorMetaHeader(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val haptics = rememberSujiHaptics()
     val isFullWidth = readingWidth == "full"
     val hPad = if (isFullWidth) 12.dp else SujiTokens.EditorHorizontalPadding
 
@@ -179,6 +181,7 @@ private fun EditorMetaInfoRow(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val haptics = rememberSujiHaptics()
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -223,7 +226,10 @@ private fun EditorMetaInfoRow(
                         .height(19.dp)
                         .clip(RoundedCornerShape(50))
                         .background(colors.accentMist.copy(alpha = 0.85f))
-                        .clickable(onClick = onTogglePin)
+                        .clickable {
+                            haptics.confirm()
+                            onTogglePin()
+                        }
                         .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(2.dp)
@@ -257,6 +263,7 @@ private fun EditorWordCountText(readWordCount: () -> Int, color: Color) {
 private fun NotePrivacyPill(privacy: String, onClick: () -> Unit) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
+    val haptics = rememberSujiHaptics()
     val isVault = privacy == "vault"
     val isMasked = privacy == "masked"
     val shape = RoundedCornerShape(50)
