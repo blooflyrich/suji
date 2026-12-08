@@ -282,6 +282,7 @@ private fun NoteEditorMainCanvas(
                 vm = vm,
                 flags = flags,
                 dismissSignal = dismissSignal,
+                isEditorFocused = titleFocused || bodyFocused,
                 onClearDismiss = onClearDismiss,
                 onLeave = onLeave,
                 onCloseToHome = onCloseToHome,
@@ -342,6 +343,7 @@ private fun EditorChromeHeader(
     vm: AppSessionViewModel,
     flags: EditorOverlayFlags,
     dismissSignal: Int,
+    isEditorFocused: Boolean,
     onClearDismiss: (Boolean) -> Unit,
     onLeave: () -> Unit,
     onCloseToHome: () -> Unit,
@@ -358,9 +360,11 @@ private fun EditorChromeHeader(
         saveState = controller.saveState,
         canUndo = controller.canUndo,
         canRedo = controller.canRedo,
+        isEditorFocused = isEditorFocused,
         floatingBubbleEnabled = session.floatingBubbleEnabled,
         moreMenuOpen = flags.moreMenu,
         onBack = onLeave,
+        onRetrySave = { controller.saveNowAsync(manual = false) },
         onUndo = { onClearDismiss(false); controller.undo() },
         onRedo = { onClearDismiss(false); controller.redo() },
         onCollapseToBubble = {
@@ -417,6 +421,7 @@ private fun EditorChromeHeader(
                 if (editing) { flags.moreMenu = false; flags.privacySheet = false }
             },
             onTagBarBoundsChanged = onTagBarBoundsChanged,
+            isEditingFocused = isEditorFocused,
             readingWidth = session.readingWidth,
             modifier = Modifier.pointerInput(flags.selectedImageKey) {
                 if (flags.selectedImageKey != null) {

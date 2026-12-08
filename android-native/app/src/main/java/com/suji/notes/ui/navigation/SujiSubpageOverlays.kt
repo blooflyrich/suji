@@ -3,7 +3,6 @@ package com.suji.notes.ui.navigation
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.ExitTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -14,8 +13,11 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOut
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -33,21 +35,27 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.about.AboutScreen
 import com.suji.notes.ui.design.SujiSwipeBackContainer
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.editor.NoteEditorScreen
 import com.suji.notes.ui.home.CategoryBrowserScreen
+import com.suji.notes.ui.home.sujiTightTextStyle
 import com.suji.notes.ui.settings.SettingsScreen
 import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.state.AppSessionViewModel
+import com.suji.notes.ui.state.EditorAnchorOrigin
 import com.suji.notes.ui.state.HomeDerivedData
 import com.suji.notes.ui.state.HomeFilterQuery
 import com.suji.notes.ui.state.SujiRoute
+import com.suji.notes.ui.state.SujiToastState
 import com.suji.notes.ui.theme.LocalSujiColors
+import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import com.suji.notes.ui.trash.TrashScreen
 import kotlin.math.roundToInt
@@ -84,22 +92,43 @@ internal fun SujiSubpageOverlays(
         editorSwipingBack = false
     }
 
-    // 纯 GPU 缩放 + 轻盈微浮升 + 速敛淡入（145ms 结束半透明合成，移除逐帧全屏圆角蒙版重建以稳守 120Hz）
-    val editorEnter = remember {
-        scaleIn(initialScale = 0.955f, animationSpec = spring(dampingRatio = 0.90f, stiffness = 400f)) +
+    val editorAnchor = (currentEditor ?: cachedEditorRoute)?.anchor ?: EditorAnchorOrigin.Center
+    val editorOrigin = remember(editorAnchor) { editorAnchor.toTransformOrigin() }
+
+    // 纯 GPU 象限锚点缩放 + 双向象限位移 + 速敛淡入（290ms EaseSilky 舒缓减速，0 额外图层、0 逐帧圆角蒙版重建以稳守 120Hz）
+    val editorEnter = remember(editorOrigin) {
+        scaleIn(
+            initialScale = 0.78f,
+            transformOrigin = editorOrigin,
+            animationSpec = tween(290, easing = SujiTokens.EaseSilky)
+        ) +
             slideIn(
-                initialOffset = { IntOffset((it.width * 0.03f).roundToInt(), (it.height * 0.02f).roundToInt()) },
-                animationSpec = spring(dampingRatio = 0.94f, stiffness = 420f)
+                initialOffset = {
+                    IntOffset(
+                        ((editorOrigin.pivotFractionX - 0.5f) * it.width * 0.16f).roundToInt(),
+                        ((editorOrigin.pivotFractionY - 0.5f) * it.height * 0.14f).roundToInt()
+                    )
+                },
+                animationSpec = tween(290, easing = SujiTokens.EaseSilky)
             ) +
-            fadeIn(tween(145, easing = SujiTokens.EaseSilky))
+            fadeIn(tween(110, easing = SujiTokens.EaseOut))
     }
-    val editorExit = remember {
-        scaleOut(targetScale = 0.965f, animationSpec = tween(195, easing = SujiTokens.EaseSilky)) +
+    val editorExit = remember(editorOrigin) {
+        scaleOut(
+            targetScale = 0.80f,
+            transformOrigin = editorOrigin,
+            animationSpec = tween(240, easing = SujiTokens.EaseSilky)
+        ) +
             slideOut(
-                targetOffset = { IntOffset((it.width * 0.03f).roundToInt(), (it.height * 0.018f).roundToInt()) },
-                animationSpec = tween(195, easing = SujiTokens.EaseSilky)
+                targetOffset = {
+                    IntOffset(
+                        ((editorOrigin.pivotFractionX - 0.5f) * it.width * 0.14f).roundToInt(),
+                        ((editorOrigin.pivotFractionY - 0.5f) * it.height * 0.12f).roundToInt()
+                    )
+                },
+                animationSpec = tween(240, easing = SujiTokens.EaseSilky)
             ) +
-            fadeOut(tween(150, easing = SujiTokens.EaseOut))
+            fadeOut(tween(170, easing = SujiTokens.EaseOut))
     }
 
     SwipeableSubpageOverlay(
@@ -246,10 +275,18 @@ private fun SwipeableSubpageOverlay(
 }
 
 @Composable
-internal fun BoxScope.SujiGlobalToast(message: String?) {
+internal fun BoxScope.SujiGlobalToast(
+    toast: SujiToastState?,
+    onDismiss: () -> Unit = {}
+) {
     val colors = LocalSujiColors.current
+    val fontFamily = LocalSujiFontFamily.current
+    val haptics = rememberSujiHaptics()
+    var cachedToast by remember { mutableStateOf<SujiToastState?>(null) }
+    if (toast != null && toast.message.isNotBlank()) cachedToast = toast
+
     AnimatedVisibility(
-        visible = !message.isNullOrBlank(),
+        visible = toast != null && toast.message.isNotBlank(),
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(180)),
         modifier = Modifier
@@ -257,13 +294,44 @@ internal fun BoxScope.SujiGlobalToast(message: String?) {
             .navigationBarsPadding()
             .padding(bottom = 82.dp, start = 20.dp, end = 20.dp)
     ) {
-        Box(
+        val shown = cachedToast ?: return@AnimatedVisibility
+        Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(50))
-                .background(colors.ink.copy(alpha = 0.88f))
-                .padding(horizontal = 16.dp, vertical = 9.dp)
+                .background(colors.ink.copy(alpha = 0.90f))
+                .padding(horizontal = 16.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Text(text = message.orEmpty(), color = colors.paper, fontSize = 12.5.sp, maxLines = 2)
+            Text(
+                text = shown.message,
+                color = colors.paper,
+                fontSize = 12.5.sp,
+                maxLines = 2,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            val actionLabel = shown.actionLabel
+            val onAction = shown.onAction
+            if (!actionLabel.isNullOrBlank() && onAction != null) {
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(colors.paper.copy(alpha = 0.16f))
+                        .clickable {
+                            haptics.confirm()
+                            onDismiss()
+                            onAction()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Text(
+                        text = actionLabel,
+                        style = sujiTightTextStyle(fontFamily, 12.sp, 14.sp, colors.paper, FontWeight.SemiBold),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
         }
     }
 }

@@ -27,6 +27,7 @@ import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -154,6 +155,11 @@ fun MarkdownSourcePane(
         lineHeight = (fontSizeSp * 1.85f).sp,
         color = colors.inkSoft
     )
+    val isLongDoc = value.text.length > MARKDOWN_HIGHLIGHT_MAX_CHARS
+    val syntaxVisual = remember(isLongDoc, colors.ink, colors.inkFaint, colors.inkGhost, colors.accent, colors.paperWarm) {
+        if (isLongDoc) VisualTransformation.None
+        else MarkdownSyntaxVisualTransformation(MarkdownHighlightPalette.from(colors))
+    }
 
     BasicTextField(
         value = value,
@@ -166,6 +172,7 @@ fun MarkdownSourcePane(
         },
         onTextLayout = { textLayout = it },
         textStyle = textStyle,
+        visualTransformation = syntaxVisual,
         cursorBrush = SolidColor(colors.accent),
         modifier = modifier
             .fillMaxWidth()

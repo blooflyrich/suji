@@ -334,7 +334,7 @@ private fun HomeNotesViewport(
             inVaultView = inVaultView,
             hasActiveFilter = hasActiveFilter,
             resolveCoverFile = actions.resolveCoverFile,
-            onSelectNote = { onDismissPopups(); actions.onSelectNote(it) },
+            onSelectNote = { id, anchor -> onDismissPopups(); actions.onSelectNote(id, anchor) },
             onLongPressNote = onLongPressNote,
             onTogglePin = actions.onTogglePin,
             onTagClick = actions.onToggleTag,
@@ -373,7 +373,7 @@ private fun HomeNotesViewport(
             },
             onCancelSubcategory = { creatingSubParent = null; subCatDraft = "" },
             onLongPressCategory = onLongPressCategory,
-            onSelectNote = { onDismissPopups(); actions.onSelectNote(it) },
+            onSelectNote = { id, anchor -> onDismissPopups(); actions.onSelectNote(id, anchor) },
             onLongPressNote = onLongPressNote,
             onClearFilters = { actions.onSearchQueryChange(""); actions.onSelectCategory(""); actions.onClearTags() },
             onCreateNote = { actions.onCreateNote(null, null) }

@@ -6,7 +6,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +21,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -41,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,9 +69,11 @@ fun EditorTopBar(
     saveState: EditorSaveState,
     canUndo: Boolean,
     canRedo: Boolean,
+    isEditorFocused: Boolean = true,
     floatingBubbleEnabled: Boolean,
     moreMenuOpen: Boolean,
     onBack: () -> Unit,
+    onRetrySave: () -> Unit = {},
     onUndo: () -> Unit,
     onRedo: () -> Unit,
     onCollapseToBubble: () -> Unit,
@@ -84,25 +83,7 @@ fun EditorTopBar(
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
-    val showUndoRedo = isPlain || markdownMode == MarkdownViewMode.EDIT
-
-    val saveLabel = when (saveState) {
-        EditorSaveState.SAVED -> sujiString(R.string.tr_main_status_bar_save_state_saved)
-        EditorSaveState.DIRTY -> sujiString(R.string.tr_main_status_bar_save_state_dirty)
-        EditorSaveState.SAVING -> sujiString(R.string.tr_main_status_bar_save_state_saving)
-        EditorSaveState.ERROR -> sujiString(R.string.tr_main_status_bar_save_state_error)
-    }
-    val saveDotColor = when (saveState) {
-        EditorSaveState.ERROR -> colors.danger
-        EditorSaveState.DIRTY -> Color(0xFFD99B26)
-        EditorSaveState.SAVING -> colors.accent
-        EditorSaveState.SAVED -> colors.accent.copy(alpha = 0.55f)
-    }
-    val saveTextColor = when (saveState) {
-        EditorSaveState.ERROR -> colors.danger
-        EditorSaveState.DIRTY -> Color(0xFFD99B26)
-        else -> colors.inkGhost
-    }
+    val showUndoRedo = if (isPlain) isEditorFocused || canUndo || canRedo else markdownMode == MarkdownViewMode.EDIT
 
     SujiTopBar(
         modifier = modifier,
@@ -130,45 +111,38 @@ fun EditorTopBar(
                     softWrap = false
                 )
             }
-            Row(
-                modifier = Modifier.weight(1f, fill = false),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(5.5.dp)
-                        .clip(CircleShape)
-                        .background(saveDotColor)
-                )
-                Text(
-                    text = saveLabel,
-                    style = sujiTightTextStyle(FontFamily.Monospace, 10.sp, 13.sp, saveTextColor),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+            EditorSaveIndicator(
+                saveState = saveState,
+                onRetrySave = onRetrySave,
+                modifier = Modifier.weight(1f, fill = false)
+            )
         },
         right = {
-            if (showUndoRedo) {
-                SujiIconSlot(
-                    icon = Icons.AutoMirrored.Rounded.Undo,
-                    contentDescription = sujiString(R.string.tr_main_editor_undo_label),
-                    onClick = onUndo,
-                    enabled = canUndo,
-                    slotWidth = 30.dp,
-                    slotHeight = 30.dp,
-                    iconSize = 17.dp
-                )
-                SujiIconSlot(
-                    icon = Icons.AutoMirrored.Rounded.Redo,
-                    contentDescription = sujiString(R.string.tr_main_editor_redo_label),
-                    onClick = onRedo,
-                    enabled = canRedo,
-                    slotWidth = 30.dp,
-                    slotHeight = 30.dp,
-                    iconSize = 17.dp
-                )
+            AnimatedVisibility(
+                visible = showUndoRedo,
+                enter = fadeIn(tween(150)),
+                exit = fadeOut(tween(180))
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    SujiIconSlot(
+                        icon = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = sujiString(R.string.tr_main_editor_undo_label),
+                        onClick = onUndo,
+                        enabled = canUndo,
+                        slotWidth = 30.dp,
+                        slotHeight = 30.dp,
+                        iconSize = 17.dp
+                    )
+                    SujiIconSlot(
+                        icon = Icons.AutoMirrored.Rounded.Redo,
+                        contentDescription = sujiString(R.string.tr_main_editor_redo_label),
+                        onClick = onRedo,
+                        enabled = canRedo,
+                        slotWidth = 30.dp,
+                        slotHeight = 30.dp,
+                        iconSize = 17.dp
+                    )
+                }
             }
             if (floatingBubbleEnabled) {
                 SujiPill(

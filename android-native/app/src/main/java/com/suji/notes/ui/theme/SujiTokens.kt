@@ -41,7 +41,7 @@ object SujiTokens {
     /** 宣纸柔和阻尼缓出曲线（起势轻快、尾段绵长丝滑，用于笔记展开与呼吸 reveal） */
     val EaseSilky = CubicBezierEasing(0.16f, 1f, 0.30f, 1f)
     val SpringSwitch = spring<Dp>(dampingRatio = 0.78f, stiffness = 520f)
-    val SpringCardRelease = spring<Float>(dampingRatio = 0.72f, stiffness = 480f)
+    val SpringCardRelease = spring<Float>(dampingRatio = 0.60f, stiffness = 420f)
     val SpringCheckBounce = spring<Float>(dampingRatio = 0.58f, stiffness = 540f)
     val SpringPinRotate = spring<Float>(dampingRatio = 0.62f, stiffness = 460f)
     const val RouteAnimDurationMs = 230

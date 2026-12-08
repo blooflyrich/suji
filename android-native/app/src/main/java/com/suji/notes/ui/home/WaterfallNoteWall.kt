@@ -52,6 +52,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
@@ -69,6 +73,7 @@ import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.design.sujiPressScale
+import com.suji.notes.ui.state.EditorAnchorOrigin
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
@@ -95,7 +100,7 @@ fun WaterfallNoteWall(
     inVaultView: Boolean,
     hasActiveFilter: Boolean,
     resolveCoverFile: (String) -> File,
-    onSelectNote: (String) -> Unit,
+    onSelectNote: (String, EditorAnchorOrigin) -> Unit,
     onLongPressNote: (NoteMetadata) -> Unit,
     onTogglePin: (String) -> Unit,
     onTagClick: (String) -> Unit,
@@ -132,7 +137,7 @@ fun WaterfallNoteWall(
                     snippetOverride = searchHits[note.id]?.snippet,
                     activeTagsLower = activeTagsLower,
                     resolveCoverFile = resolveCoverFile,
-                    onClick = { onSelectNote(note.id) },
+                    onClick = { anchor -> onSelectNote(note.id, anchor) },
                     onLongPress = { onLongPressNote(note) },
                     onTogglePin = { onTogglePin(note.id) },
                     onTagClick = onTagClick,
@@ -169,7 +174,7 @@ private fun WaterfallNoteCard(
     snippetOverride: String?,
     activeTagsLower: Set<String>,
     resolveCoverFile: (String) -> File,
-    onClick: () -> Unit,
+    onClick: (EditorAnchorOrigin) -> Unit,
     onLongPress: () -> Unit,
     onTogglePin: () -> Unit,
     onTagClick: (String) -> Unit,
@@ -210,7 +215,11 @@ private fun WaterfallNoteCard(
     }
 
     val interaction = remember { MutableInteractionSource() }
-    val cardModifier = modifier.fillMaxWidth().sujiPressScale(interaction, pressedScale = 0.972f)
+    val cardCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val cardModifier = modifier
+        .fillMaxWidth()
+        .onGloballyPositioned { cardCoordsRef[0] = it }
+        .sujiPressScale(interaction, pressedScale = 0.955f)
 
     val cardInner: @Composable () -> Unit = {
         Column(
@@ -219,7 +228,19 @@ private fun WaterfallNoteCard(
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = null,
-                    onClick = onClick,
+                    onClick = {
+                        val anchor = cardCoordsRef[0]?.takeIf { it.isAttached }?.let { coords ->
+                            val pos = coords.positionInRoot()
+                            val rootSize = coords.findRootCoordinates().size
+                            EditorAnchorOrigin.fromCardCenter(
+                                centerX = pos.x + coords.size.width * 0.5f,
+                                centerY = pos.y + coords.size.height * 0.5f,
+                                viewportWidth = rootSize.width.toFloat(),
+                                viewportHeight = rootSize.height.toFloat()
+                            )
+                        } ?: EditorAnchorOrigin.Center
+                        onClick(anchor)
+                    },
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onLongPress()

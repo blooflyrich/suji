@@ -56,7 +56,7 @@ data class AppSessionState(
     val floatingBubbleEnabled: Boolean = false,
     val showVaultTopbarButton: Boolean = false,
     val freshDraftNoteId: String? = null,
-    val toastMessage: String? = null,
+    val toast: SujiToastState? = null,
     val categories: List<String> = emptyList(),
     val noteCountTotal: Int = 0,
     val coreBootMillis: Long = 0L
@@ -83,7 +83,13 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     )
 
     val sync = SyncStateHolder(scope = viewModelScope, repo = repo, onToast = ::showToast)
-    val noteActions = NoteActionsHandler(scope = viewModelScope, repo = repo, onReloadNotes = ::scheduleReloadNotes, onToast = ::showToast)
+    val noteActions = NoteActionsHandler(
+        scope = viewModelScope,
+        repo = repo,
+        onReloadNotes = ::scheduleReloadNotes,
+        onToast = ::showToast,
+        onActionToast = ::showActionToast
+    )
     val appearance = AppearanceController(app = application, scope = viewModelScope, repo = repo, sessionFlow = _session, persistConfig = ::persistConfig)
 
     val media = MediaOverlayStateHolder(
@@ -249,17 +255,44 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun showToast(message: String) {
+        showToastInternal(SujiToastState(message), durationMs = 2200L)
+    }
+
+    fun showActionToast(
+        message: String,
+        actionLabel: String,
+        durationMs: Long = 3500L,
+        onAction: () -> Unit
+    ) {
+        showToastInternal(SujiToastState(message, actionLabel, onAction), durationMs = durationMs)
+    }
+
+    fun dismissToast() {
         toastJob?.cancel()
-        _session.update { it.copy(toastMessage = message) }
+        _session.update { it.copy(toast = null) }
+    }
+
+    private fun showToastInternal(toast: SujiToastState, durationMs: Long) {
+        toastJob?.cancel()
+        _session.update { it.copy(toast = toast) }
         toastJob = viewModelScope.launch {
-            delay(2200L)
-            _session.update { it.copy(toastMessage = null) }
+            delay(durationMs)
+            _session.update { it.copy(toast = null) }
         }
     }
 
-    fun openNote(noteId: String, isFreshDraft: Boolean = false) {
+    fun openNote(
+        noteId: String,
+        isFreshDraft: Boolean = false,
+        anchor: EditorAnchorOrigin = EditorAnchorOrigin.Center
+    ) {
         val nextKey = ++editorSessionSeq
-        _session.update { it.copy(route = SujiRoute.Editor(noteId = noteId, sessionKey = nextKey), freshDraftNoteId = if (isFreshDraft) noteId else null) }
+        _session.update {
+            it.copy(
+                route = SujiRoute.Editor(noteId = noteId, sessionKey = nextKey, anchor = anchor),
+                freshDraftNoteId = if (isFreshDraft) noteId else null
+            )
+        }
     }
 
     /** 纯内存延迟落盘新建草稿：输入实质内容前零写盘，根治空笔记闪烁与同步回填。 */

@@ -3,10 +3,11 @@ package com.suji.notes.ui.editor
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ScrollState
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
@@ -266,8 +267,7 @@ internal fun MarkdownPreviewBody(
                 if (innerPx > 0f) contentWidthDp = with(density) { innerPx.toDp().value.coerceAtLeast(160f) }
             }
             .padding(horizontal = horizontalPadding)
-            .padding(top = 12.dp, bottom = 104.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+            .padding(top = 12.dp, bottom = 104.dp)
     ) {
         if (blocks.isEmpty()) {
             if (isCurrentParseReady) {
@@ -306,6 +306,8 @@ internal fun MarkdownPreviewBody(
                     }
                 }
             } else Modifier
+            val topGapDp = computeMarkdownBlockTopSpacingDp(if (index > 0) blocks[index - 1] else null, block)
+            if (topGapDp > 0) Spacer(Modifier.height(topGapDp.dp))
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -360,8 +362,7 @@ private fun RenderMdBlock(
                 fontSize = (fontSizeSp * scale).sp,
                 lineHeight = (fontSizeSp * scale * 1.42f).sp,
                 fontWeight = FontWeight.Bold,
-                color = colors.ink,
-                modifier = Modifier.padding(top = if (block.level <= 2) 8.dp else 4.dp, bottom = 2.dp)
+                color = colors.ink
             )
         }
         is MdBlock.ParagraphBlock -> {
@@ -429,7 +430,7 @@ private fun RenderMdBlock(
         MdBlock.HorizontalRule -> HorizontalDivider(
             color = colors.paperDeep.copy(alpha = 0.75f),
             thickness = 0.9.dp,
-            modifier = Modifier.padding(vertical = 8.dp)
+            modifier = Modifier.padding(vertical = 4.dp)
         )
     }
 }

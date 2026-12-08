@@ -77,12 +77,12 @@ fun rememberSujiHaptics(): SujiHaptics {
 @Composable
 fun Modifier.sujiPressScale(
     interactionSource: MutableInteractionSource,
-    pressedScale: Float = 0.972f
+    pressedScale: Float = 0.955f
 ): Modifier {
     val pressed by interactionSource.collectIsPressedAsState()
     val scaleState = animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = if (pressed) tween(75, easing = SujiTokens.EaseOut) else SujiTokens.SpringCardRelease,
+        animationSpec = if (pressed) tween(90, easing = SujiTokens.EaseOut) else SujiTokens.SpringCardRelease,
         label = "sujiPressScale"
     )
     return graphicsLayer {

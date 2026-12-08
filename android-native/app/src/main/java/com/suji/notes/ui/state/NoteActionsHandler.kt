@@ -16,7 +16,9 @@ class NoteActionsHandler(
     private val scope: CoroutineScope,
     private val repo: SujiRepository,
     private val onReloadNotes: () -> Unit,
-    private val onToast: (String) -> Unit
+    private val onToast: (String) -> Unit,
+    private val onActionToast: (message: String, actionLabel: String, durationMs: Long, onAction: () -> Unit) -> Unit =
+        { msg, _, _, _ -> onToast(msg) }
 ) {
 
     fun createNote(
@@ -75,10 +77,7 @@ class NoteActionsHandler(
     fun togglePin(noteId: String) {
         scope.launch {
             repo.togglePin(noteId)
-                .onSuccess { updated ->
-                    onReloadNotes()
-                    onToast(if (updated.pinned) "已置顶" else "已取消置顶")
-                }
+                .onSuccess { onReloadNotes() }
                 .onFailure { onToast("置顶操作失败：${it.message}") }
         }
     }
@@ -209,9 +208,20 @@ class NoteActionsHandler(
             repo.softDeleteNote(noteId)
                 .onSuccess {
                     onReloadNotes()
-                    onToast("已移入回收站")
+                    onActionToast("已移入回收站", "撤销", 3500L) { restoreNote(noteId) }
                 }
                 .onFailure { onToast("移入回收站失败：${it.message}") }
+        }
+    }
+
+    fun restoreNote(noteId: String) {
+        scope.launch {
+            repo.restoreNote(noteId)
+                .onSuccess {
+                    onReloadNotes()
+                    onToast("已恢复笔记")
+                }
+                .onFailure { onToast("恢复失败：${it.message}") }
         }
     }
 

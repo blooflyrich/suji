@@ -87,12 +87,12 @@ fun EditorMetaHeader(
     onClickTag: (String) -> Unit,
     onTagEditingChanged: (Boolean) -> Unit = {},
     onTagBarBoundsChanged: (Rect) -> Unit = {},
+    isEditingFocused: Boolean = false,
     readingWidth: String = "comfortable",
     modifier: Modifier = Modifier
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
-    val haptics = rememberSujiHaptics()
     val isFullWidth = readingWidth == "full"
     val hPad = if (isFullWidth) 12.dp else SujiTokens.EditorHorizontalPadding
 
@@ -144,6 +144,7 @@ fun EditorMetaHeader(
             category = category,
             pinned = pinned,
             privacy = privacy,
+            isEditingFocused = isEditingFocused,
             onTogglePin = onTogglePin,
             onOpenPrivacySheet = onOpenPrivacySheet
         )
@@ -176,6 +177,7 @@ private fun EditorMetaInfoRow(
     category: String,
     pinned: Boolean,
     privacy: String,
+    isEditingFocused: Boolean,
     onTogglePin: () -> Unit,
     onOpenPrivacySheet: () -> Unit
 ) {
@@ -244,7 +246,13 @@ private fun EditorMetaInfoRow(
                 }
             }
         }
-        NotePrivacyPill(privacy = privacy, onClick = onOpenPrivacySheet)
+        AnimatedVisibility(
+            visible = privacy.isNotEmpty() || isEditingFocused,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(180))
+        ) {
+            NotePrivacyPill(privacy = privacy, onClick = onOpenPrivacySheet)
+        }
     }
 }
 
@@ -263,7 +271,6 @@ private fun EditorWordCountText(readWordCount: () -> Int, color: Color) {
 private fun NotePrivacyPill(privacy: String, onClick: () -> Unit) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
-    val haptics = rememberSujiHaptics()
     val isVault = privacy == "vault"
     val isMasked = privacy == "masked"
     val shape = RoundedCornerShape(50)

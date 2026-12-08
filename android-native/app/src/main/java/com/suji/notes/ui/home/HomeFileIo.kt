@@ -9,6 +9,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.core.content.FileProvider
 import com.suji.notes.core.NoteMetadata
 import com.suji.notes.ui.state.AppSessionState
+import com.suji.notes.ui.state.EditorAnchorOrigin
 import com.suji.notes.ui.state.HomeDerivedData
 import com.suji.notes.ui.state.HomeFilterQuery
 import com.suji.notes.ui.state.SyncUiState
@@ -21,7 +22,7 @@ import java.io.File
 @Immutable
 data class HomeActions(
     val resolveCoverFile: (String) -> File,
-    val onSelectNote: (String) -> Unit,
+    val onSelectNote: (String, EditorAnchorOrigin) -> Unit,
     val onCreateNote: (kindOverride: String?, categoryOverride: String?) -> Unit,
     val onTogglePin: (String) -> Unit,
     val onSaveTags: (String, List<String>) -> Unit,

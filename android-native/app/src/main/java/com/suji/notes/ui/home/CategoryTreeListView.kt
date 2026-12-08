@@ -37,6 +37,10 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.findRootCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
@@ -49,6 +53,7 @@ import com.suji.notes.core.NoteSearchHit
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.design.sujiPressScale
+import com.suji.notes.ui.state.EditorAnchorOrigin
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
@@ -92,7 +97,7 @@ fun CategoryTreeListView(
     onCommitSubcategory: (String) -> Unit,
     onCancelSubcategory: () -> Unit,
     onLongPressCategory: (String) -> Unit,
-    onSelectNote: (String) -> Unit,
+    onSelectNote: (String, EditorAnchorOrigin) -> Unit,
     onLongPressNote: (NoteMetadata) -> Unit,
     onClearFilters: () -> Unit,
     onCreateNote: () -> Unit,
@@ -184,7 +189,7 @@ fun CategoryTreeListView(
                             searchQuery = searchQuery,
                             snippetOverride = searchHits[row.note.id]?.snippet,
                             resolveCoverFile = resolveCoverFile,
-                            onClick = { onSelectNote(row.note.id) },
+                            onClick = { anchor -> onSelectNote(row.note.id, anchor) },
                             onLongPress = { onLongPressNote(row.note) }
                         )
                     }
@@ -276,7 +281,7 @@ private fun NoteListRowCard(
     searchQuery: String,
     snippetOverride: String?,
     resolveCoverFile: (String) -> File,
-    onClick: () -> Unit,
+    onClick: (EditorAnchorOrigin) -> Unit,
     onLongPress: () -> Unit
 ) {
     val colors = LocalSujiColors.current
@@ -302,6 +307,7 @@ private fun NoteListRowCard(
     val indent = (depth * 14).dp
     val guideColor = colors.accent.copy(alpha = 0.16f)
     val interaction = remember { MutableInteractionSource() }
+    val cardCoordsRef = remember { arrayOfNulls<LayoutCoordinates>(1) }
 
     val inner: @Composable () -> Unit = {
         Row(
@@ -310,7 +316,19 @@ private fun NoteListRowCard(
                 .combinedClickable(
                     interactionSource = interaction,
                     indication = LocalIndication.current,
-                    onClick = onClick,
+                    onClick = {
+                        val anchor = cardCoordsRef[0]?.takeIf { it.isAttached }?.let { coords ->
+                            val pos = coords.positionInRoot()
+                            val rootSize = coords.findRootCoordinates().size
+                            EditorAnchorOrigin.fromCardCenter(
+                                centerX = pos.x + coords.size.width * 0.5f,
+                                centerY = pos.y + coords.size.height * 0.5f,
+                                viewportWidth = rootSize.width.toFloat(),
+                                viewportHeight = rootSize.height.toFloat()
+                            )
+                        } ?: EditorAnchorOrigin.Center
+                        onClick(anchor)
+                    },
                     onLongClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onLongPress()
@@ -358,7 +376,8 @@ private fun NoteListRowCard(
 
     val wrapModifier = Modifier
         .fillMaxWidth()
-        .sujiPressScale(interaction, pressedScale = 0.976f)
+        .onGloballyPositioned { cardCoordsRef[0] = it }
+        .sujiPressScale(interaction, pressedScale = 0.968f)
         .drawBehind {
             if (depth > 0) {
                 val x = ((depth - 1) * 14 + 13).dp.toPx()

@@ -357,7 +357,7 @@ class EditorSessionController(
         persistScope.launch {
             val id = persistence.ensureMaterialized() ?: return@launch
             repo.togglePin(id)
-                .onSuccess { pinned = it.pinned; onNotesChanged(); onToast(if (it.pinned) "已置顶" else "已取消置顶") }
+                .onSuccess { pinned = it.pinned; onNotesChanged() }
                 .onFailure { pinned = !optimistic; onToast("置顶失败：${it.message}") }
         }
     }

@@ -318,7 +318,6 @@ class EditorDraftPersistence(
                 lastSaved = target
                 onLocalSaved(updated, snap.plainBlocks)
                 onStateUpdate(EditorSaveState.SAVED)
-                if (manual) onToast("已保存")
             }
             .onFailure { err ->
                 onStateUpdate(EditorSaveState.ERROR)

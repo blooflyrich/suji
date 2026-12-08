@@ -84,8 +84,8 @@ fun SujiAppShell(
         active = hasSubpage,
         swipeProgress = swipeProgress,
         openDamping = 0.90f,
-        openStiffness = 400f,
-        closeDurationMs = 195
+        openStiffness = 280f,
+        closeDurationMs = 230
     )
     val vaultDepth = rememberDepthAnimatable(
         active = vaultOpen,
@@ -118,9 +118,9 @@ fun SujiAppShell(
         }
     }
 
-    // 屏蔽 route / toastMessage / freshDraftNoteId 变化并保持严格 === 引用稳定，避免退回首页或弹 Toast 时 HomeScreen 整树重组
+    // 屏蔽 route / toast / freshDraftNoteId 变化并保持严格 === 引用稳定，避免退回首页或弹 Toast 时 HomeScreen 整树重组
     val stableHomeSessionRef = remember { arrayOfNulls<AppSessionState>(1) }
-    val normalizedHomeSession = session.copy(route = SujiRoute.Home, toastMessage = null, freshDraftNoteId = null)
+    val normalizedHomeSession = session.copy(route = SujiRoute.Home, toast = null, freshDraftNoteId = null)
     val stableHomeSession = stableHomeSessionRef[0]?.takeIf { it == normalizedHomeSession }
         ?: normalizedHomeSession.also { stableHomeSessionRef[0] = it }
 
@@ -221,7 +221,7 @@ fun SujiAppShell(
         SujiMediaOverlays(vm = vm, session = session, mediaState = mediaState, overlayHaze = overlayHaze)
 
         // 7. 全局轻提示 Toast（置于所有浮层之上，确保灯箱/标注/长图内反馈清晰可见）
-        SujiGlobalToast(message = session.toastMessage)
+        SujiGlobalToast(toast = session.toast, onDismiss = vm::dismissToast)
     }
 }
 
@@ -262,7 +262,7 @@ private fun rememberHomeActions(
     return remember(vm, listLayout, posterLoadFailedMsg, res) {
         HomeActions(
             resolveCoverFile = vm.repo::resolveMediaFile,
-            onSelectNote = { vm.openNote(it) },
+            onSelectNote = { id, anchor -> vm.openNote(id, anchor = anchor) },
             onCreateNote = { kind, cat -> vm.createNewNote(kind, cat) },
             onTogglePin = vm.noteActions::togglePin,
             onSaveTags = vm.noteActions::setTags,

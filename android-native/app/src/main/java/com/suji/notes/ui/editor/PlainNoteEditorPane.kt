@@ -1,5 +1,9 @@
 package com.suji.notes.ui.editor
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -35,6 +39,7 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTokens
 import dev.chrisbanes.haze.HazeState
@@ -342,20 +347,40 @@ private fun PlainBlockSlot(
             )
         }
         is PlainBlock.Divider -> {
+            val haptics = rememberSujiHaptics()
             Row(
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = remember(blockId, onToggleImageSelect) { { onToggleImageSelect(blockId) } }
+                    )
+                    .padding(vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.85f), thickness = 1.dp, modifier = Modifier.weight(1f))
-                Icon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    contentDescription = "删除分割线",
-                    tint = colors.inkGhost.copy(alpha = 0.6f),
-                    modifier = Modifier.size(16.dp).clickable(
-                        onClick = remember(blockId, onDeleteBlock) { { onDeleteBlock(blockId) } }
-                    )
+                HorizontalDivider(
+                    color = if (isImageSelected) colors.accent.copy(alpha = 0.72f) else colors.paperDeep.copy(alpha = 0.85f),
+                    thickness = if (isImageSelected) 1.5.dp else 1.dp,
+                    modifier = Modifier.weight(1f)
                 )
+                AnimatedVisibility(
+                    visible = isImageSelected,
+                    enter = fadeIn(tween(140)),
+                    exit = fadeOut(tween(140))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        contentDescription = "删除分割线",
+                        tint = colors.danger.copy(alpha = 0.82f),
+                        modifier = Modifier.size(18.dp).clickable(
+                            onClick = remember(blockId, onDeleteBlock) {
+                                { haptics.destructive(); onDeleteBlock(blockId) }
+                            }
+                        )
+                    )
+                }
             }
         }
     }
