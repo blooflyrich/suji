@@ -424,6 +424,8 @@
     <string name="tr_settings_update_current_version">目前版本：%1$s</string>
     <string name="tr_settings_update_download">下載更新</string>
     <string name="tr_settings_update_downloaded">版本 %1$s 已下載完成</string>
+    <string name="tr_settings_update_downloaded_ready">版本 %1$s 已下載完成，可立即安裝</string>
+    <string name="tr_settings_update_downloading_status">正在下載版本 %1$s...</string>
     <string name="tr_settings_update_error_already_running">已有更新任務正在執行</string>
     <string name="tr_settings_update_error_cancel_unavailable">目前沒有可取消的更新任務</string>
     <string name="tr_settings_update_error_cdk_empty">Mirror 醬 CDK 不能為空</string>
@@ -520,6 +522,7 @@
     <string name="tr_settings_update_interval_daily">每天</string>
     <string name="tr_settings_update_interval_label">檢查頻率</string>
     <string name="tr_settings_update_interval_weekly">每週</string>
+    <string name="tr_settings_update_last_checked">上次檢查：%1$s</string>
     <string name="tr_settings_update_latest_version">待更新版本：%1$s</string>
     <string name="tr_settings_update_loading">正在讀取更新設定...</string>
     <string name="tr_settings_update_mirror_chyan_hide_cdk">隱藏 CDK</string>
@@ -529,6 +532,7 @@
     <string name="tr_settings_update_mirror_chyan_show_cdk">顯示 CDK</string>
     <string name="tr_settings_update_mirror_chyan_title">Mirror 醬 CDK</string>
     <string name="tr_settings_update_msix_no_in_app_update">MSIX 側載版本暫不支援應用程式內更新，請透過 GitHub 或 Microsoft Store 取得最新版本</string>
+    <string name="tr_settings_update_never_checked">尚未檢查</string>
     <string name="tr_settings_update_not_available">目前已是最新版本</string>
     <string name="tr_settings_update_open_in_store">在 Microsoft Store 中檢視更新</string>
     <string name="tr_settings_update_saved">更新設定已儲存</string>

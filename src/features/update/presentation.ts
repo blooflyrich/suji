@@ -95,14 +95,63 @@ export function getInitialUpdateStatusNotice(
   status: UpdateState | null | undefined,
   translate: TFunction,
 ): UpdateInlineNotice | null {
-  if (status?.status === "failed" && status.lastError) {
+  if (!status) return null;
+
+  if (status.status === "failed" && status.lastError) {
     return {
       tone: "error",
       text: getUpdateErrorMessage(status.lastError, translate),
     };
   }
 
+  if (status.status === "downloaded" && status.latestVersion) {
+    return {
+      tone: "success",
+      text: translate("settings.update.downloadedReady", {
+        version: status.latestVersion,
+        defaultValue: "版本 {{version}} 已下载完成，可立即安装",
+      }),
+    };
+  }
+
+  if (status.status === "downloading" && status.latestVersion) {
+    return {
+      tone: "idle",
+      text: translate("settings.update.downloadingStatus", {
+        version: status.latestVersion,
+        defaultValue: "正在下载版本 {{version}}...",
+      }),
+    };
+  }
+
+  if (status.status === "available" && status.latestVersion) {
+    return {
+      tone: "success",
+      text: translate("settings.update.available", {
+        version: status.latestVersion,
+        defaultValue: "发现新版本 {{version}}",
+      }),
+    };
+  }
+
+  if (status.status === "idle" && status.checkedAt) {
+    return {
+      tone: "success",
+      text: translate("settings.update.notAvailable", {
+        defaultValue: "当前已是最新版本",
+      }),
+    };
+  }
+
   return null;
+}
+
+export function formatLastCheckedTime(iso: string | null | undefined): string | null {
+  if (!iso) return null;
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return null;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
 export function getUpdateStatusHydrationNotice(

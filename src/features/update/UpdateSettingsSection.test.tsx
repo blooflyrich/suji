@@ -6,6 +6,7 @@ import {
   MICROSOFT_STORE_PDP_URL,
   UpdateSettingsSection,
 } from "./UpdateSettingsSection";
+import { formatLastCheckedTime } from "./presentation";
 import type { UpdateSettings, UpdateState } from "./types";
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
@@ -317,5 +318,92 @@ describe("UpdateSettingsSection", () => {
     };
 
     expect(mergeStatusPayload(null, incoming)).toBe(incoming);
+  });
+
+  test("renders full settings panel mode with check button, last checked time, and hidden upstream sources", () => {
+    const idleCheckedStatus: UpdateState = {
+      ...status,
+      status: "idle",
+      latestVersion: null,
+      assetName: null,
+      assetSha256: null,
+      assetSize: null,
+      source: null,
+      checkedAt: "2026-12-08T04:05:00Z",
+    };
+
+    const markup = renderToStaticMarkup(
+      <UpdateSettingsSection
+        initialSettings={settings}
+        initialStatus={idleCheckedStatus}
+        mode="full"
+        hideDownloadSource
+      />,
+    );
+
+    const formatted = formatLastCheckedTime("2026-12-08T04:05:00Z");
+    expect(formatted).not.toBeNull();
+    expect(markup).toContain("检查更新");
+    expect(markup).toContain("当前已是最新版本");
+    expect(markup).toContain("当前版本：1.0.4");
+    expect(markup).toContain(`上次检查：${formatted}`);
+    expect(markup).toContain("自动检查更新");
+    expect(markup).toContain("有新版本时自动下载");
+    expect(markup).not.toContain("下载源");
+    expect(markup).not.toContain("Mirror酱");
+  });
+
+  test("shows never checked hint when checkedAt and lastAutoCheckAt are absent", () => {
+    const neverCheckedStatus: UpdateState = {
+      ...status,
+      status: "idle",
+      latestVersion: null,
+      assetName: null,
+      assetSha256: null,
+      assetSize: null,
+      source: null,
+      checkedAt: null,
+    };
+
+    const markup = renderToStaticMarkup(
+      <UpdateSettingsSection
+        initialSettings={{ ...settings, lastAutoCheckAt: null }}
+        initialStatus={neverCheckedStatus}
+        mode="full"
+        hideDownloadSource
+      />,
+    );
+
+    expect(markup).toContain("当前版本：1.0.4");
+    expect(markup).toContain("尚未检查");
+  });
+
+  test("surfaces downloaded-ready notice and install button in full mode", () => {
+    const downloadedStatus: UpdateState = {
+      ...status,
+      status: "downloaded",
+      assetPath: "C:\\updates\\suji-setup.exe",
+      downloadedAt: "2026-12-08T04:10:00Z",
+    };
+
+    const markup = renderToStaticMarkup(
+      <UpdateSettingsSection
+        initialSettings={settings}
+        initialStatus={downloadedStatus}
+        mode="full"
+        hideDownloadSource
+      />,
+    );
+
+    expect(markup).toContain("版本 1.0.5 已下载完成，可立即安装");
+    expect(markup).toContain("安装并重启");
+  });
+
+  test("formatLastCheckedTime handles valid, null, and invalid values", () => {
+    expect(formatLastCheckedTime(null)).toBeNull();
+    expect(formatLastCheckedTime("invalid-date")).toBeNull();
+    expect(formatLastCheckedTime("2026-12-08T12:30:00Z")).toMatch(
+      /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+    );
   });
 });

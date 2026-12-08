@@ -400,6 +400,15 @@ class StageB3FloatingQuickNoteTests {
         assertTrue(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_YES, null))
     }
 
+    @Test
+    fun resolveLightStatusBarsFollowsAppThemeInFullscreenAndSystemInMultiWindow() {
+        assertTrue(resolveLightStatusBars(isMultiWindow = false, systemDark = true, appIsDark = false))
+        assertFalse(resolveLightStatusBars(isMultiWindow = false, systemDark = true, appIsDark = true))
+        assertFalse(resolveLightStatusBars(isMultiWindow = false, systemDark = false, appIsDark = true))
+        assertFalse(resolveLightStatusBars(isMultiWindow = true, systemDark = true, appIsDark = false))
+        assertTrue(resolveLightStatusBars(isMultiWindow = true, systemDark = false, appIsDark = true))
+    }
+
     private fun createTempDirCompat(prefix: String): File {
         val base = File(System.getProperty("java.io.tmpdir"), "${prefix}_${System.nanoTime()}")
         base.mkdirs()

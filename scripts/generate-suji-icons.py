@@ -9,8 +9,11 @@ Generate the complete 素记 (Suji) v3.0.0 Direction-A icon suite:
   3. E:/android-build/app/src/main/res/mipmap-* & values/ic_launcher_background.xml (if exists)
 """
 
+import argparse
+import io
 import math
 import os
+import struct
 from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
@@ -377,9 +380,52 @@ def save_resized(master: Image.Image, target: Path, w: int, h: int):
     resized.save(target, format="PNG", optimize=True)
 
 
+def write_multi_size_ico(master: Image.Image, target: Path, sizes: list[int]):
+    """
+    Pack PNG-in-ICO in exact descending order (256 -> 16) so that:
+    - entry[0] is 256x256 (matching tauri-codegen CachedIcon::new_ico entries()[0]);
+    - Windows Taskbar / Explorer / LoadImageW get exact native DPI sizes
+      including 40px (125%) and 96px (300%).
+    """
+    ordered = sorted({int(s) for s in sizes if 1 <= int(s) <= 256}, reverse=True)
+    frames: list[tuple[int, bytes]] = []
+    for sz in ordered:
+        buf = io.BytesIO()
+        master.resize((sz, sz), Image.Resampling.LANCZOS).save(buf, format="PNG", optimize=True)
+        frames.append((sz, buf.getvalue()))
+
+    header = struct.pack("<HHH", 0, 1, len(frames))
+    offset = 6 + 16 * len(frames)
+    dir_entries = bytearray()
+    payload = bytearray()
+    for sz, png_bytes in frames:
+        w_byte = 0 if sz >= 256 else sz
+        h_byte = 0 if sz >= 256 else sz
+        dir_entries.extend(struct.pack("<BBBBHHII", w_byte, h_byte, 0, 0, 1, 32, len(png_bytes), offset))
+        payload.extend(png_bytes)
+        offset += len(png_bytes)
+
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(header + bytes(dir_entries) + bytes(payload))
+
+
 def main():
+    parser = argparse.ArgumentParser(description="Generate Suji icon assets")
+    parser.add_argument("--ico-only", action="store_true", help="Only regenerate src-tauri/icons/icon.ico")
+    args = parser.parse_args()
+
     print("[suji-icons] Rendering 2048px supersampled masters...")
     desktop_master = render_app_icon_master(2048, rounded=True, circle=False, inset_ratio=0.045)
+
+    # Multi-resolution Windows ICO in descending order (256 -> 16)
+    ico_path = ICONS_DIR / "icon.ico"
+    write_multi_size_ico(desktop_master, ico_path, [256, 128, 96, 64, 48, 40, 32, 24, 16])
+    print(f"[suji-icons] Wrote multi-res {ico_path} ({ico_path.stat().st_size} B)")
+
+    if args.ico_only:
+        print("[suji-icons] --ico-only complete!")
+        return
+
     ios_master = render_app_icon_master(2048, rounded=False, circle=False, inset_ratio=0.0)
     android_legacy_master = render_app_icon_master(2048, rounded=True, circle=False, inset_ratio=0.05)
     android_round_master = render_app_icon_master(2048, rounded=False, circle=True, inset_ratio=0.0)
@@ -407,15 +453,6 @@ def main():
     }
     for name, (w, h) in desktop_targets.items():
         save_resized(desktop_master, ICONS_DIR / name, w, h)
-
-    # Multi-resolution Windows ICO (16, 24, 32, 48, 64, 128, 256)
-    ico_path = ICONS_DIR / "icon.ico"
-    desktop_master.resize((256, 256), Image.Resampling.LANCZOS).save(
-        ico_path,
-        format="ICO",
-        sizes=[(16, 16), (24, 24), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
-    )
-    print(f"[suji-icons] Wrote multi-res {ico_path} ({ico_path.stat().st_size} B)")
 
     # 2. iOS icon set in src-tauri/icons/ios/
     ios_targets = {

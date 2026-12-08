@@ -1731,7 +1731,7 @@ export const SettingsPanel = memo(function SettingsPanel({
           )}
 
           {capabilities.inAppUpdates && (
-            <UpdateSettingsSection mode="settingsOnly" hideDownloadSource active={active} />
+            <UpdateSettingsSection mode="full" hideDownloadSource active={active} />
           )}
         </section>
 

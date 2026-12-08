@@ -411,6 +411,10 @@
       "confirmInstall": "The app will save open content, close, install the update, and reopen when it is done. Continue?",
       "download": "Download Update",
       "downloaded": "Version {{version}} has finished downloading",
+      "downloadedReady": "Version {{version}} downloaded and ready to install",
+      "downloadingStatus": "Downloading version {{version}}...",
+      "lastChecked": "Last checked: {{time}}",
+      "neverChecked": "Not checked yet",
       "interval": {
         "custom": "{{hours}} hours",
         "daily": "Daily",

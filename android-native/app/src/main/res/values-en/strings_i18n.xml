@@ -424,6 +424,8 @@
     <string name="tr_settings_update_current_version">Current version: %1$s</string>
     <string name="tr_settings_update_download">Download Update</string>
     <string name="tr_settings_update_downloaded">Version %1$s has finished downloading</string>
+    <string name="tr_settings_update_downloaded_ready">Version %1$s downloaded and ready to install</string>
+    <string name="tr_settings_update_downloading_status">Downloading version %1$s...</string>
     <string name="tr_settings_update_error_already_running">An update task is already running</string>
     <string name="tr_settings_update_error_cancel_unavailable">There is no update task to cancel</string>
     <string name="tr_settings_update_error_cdk_empty">MirrorChyan CDK cannot be empty</string>
@@ -520,6 +522,7 @@
     <string name="tr_settings_update_interval_daily">Daily</string>
     <string name="tr_settings_update_interval_label">Check frequency</string>
     <string name="tr_settings_update_interval_weekly">Weekly</string>
+    <string name="tr_settings_update_last_checked">Last checked: %1$s</string>
     <string name="tr_settings_update_latest_version">Pending version: %1$s</string>
     <string name="tr_settings_update_loading">Reading update settings...</string>
     <string name="tr_settings_update_mirror_chyan_hide_cdk">Hide CDK</string>
@@ -529,6 +532,7 @@
     <string name="tr_settings_update_mirror_chyan_show_cdk">Show CDK</string>
     <string name="tr_settings_update_mirror_chyan_title">MirrorChyan CDK</string>
     <string name="tr_settings_update_msix_no_in_app_update">MSIX sideloaded builds don\'t support in-app updates. Get the latest version from GitHub or Microsoft Store.</string>
+    <string name="tr_settings_update_never_checked">Not checked yet</string>
     <string name="tr_settings_update_not_available">You are on the latest version</string>
     <string name="tr_settings_update_open_in_store">View updates in Microsoft Store</string>
     <string name="tr_settings_update_saved">Update settings saved</string>

@@ -392,6 +392,10 @@
       "confirmInstall": "應用會先儲存所有未儲存內容，然後關閉、安裝更新，並在完成後重新打開。是否繼續？",
       "download": "下載更新",
       "downloaded": "版本 {{version}} 已下載完成",
+      "downloadedReady": "版本 {{version}} 已下載完成，可立即安裝",
+      "downloadingStatus": "正在下載版本 {{version}}...",
+      "lastChecked": "上次檢查：{{time}}",
+      "neverChecked": "尚未檢查",
       "interval": {
         "custom": "{{hours}} 小時",
         "daily": "每天",

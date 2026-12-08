@@ -7812,7 +7812,7 @@ export function MainWindow({
               }}
             >
               <div
-                className={`absolute inset-y-0 -left-1 -right-1 ${isResizingSidebar ? "" : "group-hover:bg-bamboo/5"}`}
+                className={`absolute inset-y-0 left-0 -right-1.5 ${isResizingSidebar ? "" : "group-hover:bg-bamboo/5"}`}
               />
             </div>
           )}
@@ -8584,7 +8584,7 @@ export function MainWindow({
 
                       {!isPlainNote && renderMode === "split" && (
                         <div
-                          className={`w-2.5 shrink-0 cursor-col-resize group relative flex items-center justify-center transition-colors ${
+                          className={`w-2.5 ml-[2px] shrink-0 cursor-col-resize group relative flex items-center justify-center transition-colors ${
                             isResizingSplit ? "bg-bamboo/18" : "hover:bg-bamboo/10"
                           }`}
                           onMouseDown={(e) => {
@@ -8601,7 +8601,7 @@ export function MainWindow({
                             }`}
                           />
                           <div
-                            className={`absolute inset-y-0 -left-1 -right-1 ${isResizingSplit ? "" : "group-hover:bg-bamboo/5"}`}
+                            className={`absolute inset-y-0 left-0 -right-1 pointer-events-none ${isResizingSplit ? "" : "group-hover:bg-bamboo/5"}`}
                           />
                           {/* 常驻轻柔拖拽圆点指示器 */}
                           <div

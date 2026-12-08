@@ -151,6 +151,14 @@ impl MirrorChyanProvider {
     }
 }
 
+fn has_mirror_chyan_live_config(cdk: Option<&str>) -> bool {
+    let has_env_res_id = env::var(MIRROR_CHYAN_RES_ID_OVERRIDE_ENV)
+        .ok()
+        .is_some_and(|v| !v.trim().is_empty());
+    let has_cdk = cdk.is_some_and(|s| !s.trim().is_empty());
+    has_env_res_id || has_cdk
+}
+
 impl UpdateCheckProvider for MirrorChyanProvider {
     fn label(&self) -> &'static str {
         "MirrorChyan"
@@ -164,7 +172,7 @@ impl UpdateCheckProvider for MirrorChyanProvider {
         if let Some(manifest_path) = &self.manifest_path {
             return load_manifest_candidate(self.label(), manifest_path, context, priority, true);
         }
-        if self.offline {
+        if self.offline || !has_mirror_chyan_live_config(self.cdk.as_deref()) {
             return Err(errors::provider_not_configured(self.label()));
         }
         check_mirror_chyan_api(context, priority, self.cdk.as_deref())
@@ -359,11 +367,6 @@ impl UpdateCheckService {
                 Ok(ProviderCheck::NotAvailable) => {
                     debug_log!("提供者 {source:?} 返回无更新");
                     saw_not_available = true;
-                    // Mirror 酱返回无更新说明当前已是最新版，无需再查 GitHub。
-                    if matches!(source, DownloadSourceUsed::MirrorChyan) {
-                        debug_log!("Mirror 酱已确认无更新，跳过后续提供者");
-                        break;
-                    }
                 }
                 Err(error) => {
                     debug_log!(
@@ -393,6 +396,13 @@ impl UpdateCheckService {
                 candidate.can_download_from_github,
             );
             let asset_url = candidate.asset_url_for_source(recommended_source.as_ref());
+            let prev = &context.previous_state;
+            let already_downloaded = prev.status == UpdateStatus::Downloaded
+                && prev.latest_version.as_deref() == Some(candidate.version.as_str())
+                && prev
+                    .asset_path
+                    .as_deref()
+                    .is_some_and(|p| Path::new(p).is_file());
             let result = UpdateCheckResult {
                 status: UpdateCheckStatus::Available,
                 current_version: context.current_version_text(),
@@ -404,25 +414,52 @@ impl UpdateCheckService {
                 recommended_source: recommended_source.clone(),
                 asset_url: asset_url.clone(),
             };
-            let next_state = UpdateStateDto {
-                status: UpdateStatus::Available,
-                current_version: context.current_version_text(),
-                latest_version: Some(candidate.version),
-                channel: settings.channel.clone(),
-                asset_name: Some(candidate.asset_name),
-                asset_path: None,
-                asset_sha256: candidate.asset_sha256,
-                asset_size: Some(candidate.asset_size),
-                asset_url,
-                source: recommended_source,
-                checked_at: Some(Utc::now()),
-                downloaded_at: None,
-                install_log_path: None,
-                install_mode: None,
-                install_started_at: None,
-                install_scheduled_at: None,
-                install_kind: None,
-                last_error: None,
+            let next_state = if already_downloaded {
+                UpdateStateDto {
+                    status: UpdateStatus::Downloaded,
+                    current_version: context.current_version_text(),
+                    latest_version: Some(candidate.version),
+                    channel: settings.channel.clone(),
+                    asset_name: Some(candidate.asset_name),
+                    asset_path: prev.asset_path.clone(),
+                    asset_sha256: candidate.asset_sha256.or_else(|| prev.asset_sha256.clone()),
+                    asset_size: Some(if candidate.asset_size > 0 {
+                        candidate.asset_size
+                    } else {
+                        prev.asset_size.unwrap_or(0)
+                    }),
+                    asset_url,
+                    source: recommended_source.or_else(|| prev.source.clone()),
+                    checked_at: Some(Utc::now()),
+                    downloaded_at: prev.downloaded_at,
+                    install_log_path: None,
+                    install_mode: None,
+                    install_started_at: None,
+                    install_scheduled_at: None,
+                    install_kind: None,
+                    last_error: None,
+                }
+            } else {
+                UpdateStateDto {
+                    status: UpdateStatus::Available,
+                    current_version: context.current_version_text(),
+                    latest_version: Some(candidate.version),
+                    channel: settings.channel.clone(),
+                    asset_name: Some(candidate.asset_name),
+                    asset_path: None,
+                    asset_sha256: candidate.asset_sha256,
+                    asset_size: Some(candidate.asset_size),
+                    asset_url,
+                    source: recommended_source,
+                    checked_at: Some(Utc::now()),
+                    downloaded_at: None,
+                    install_log_path: None,
+                    install_mode: None,
+                    install_started_at: None,
+                    install_scheduled_at: None,
+                    install_kind: None,
+                    last_error: None,
+                }
             };
             return Ok((result, next_state));
         }
@@ -1558,5 +1595,60 @@ mod tests {
             Some("floral-notepaper_1.0.5_macos_aarch64_app.zip")
         );
         assert_eq!(saved_state.asset_size, Some(42));
+    }
+
+    #[test]
+    fn does_not_short_circuit_github_when_mirror_chyan_returns_not_available() {
+        let paths = test_paths("check-mirror-not-available-still-checks-github");
+        let mirror_manifest = write_manifest(&paths, "mirror.json", "1.0.3");
+        let github_manifest = write_manifest(&paths, "github.json", "1.0.5");
+        let service = UpdateCheckService::with_providers(
+            MirrorChyanProvider::with_manifest_path(mirror_manifest),
+            GithubProvider::with_manifest_path(github_manifest),
+        );
+        let settings = test_settings(CheckSourcePreference::MirrorChyanFirst);
+
+        let (result, next_state) = service
+            .evaluate(&settings, &test_context(InstallKind::MacosAppBundle))
+            .expect("github candidate should still be discovered");
+
+        assert_eq!(result.status, UpdateCheckStatus::Available);
+        assert_eq!(result.latest_version.as_deref(), Some("1.0.5"));
+        assert_eq!(next_state.status, UpdateStatus::Available);
+    }
+
+    #[test]
+    fn preserves_downloaded_state_when_recheck_finds_same_version_with_existing_file() {
+        let paths = test_paths("check-preserve-downloaded-state");
+        let github_manifest = write_manifest(&paths, "github.json", "1.0.5");
+        let installer_path = paths.downloads_dir().join("1.0.5").join("setup.exe");
+        fs::create_dir_all(installer_path.parent().expect("parent")).expect("create dl dir");
+        fs::write(&installer_path, b"downloaded-bytes").expect("write installer");
+        let downloaded_at = Utc::now() - chrono::Duration::minutes(10);
+
+        let mut context = test_context(InstallKind::MacosAppBundle);
+        context.previous_state.status = UpdateStatus::Downloaded;
+        context.previous_state.latest_version = Some("1.0.5".into());
+        context.previous_state.asset_path = Some(installer_path.to_string_lossy().to_string());
+        context.previous_state.downloaded_at = Some(downloaded_at);
+
+        let service = UpdateCheckService::with_providers(
+            MirrorChyanProvider::offline(),
+            GithubProvider::with_manifest_path(github_manifest),
+        );
+        let settings = test_settings(CheckSourcePreference::GithubFirst);
+
+        let (result, next_state) = service
+            .evaluate(&settings, &context)
+            .expect("recheck should succeed");
+
+        assert_eq!(result.status, UpdateCheckStatus::Available);
+        assert_eq!(next_state.status, UpdateStatus::Downloaded);
+        assert_eq!(
+            next_state.asset_path.as_deref(),
+            Some(installer_path.to_string_lossy().as_ref())
+        );
+        assert_eq!(next_state.downloaded_at, Some(downloaded_at));
+        assert!(next_state.checked_at.is_some());
     }
 }

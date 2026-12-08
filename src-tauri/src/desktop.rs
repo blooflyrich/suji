@@ -1146,6 +1146,9 @@ pub fn setup_desktop(app: &mut App) -> Result<(), Box<dyn Error>> {
     register_configured_global_shortcut(app.handle());
     setup_app_menu(app)?;
     setup_tray(app)?;
+    if let Some(main_window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        apply_crisp_window_icons(&main_window);
+    }
     schedule_notepad_prewarm(app.handle());
 
     if !std::env::args().any(|a| a == "--silent") {
@@ -1165,6 +1168,11 @@ pub fn setup_desktop(app: &mut App) -> Result<(), Box<dyn Error>> {
 }
 
 pub fn handle_window_event(window: &Window, event: &WindowEvent) {
+    if matches!(event, WindowEvent::ScaleFactorChanged { .. }) {
+        apply_crisp_window_handle_icons(window);
+        return;
+    }
+
     if matches!(event, WindowEvent::Focused(true)) {
         if let Some(rt) = window
             .app_handle()
@@ -1877,11 +1885,107 @@ fn open_or_focus_window(
     };
 
     let window = builder.build().map_err(crate::tauri_err)?;
+    apply_crisp_window_icons(&window);
 
     apply_window_bounds(&window, opts.bounds)?;
 
     Ok(label.to_string())
 }
+
+#[cfg(target_os = "windows")]
+fn apply_crisp_hwnd_icons(hwnd_raw: isize) {
+    const IDI_APPLICATION_ID: usize = 32512; // matches tauri-build winres icon resource ID
+    const IMAGE_ICON: u32 = 1;
+    const LR_DEFAULTCOLOR: u32 = 0x0000;
+    const LR_SHARED: u32 = 0x8000;
+    const WM_SETICON: u32 = 0x0080;
+    const ICON_SMALL: usize = 0;
+    const ICON_BIG: usize = 1;
+    const SM_CXICON: i32 = 11;
+    const SM_CYICON: i32 = 12;
+    const SM_CXSMICON: i32 = 49;
+    const SM_CYSMICON: i32 = 50;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetModuleHandleW(lp_module_name: *const u16) -> isize;
+    }
+    #[link(name = "user32")]
+    extern "system" {
+        fn GetDpiForWindow(hwnd: isize) -> u32;
+        fn GetSystemMetricsForDpi(n_index: i32, dpi: u32) -> i32;
+        fn LoadImageW(
+            h_inst: isize,
+            name: *const u16,
+            img_type: u32,
+            cx: i32,
+            cy: i32,
+            fu_load: u32,
+        ) -> isize;
+        fn SendMessageW(h_wnd: isize, msg: u32, w_param: usize, l_param: isize) -> isize;
+    }
+
+    if hwnd_raw == 0 {
+        return;
+    }
+    unsafe {
+        let h_inst = GetModuleHandleW(std::ptr::null());
+        if h_inst == 0 {
+            return;
+        }
+        let dpi = match GetDpiForWindow(hwnd_raw) {
+            0 => 96,
+            d => d,
+        };
+        let big_cx = GetSystemMetricsForDpi(SM_CXICON, dpi).max(32);
+        let big_cy = GetSystemMetricsForDpi(SM_CYICON, dpi).max(32);
+        let small_cx = GetSystemMetricsForDpi(SM_CXSMICON, dpi).max(16);
+        let small_cy = GetSystemMetricsForDpi(SM_CYSMICON, dpi).max(16);
+        let res_id = IDI_APPLICATION_ID as *const u16;
+        let big_icon = LoadImageW(
+            h_inst,
+            res_id,
+            IMAGE_ICON,
+            big_cx,
+            big_cy,
+            LR_DEFAULTCOLOR | LR_SHARED,
+        );
+        if big_icon != 0 {
+            SendMessageW(hwnd_raw, WM_SETICON, ICON_BIG, big_icon);
+        }
+        let small_icon = LoadImageW(
+            h_inst,
+            res_id,
+            IMAGE_ICON,
+            small_cx,
+            small_cy,
+            LR_DEFAULTCOLOR | LR_SHARED,
+        );
+        if small_icon != 0 {
+            SendMessageW(hwnd_raw, WM_SETICON, ICON_SMALL, small_icon);
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn apply_crisp_window_icons(window: &tauri::WebviewWindow) {
+    if let Ok(hwnd) = window.hwnd() {
+        apply_crisp_hwnd_icons(hwnd.0 as isize);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_crisp_window_icons(_window: &tauri::WebviewWindow) {}
+
+#[cfg(target_os = "windows")]
+fn apply_crisp_window_handle_icons(window: &Window) {
+    if let Ok(hwnd) = window.hwnd() {
+        apply_crisp_hwnd_icons(hwnd.0 as isize);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn apply_crisp_window_handle_icons(_window: &Window) {}
 
 fn apply_window_bounds(
     window: &tauri::WebviewWindow,
@@ -2869,5 +2973,31 @@ mod tests {
         assert!(permissions
             .iter()
             .any(|permission| permission.as_str() == Some("core:window:allow-set-focus")));
+    }
+
+    #[test]
+    fn windows_ico_starts_with_256px_and_contains_dpi_native_sizes() {
+        let raw = include_bytes!("../icons/icon.ico");
+        assert!(raw.len() > 6);
+        let count = u16::from_le_bytes([raw[4], raw[5]]) as usize;
+        assert!(count >= 9);
+        let sizes: Vec<u16> = (0..count)
+            .map(|idx| {
+                let off = 6 + idx * 16;
+                let w = raw[off];
+                if w == 0 {
+                    256
+                } else {
+                    u16::from(w)
+                }
+            })
+            .collect();
+        assert_eq!(sizes[0], 256);
+        for expected in [256u16, 128, 96, 64, 48, 40, 32, 24, 16] {
+            assert!(
+                sizes.contains(&expected),
+                "icon.ico missing {expected}px entry; found {sizes:?}"
+            );
+        }
     }
 }

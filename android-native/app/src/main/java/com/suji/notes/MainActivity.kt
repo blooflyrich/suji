@@ -47,6 +47,7 @@ import com.suji.notes.ui.state.AppSessionViewModel
 import com.suji.notes.ui.state.SujiRoute
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.SujiTheme
+import com.suji.notes.ui.theme.resolveSujiColors
 import java.lang.ref.WeakReference
 
 internal fun resolveSystemDarkMode(configUiMode: Int, uiModeManagerNightMode: Int?): Boolean {
@@ -54,6 +55,9 @@ internal fun resolveSystemDarkMode(configUiMode: Int, uiModeManagerNightMode: In
     if (nightMask == Configuration.UI_MODE_NIGHT_YES) return true
     return uiModeManagerNightMode == UiModeManager.MODE_NIGHT_YES
 }
+
+internal fun resolveLightStatusBars(isMultiWindow: Boolean, systemDark: Boolean, appIsDark: Boolean): Boolean =
+    if (isMultiWindow) !systemDark else !appIsDark
 
 /**
  * 精简版纯原生入口 Activity：
@@ -68,6 +72,8 @@ class MainActivity : AppCompatActivity() {
     private val wifiRecoveryMonitor by lazy { WifiRecoveryMonitor(applicationContext) { vm.onWifiRecovered() } }
     private var isMultiWindowState by mutableStateOf(false)
     private var systemDarkState by mutableStateOf(false)
+    private var latestAppIsDark: Boolean? = null
+    private var latestPaperArgb: Int? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         FloatingBubbleService.setAppInForeground(true)
@@ -76,11 +82,15 @@ class MainActivity : AppCompatActivity() {
         val splashScreen = installSplashScreen()
         splashScreen.setKeepOnScreenCondition { !vm.session.value.isReady }
         splashScreen.setOnExitAnimationListener { provider ->
+            reapplyWindowBarAppearances()
             val splashView = provider.view
             ObjectAnimator.ofFloat(splashView, View.ALPHA, 1f, 0f).apply {
                 duration = 130L
                 interpolator = DecelerateInterpolator(1.6f)
-                doOnEnd { runCatching { provider.remove() } }
+                doOnEnd {
+                    runCatching { provider.remove() }
+                    window.decorView.post { reapplyWindowBarAppearances() }
+                }
                 start()
             }
         }
@@ -89,9 +99,20 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         activeInstance = WeakReference(this)
         refreshWindowModeStates()
+        val initialSession = vm.session.value
+        val initialColors = resolveSujiColors(
+            paperThemeId = initialSession.paperThemeId,
+            themeMode = initialSession.themeMode,
+            systemDark = systemDarkState,
+            monetSeedHex = initialSession.monetSeedHex,
+            paperTexture = initialSession.paperTexture,
+            liquidGlass = initialSession.liquidGlassCards,
+            accentMode = initialSession.accentMode,
+            monetTintPaper = initialSession.monetTintPaper
+        )
         applyWindowBarAppearances(
-            appIsDark = systemDarkState,
-            paperArgb = if (systemDarkState) DARK_CAPTION_COLOR else LIGHT_PAPER_COLOR
+            appIsDark = initialColors.isDark,
+            paperArgb = initialColors.paper.toArgb()
         )
         handleIncomingIntent(intent)
 
@@ -113,7 +134,7 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     val colors = LocalSujiColors.current
 
-                    LaunchedEffect(colors.isDark, colors.paper, isMultiWindowState, systemDarkState) {
+                    LaunchedEffect(colors.isDark, colors.paper, isMultiWindowState, systemDarkState, session.isReady) {
                         applyWindowBarAppearances(appIsDark = colors.isDark, paperArgb = colors.paper.toArgb())
                     }
 
@@ -164,6 +185,8 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         refreshWindowModeStates()
+        reapplyWindowBarAppearances()
+        window.decorView.post { reapplyWindowBarAppearances() }
         FloatingBubbleService.setAppInForeground(true)
         FloatingBubbleService.setBubbleVisible(false)
         // 1:1 v3.2.2：再次打开/回到素记时复位「拖删临时隐藏」标记，并在前台静默拉活服务（showBubble=false 绝不前台闪球），
@@ -239,15 +262,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        reapplyWindowBarAppearances()
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            reapplyWindowBarAppearances()
+            window.decorView.post { reapplyWindowBarAppearances() }
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         refreshWindowModeStates(newConfig)
+        reapplyWindowBarAppearances()
     }
 
     override fun onMultiWindowModeChanged(isInMultiWindowMode: Boolean, newConfig: Configuration) {
         super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig)
         isMultiWindowState = isInMultiWindowMode
         systemDarkState = readSystemNightMode(newConfig)
+        reapplyWindowBarAppearances()
     }
 
     private fun refreshWindowModeStates(config: Configuration = resources.configuration) {
@@ -260,13 +298,31 @@ class MainActivity : AppCompatActivity() {
         return resolveSystemDarkMode(fallbackConfig.uiMode, uiModeMgr?.nightMode)
     }
 
+    private fun reapplyWindowBarAppearances() {
+        val appIsDark = latestAppIsDark ?: return
+        val paperArgb = latestPaperArgb ?: return
+        applyWindowBarAppearances(appIsDark = appIsDark, paperArgb = paperArgb)
+    }
+
     private fun applyWindowBarAppearances(appIsDark: Boolean, paperArgb: Int) {
+        latestAppIsDark = appIsDark
+        latestPaperArgb = paperArgb
         val decorBg = if (isMultiWindowState && systemDarkState) DARK_CAPTION_COLOR else paperArgb
         window.decorView.setBackgroundColor(decorBg)
+        val lightStatusBars = resolveLightStatusBars(isMultiWindowState, systemDarkState, appIsDark)
         val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.isAppearanceLightStatusBars = if (isMultiWindowState) !systemDarkState else !appIsDark
+        controller.isAppearanceLightStatusBars = lightStatusBars
         controller.isAppearanceLightNavigationBars = !appIsDark
 
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val statusMask = WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or
+                WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            val statusFlags = (if (lightStatusBars) WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS else 0) or
+                (if (!appIsDark) WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS else 0)
+            runCatching {
+                window.insetsController?.setSystemBarsAppearance(statusFlags, statusMask)
+            }
+        }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             val lightFlag = if (systemDarkState) 0 else WindowInsetsController.APPEARANCE_LIGHT_CAPTION_BARS
             val transFlag = if (isMultiWindowState) WindowInsetsController.APPEARANCE_TRANSPARENT_CAPTION_BAR_BACKGROUND else 0

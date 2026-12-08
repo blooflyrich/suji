@@ -3,9 +3,10 @@ use super::{
     download::UpdateDownloadService,
     errors,
     install::UpdateInstallService,
+    scheduler, settings,
     types::{
-        DownloadSourceUsed, UpdateCheckResult, UpdateDownloadResult, UpdateErrorDto,
-        UpdateInstallMode, UpdateInstallResult, UpdateStateDto, UpdateStatus,
+        DownloadSourceUsed, UpdateCheckResult, UpdateCheckStatus, UpdateDownloadResult,
+        UpdateErrorDto, UpdateInstallMode, UpdateInstallResult, UpdateStateDto, UpdateStatus,
     },
     ActiveTaskGuard, InstallPrepareState, InstallPrepareWindowStatus, UpdatePaths, UpdateTaskKind,
     UpdaterState,
@@ -70,9 +71,45 @@ pub async fn update_settings_save(
     if super::platform::current_platform().install_kind == super::types::InstallKind::WindowsMsix {
         return Err(errors::store_managed_manual_only());
     }
-    async_runtime::spawn_blocking(move || app.state::<UpdaterState>().save_settings(settings))
-        .await
-        .map_err(|e| AppError::new("taskJoin", format!("保存更新设置任务中断: {e}")))?
+    let app_handle = app.clone();
+    let (prev, saved) = async_runtime::spawn_blocking(move || {
+        let state = app.state::<UpdaterState>();
+        let prev = state.settings()?;
+        let saved = state.save_settings(settings)?;
+        Ok::<_, AppError>((prev, saved))
+    })
+    .await
+    .map_err(|e| AppError::new("taskJoin", format!("保存更新设置任务中断: {e}")))??;
+
+    if !prev.auto_download && saved.auto_download {
+        spawn_auto_download_if_needed(&app_handle);
+    }
+    if !prev.auto_check && saved.auto_check {
+        let app_for_check = app_handle.clone();
+        std::thread::spawn(move || {
+            let Some(state) = app_for_check.try_state::<UpdaterState>() else {
+                return;
+            };
+            let Ok(stored) = settings::load(state.paths()) else {
+                return;
+            };
+            if scheduler::should_auto_check_now(&stored, Utc::now()) {
+                if let Err(error) = run_automatic_update_check(app_for_check.clone(), state.inner())
+                {
+                    if error.code != "updateAlreadyRunning" {
+                        let payload = UpdateErrorDto::recoverable(
+                            error.code,
+                            error.message,
+                            Some("retry".into()),
+                        );
+                        let _ = app_for_check.emit("update://auto-check-error", payload);
+                    }
+                }
+            }
+        });
+    }
+
+    Ok(saved)
 }
 
 #[tauri::command]
@@ -142,7 +179,11 @@ pub async fn update_check(
         )
     })?;
 
-    finalize_update_check(&app, &result_paths, manual, &emit_version, result)
+    let finalized = finalize_update_check(&app, &result_paths, manual, &emit_version, result)?;
+    if finalized.status == UpdateCheckStatus::Available {
+        spawn_auto_download_if_needed(&app);
+    }
+    Ok(finalized)
 }
 
 #[tauri::command]
@@ -310,11 +351,94 @@ pub(crate) fn run_automatic_update_check(
     app: tauri::AppHandle,
     state: &UpdaterState,
 ) -> Result<UpdateCheckResult, AppError> {
-    let (task, paths) = prepare_update_check(&app, state)?;
-    let _task = task;
+    let check_result = {
+        let (task, paths) = prepare_update_check(&app, state)?;
+        let _task = task;
+        let cdk = state.get_mirror_chyan_cdk();
+        let result = run_update_check_blocking(&paths, false, state.current_version(), cdk);
+        finalize_update_check(&app, &paths, false, state.current_version(), result)?
+    };
+    if check_result.status == UpdateCheckStatus::Available {
+        spawn_auto_download_if_needed(&app);
+    }
+    Ok(check_result)
+}
+
+pub(crate) fn should_trigger_auto_download(
+    settings: &settings::StoredUpdateSettings,
+    state: &UpdateStateDto,
+) -> bool {
+    settings.auto_download
+        && state.status == UpdateStatus::Available
+        && state.latest_version.is_some()
+        && state.asset_name.is_some()
+}
+
+pub(crate) fn spawn_auto_download_if_needed(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<UpdaterState>() else {
+        return;
+    };
+    let Ok(stored) = settings::load(state.paths()) else {
+        return;
+    };
+    let Ok(current_state) = state.load_state() else {
+        return;
+    };
+    if !should_trigger_auto_download(&stored, &current_state) {
+        return;
+    }
+    let Ok(task) = state.begin_task(UpdateTaskKind::Download) else {
+        return;
+    };
+    let paths = state.paths().clone();
+    let current_version = state.current_version().to_string();
     let cdk = state.get_mirror_chyan_cdk();
-    let result = run_update_check_blocking(&paths, false, state.current_version(), cdk);
-    finalize_update_check(&app, &paths, false, state.current_version(), result)
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        run_automatic_update_download(app_handle, paths, current_version, cdk, task);
+    });
+}
+
+fn run_automatic_update_download(
+    app: tauri::AppHandle,
+    paths: UpdatePaths,
+    current_version: String,
+    cdk: Option<String>,
+    task: ActiveTaskGuard,
+) {
+    let _task = task;
+    let Some(cancel_flag) = _task.cancel_flag() else {
+        return;
+    };
+    let Ok(current_state) = super::state::load_with_current_version(&paths, &current_version)
+    else {
+        return;
+    };
+    if current_state.status != UpdateStatus::Available {
+        return;
+    }
+    let app_for_progress = app.clone();
+    let service = UpdateDownloadService::from_env().with_cdk(cdk);
+    match service.run(&paths, current_state, None, cancel_flag, |progress| {
+        let _ = app_for_progress.emit("update://download-progress", &progress);
+    }) {
+        Ok(_) => {
+            if let Ok(next_state) =
+                super::state::load_with_current_version(&paths, &current_version)
+            {
+                let payload = super::platform::inject_install_kind(
+                    next_state,
+                    super::platform::current_install_kind(),
+                );
+                let _ = app.emit("update://download-finished", &payload);
+            }
+        }
+        Err(error) => {
+            let error_payload =
+                load_saved_error_payload(&paths, &error, "retryDownload", &current_version);
+            let _ = app.emit("update://auto-check-error", &error_payload);
+        }
+    }
 }
 
 fn parse_download_source(source: &str) -> Result<DownloadSourceUsed, AppError> {
@@ -744,5 +868,43 @@ mod tests {
             install_prepare_timeout_for_pending_count(100),
             INSTALL_PREPARE_MAX_TIMEOUT
         );
+    }
+
+    #[test]
+    fn should_trigger_auto_download_requires_enabled_setting_and_available_status() {
+        let mut settings = settings::StoredUpdateSettings::default();
+        let mut state = UpdateStateDto::idle_with_version("1.0.0");
+        state.latest_version = Some("1.0.1".into());
+        state.asset_name = Some("suji_1.0.1_x64-setup.exe".into());
+
+        state.status = UpdateStatus::Available;
+        assert!(!should_trigger_auto_download(&settings, &state));
+
+        settings.auto_download = true;
+        assert!(should_trigger_auto_download(&settings, &state));
+
+        state.status = UpdateStatus::Downloaded;
+        assert!(!should_trigger_auto_download(&settings, &state));
+
+        state.status = UpdateStatus::Downloading;
+        assert!(!should_trigger_auto_download(&settings, &state));
+
+        state.status = UpdateStatus::Idle;
+        assert!(!should_trigger_auto_download(&settings, &state));
+    }
+
+    #[test]
+    fn check_guard_released_before_download_guard_can_begin() {
+        let updater = UpdaterState::new("1.0.0");
+        {
+            let _check_guard = updater
+                .begin_task(UpdateTaskKind::Check)
+                .expect("check guard");
+            let conflict = updater.begin_task(UpdateTaskKind::Download);
+            assert!(conflict.is_err());
+        }
+        let _download_guard = updater
+            .begin_task(UpdateTaskKind::Download)
+            .expect("download guard succeeds once check guard drops");
     }
 }

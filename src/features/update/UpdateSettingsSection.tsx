@@ -21,6 +21,7 @@ import {
   setMirrorChyanCdk,
 } from "./api";
 import {
+  formatLastCheckedTime,
   getInitialUpdateStatusNotice,
   getUpdateCheckCompletionNotice,
   getUpdateStatusHydrationNotice,
@@ -83,6 +84,8 @@ export function UpdateSettingsSection({
   const [notice, setNotice] = useState<UpdateInlineNotice | null>(() =>
     getInitialUpdateStatusNotice(initialStatus, t),
   );
+  const [settingsSavedHint, setSettingsSavedHint] = useState<string | null>(null);
+  const settingsHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const latestChannelRef = useRef<UpdateChannel>(
     initialSettings?.channel ?? initialStatus?.channel ?? "stable",
   );
@@ -213,6 +216,13 @@ export function UpdateSettingsSection({
             latestChannelRef.current = event.payload.channel;
             setDownloadProgress(null);
             setStatus((current) => mergeStatusPayload(current, event.payload));
+            setNotice({
+              tone: "success",
+              text: translateRef.current("settings.update.downloadedReady", {
+                version: event.payload.latestVersion ?? "--",
+                defaultValue: "版本 {{version}} 已下载完成，可立即安装",
+              }),
+            });
           }),
         );
 
@@ -259,6 +269,14 @@ export function UpdateSettingsSection({
               tone: "error",
               text: getUpdateErrorMessage(event.payload, translateRef.current),
             });
+            void getUpdateStatus()
+              .then((loaded) => {
+                if (!mounted) return;
+                setStatus(loaded);
+              })
+              .catch((err) =>
+                console.warn("failed to refresh update status after auto-check error", err),
+              );
           }),
         );
 
@@ -287,9 +305,14 @@ export function UpdateSettingsSection({
   const showCheckControls = mode !== "settingsOnly";
   const showSettingsControls = mode !== "checkOnly";
   const intervalValue: IntervalOption = String(settings?.checkIntervalHours ?? 24);
+  const isChecking = busyAction === "checking" || status?.status === "checking";
   const isDownloading = status?.status === "downloading";
   const isInstalling = status?.status === "installing";
-  const controlsDisabled = busyAction !== null || isDownloading;
+  const controlsDisabled = busyAction !== null || isDownloading || isInstalling;
+  const checkButtonDisabled = isChecking || isDownloading || isInstalling;
+  const lastCheckedFormatted = formatLastCheckedTime(
+    status?.checkedAt ?? settings?.lastAutoCheckAt ?? null,
+  );
   const canCancel = isDownloading && busyAction !== "cancel";
   const currentSource = downloadProgress?.source ?? status?.source ?? null;
   const totalBytes = downloadProgress?.totalBytes ?? status?.assetSize ?? null;
@@ -316,19 +339,26 @@ export function UpdateSettingsSection({
     status?.lastError?.action !== "retryDownload" &&
     !isInstalling;
 
+  useEffect(() => {
+    return () => {
+      if (settingsHintTimerRef.current) clearTimeout(settingsHintTimerRef.current);
+    };
+  }, []);
+
   const persistSettings = async (nextSettings: UpdateSettings) => {
     latestChannelRef.current = nextSettings.channel;
     setSettings(nextSettings);
     setBusyAction("settings");
-    setNotice(null);
+    if (settingsHintTimerRef.current) clearTimeout(settingsHintTimerRef.current);
     try {
       const saved = await saveUpdateSettings(nextSettings);
       setSettings(saved);
-      setNotice({
-        tone: "success",
-        text: t("settings.update.saved", { defaultValue: "更新设置已保存" }),
-      });
+      setSettingsSavedHint(t("settings.update.saved", { defaultValue: "更新设置已保存" }));
+      settingsHintTimerRef.current = setTimeout(() => {
+        setSettingsSavedHint(null);
+      }, 2200);
     } catch (error) {
+      setSettingsSavedHint(null);
       setNotice({ tone: "error", text: getUpdateErrorMessage(error, t) });
     } finally {
       setBusyAction(null);
@@ -429,6 +459,9 @@ export function UpdateSettingsSection({
     } finally {
       try {
         setStatus(await getUpdateStatus());
+        if (showSettingsControls) {
+          setSettings(await getUpdateSettings());
+        }
       } catch (refreshError) {
         console.warn("Failed to refresh update status after check", refreshError);
       }
@@ -561,12 +594,25 @@ export function UpdateSettingsSection({
       {showCheckControls ? (
         <>
           <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-[11px] font-body text-ink-faint">
-                {t("settings.update.title", { defaultValue: "更新" })}
-              </h3>
-              <p className="mt-1 text-[10px] font-mono text-ink-ghost">
-                {busyAction === "checking" || status?.status === "checking"
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h3 className="text-[11px] font-body text-ink-faint">
+                  {t("settings.update.title", { defaultValue: "更新" })}
+                </h3>
+                {settingsSavedHint ? (
+                  <span className="text-[10px] font-body text-bamboo">{settingsSavedHint}</span>
+                ) : null}
+              </div>
+              <p
+                className={`mt-1 text-[10.5px] font-mono ${
+                  !isChecking && notice?.tone === "error"
+                    ? "text-red-400"
+                    : !isChecking && notice?.tone === "success"
+                      ? "text-bamboo"
+                      : "text-ink-ghost"
+                }`}
+              >
+                {isChecking
                   ? t("settings.update.checking", {
                       defaultValue: "正在检查...",
                     })
@@ -577,14 +623,30 @@ export function UpdateSettingsSection({
                         defaultValue: "当前版本：{{version}}",
                       })}
               </p>
+              <p className="mt-0.5 text-[10px] font-mono tabular-nums text-ink-ghost">
+                {isChecking || notice
+                  ? `${t("settings.update.currentVersion", {
+                      version: currentVersion,
+                      defaultValue: "当前版本：{{version}}",
+                    })} · `
+                  : ""}
+                {lastCheckedFormatted
+                  ? t("settings.update.lastChecked", {
+                      time: lastCheckedFormatted,
+                      defaultValue: "上次检查：{{time}}",
+                    })
+                  : t("settings.update.neverChecked", {
+                      defaultValue: "尚未检查",
+                    })}
+              </p>
             </div>
             <button
               type="button"
-              disabled={controlsDisabled}
+              disabled={checkButtonDisabled}
               onClick={() => void handleCheck()}
-              className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer"
+              className="h-8 px-3 rounded-lg border border-paper-deep/45 text-[11px] text-ink-faint hover:text-bamboo hover:bg-bamboo-mist/50 disabled:opacity-50 disabled:cursor-not-allowed transition-colors cursor-pointer shrink-0"
             >
-              {busyAction === "checking"
+              {isChecking
                 ? t("settings.update.busy", { defaultValue: "处理中" })
                 : t("settings.update.check", { defaultValue: "检查更新" })}
             </button>

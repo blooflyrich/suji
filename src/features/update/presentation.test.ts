@@ -105,8 +105,51 @@ describe("update presentation helpers", () => {
     });
   });
 
-  test("only surfaces failed status on initial render", () => {
-    expect(getInitialUpdateStatusNotice(availableStatus, i18n.t.bind(i18n))).toBeNull();
+  test("surfaces available, downloaded, latest-checked, and failed statuses on initial render", () => {
+    expect(getInitialUpdateStatusNotice(availableStatus, i18n.t.bind(i18n))).toEqual({
+      tone: "success",
+      text: "发现新版本 1.0.4",
+    });
+
+    expect(
+      getInitialUpdateStatusNotice(
+        {
+          ...availableStatus,
+          status: "downloaded",
+          assetPath: "C:\\updates\\setup.exe",
+        },
+        i18n.t.bind(i18n),
+      ),
+    ).toEqual({
+      tone: "success",
+      text: "版本 1.0.4 已下载完成，可立即安装",
+    });
+
+    expect(
+      getInitialUpdateStatusNotice(
+        {
+          ...availableStatus,
+          status: "idle",
+          latestVersion: null,
+        },
+        i18n.t.bind(i18n),
+      ),
+    ).toEqual({
+      tone: "success",
+      text: "当前已是最新版本",
+    });
+
+    expect(
+      getInitialUpdateStatusNotice(
+        {
+          ...availableStatus,
+          status: "idle",
+          latestVersion: null,
+          checkedAt: null,
+        },
+        i18n.t.bind(i18n),
+      ),
+    ).toBeNull();
 
     expect(
       getInitialUpdateStatusNotice(

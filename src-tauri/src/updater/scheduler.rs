@@ -38,6 +38,13 @@ fn poll_auto_check(app: &AppHandle, now: DateTime<Utc>) -> Result<(), AppError> 
     Ok(())
 }
 
+pub(crate) fn should_auto_check_now(
+    settings: &settings::StoredUpdateSettings,
+    now: DateTime<Utc>,
+) -> bool {
+    should_auto_check(settings, now)
+}
+
 fn should_auto_check(settings: &settings::StoredUpdateSettings, now: DateTime<Utc>) -> bool {
     if !settings.auto_check {
         return false;
