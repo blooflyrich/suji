@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "suji"
-version = "4.0.4"
+version = "4.0.5"
 description = "Suji - lightweight local-first cross-platform note app"
 authors = ["Suji Contributors"]
 edition = "2021"
