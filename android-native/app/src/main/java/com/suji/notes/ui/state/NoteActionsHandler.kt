@@ -2,6 +2,7 @@ package com.suji.notes.ui.state
 
 import com.suji.notes.core.Note
 import com.suji.notes.core.NoteMetadata
+import com.suji.notes.core.QuickNoteContentComposer
 import com.suji.notes.core.SaveNoteRequest
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.ui.home.TagOrganizerEngine
@@ -44,6 +45,67 @@ class NoteActionsHandler(
                 onCreated(if (inVault) created.copy(privacy = "vault") else created)
             }.onFailure { err ->
                 onToast("新建笔记失败：${err.message}")
+            }
+        }
+    }
+
+    /**
+     * 首页长按 `+` 闪念速记直存（复用 `QuickNoteContentComposer` 与 `suji-core` `#标签` 自动解析）：
+     * 暗匣态严格执行「空壳建档 → 立即上锁 → 写回正文并触发标签抽取」防止公开主页短暂泄露。
+     */
+    fun createQuickThought(
+        rawText: String,
+        defaultNoteKind: String,
+        category: String,
+        inVault: Boolean,
+        savedToast: String,
+        savedVaultToast: String,
+        failedToastTemplate: (String) -> String,
+        onCommitted: () -> Unit = {}
+    ) {
+        val payload = QuickNoteContentComposer.composeQuickThought(rawText, defaultNoteKind) ?: return
+        val cleanCategory = if (inVault || category == HomeFilterEngine.UNCATEGORIZED_KEY) "" else category.trim()
+        scope.launch {
+            if (inVault) {
+                val created = repo.createNote(
+                    SaveNoteRequest(title = "", content = "", category = "", kind = payload.kind)
+                ).getOrElse { err ->
+                    onToast(failedToastTemplate(err.message.orEmpty()))
+                    return@launch
+                }
+                repo.setPrivacy(created.id, "vault").onFailure { err ->
+                    repo.softDeleteNote(created.id)
+                    repo.purgeNote(created.id)
+                    onToast(failedToastTemplate(err.message.orEmpty()))
+                    return@launch
+                }
+                repo.updateNote(
+                    created.id,
+                    SaveNoteRequest(title = payload.title, content = payload.content, category = "", kind = payload.kind)
+                ).onSuccess {
+                    onReloadNotes()
+                    onToast(savedVaultToast)
+                    onCommitted()
+                }.onFailure { err ->
+                    repo.softDeleteNote(created.id)
+                    repo.purgeNote(created.id)
+                    onToast(failedToastTemplate(err.message.orEmpty()))
+                }
+            } else {
+                repo.createNote(
+                    SaveNoteRequest(
+                        title = payload.title,
+                        content = payload.content,
+                        category = cleanCategory,
+                        kind = payload.kind
+                    )
+                ).onSuccess {
+                    onReloadNotes()
+                    onToast(savedToast)
+                    onCommitted()
+                }.onFailure { err ->
+                    onToast(failedToastTemplate(err.message.orEmpty()))
+                }
             }
         }
     }

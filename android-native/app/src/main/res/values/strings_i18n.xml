@@ -264,6 +264,14 @@
     <string name="tr_poster_watermark_placeholder">输入平铺水印文字…</string>
     <string name="tr_poster_watermark_toggle">斜向防盗水印</string>
     <string name="tr_poster_word_count_suffix">字</string>
+    <string name="tr_quick_thought_close">关闭闪念</string>
+    <string name="tr_quick_thought_insert_tag">插入 # 标签</string>
+    <string name="tr_quick_thought_placeholder">记一句闪念，支持 #标签…</string>
+    <string name="tr_quick_thought_save_failed">记录闪念失败：%1$s</string>
+    <string name="tr_quick_thought_saved_toast">已记录闪念</string>
+    <string name="tr_quick_thought_saved_vault_toast">已记录至私密暗匣</string>
+    <string name="tr_quick_thought_send">发送闪念</string>
+    <string name="tr_quick_thought_vault_placeholder">在暗匣记一句闪念，支持 #标签…</string>
     <string name="tr_settings_appearance_subtitle">纸色、肌理与版心实时生效</string>
     <string name="tr_settings_appearance_title">外观与宣纸质感</string>
     <string name="tr_settings_auto_save_external_file">外部文件自动保存</string>

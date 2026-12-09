@@ -19,7 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -186,8 +185,6 @@ fun WaterfallCardFooter(note: NoteMetadata) {
     val colors = LocalSujiColors.current
     val metaStyle = sujiTightTextStyle(FontFamily.Monospace, 9.sp, 11.sp, colors.inkGhost)
 
-    HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.32f), thickness = 0.5.dp)
-    Spacer(Modifier.height(5.dp))
     Row(
         modifier = Modifier.fillMaxWidth().height(16.dp),
         verticalAlignment = Alignment.CenterVertically,

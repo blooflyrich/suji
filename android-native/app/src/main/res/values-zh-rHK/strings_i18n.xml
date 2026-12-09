@@ -264,6 +264,14 @@
     <string name="tr_poster_watermark_placeholder">輸入平鋪浮水印文字…</string>
     <string name="tr_poster_watermark_toggle">斜向防盜浮水印</string>
     <string name="tr_poster_word_count_suffix">字</string>
+    <string name="tr_quick_thought_close">關閉閃念</string>
+    <string name="tr_quick_thought_insert_tag">插入 # 標籤</string>
+    <string name="tr_quick_thought_placeholder">記一句閃念，支援 #標籤…</string>
+    <string name="tr_quick_thought_save_failed">記錄閃念失敗：%1$s</string>
+    <string name="tr_quick_thought_saved_toast">已記錄閃念</string>
+    <string name="tr_quick_thought_saved_vault_toast">已記錄至私密暗匣</string>
+    <string name="tr_quick_thought_send">傳送閃念</string>
+    <string name="tr_quick_thought_vault_placeholder">在暗匣記一句閃念，支援 #標籤…</string>
     <string name="tr_settings_appearance_subtitle">紙色、肌理與版心即時生效</string>
     <string name="tr_settings_appearance_title">外觀與宣紙質感</string>
     <string name="tr_settings_auto_save_external_file">外部檔案自動儲存</string>

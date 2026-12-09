@@ -3920,7 +3920,7 @@ const MAX_NOTE_TAGS: usize = 20;
 const MAX_TAG_CHARS: usize = 32;
 
 fn is_tag_body_char(c: char) -> bool {
-    c.is_alphanumeric() || c == '_' || c == '-' || c == '/'
+    c.is_alphanumeric() || c == '_' || c == '-' || c == '/' || c == '／'
 }
 
 fn is_hex_color_like(tag: &str) -> bool {
@@ -3928,7 +3928,11 @@ fn is_hex_color_like(tag: &str) -> bool {
 }
 
 fn sanitize_single_tag(raw: &str) -> Option<String> {
-    let trimmed = raw.trim().trim_start_matches('#').trim().trim_matches('/');
+    let trimmed = raw
+        .trim()
+        .trim_start_matches(['#', '＃'])
+        .trim()
+        .trim_matches(['/', '／']);
     if trimmed.is_empty() {
         return None;
     }
@@ -3936,7 +3940,7 @@ fn sanitize_single_tag(raw: &str) -> Option<String> {
     let mut prev_slash = false;
     let mut count = 0usize;
     for ch in trimmed.chars() {
-        if ch == '/' {
+        if ch == '/' || ch == '／' {
             if prev_slash || normalized.is_empty() {
                 continue;
             }
@@ -4053,6 +4057,61 @@ fn matches_tag_for_delete(
         .all(|(seg, target)| seg.to_lowercase() == *target)
 }
 
+fn strip_urls_for_tags(plain: &str) -> String {
+    let chars: Vec<char> = plain.chars().collect();
+    let mut out = String::with_capacity(plain.len());
+    let mut i = 0usize;
+    while i < chars.len() {
+        let match_len = if starts_with_ascii_ignore_case(&chars[i..], "https://") {
+            8
+        } else if starts_with_ascii_ignore_case(&chars[i..], "http://") {
+            7
+        } else {
+            0
+        };
+        if match_len > 0 {
+            out.push(' ');
+            i += match_len;
+            while i < chars.len() && !is_url_terminator_for_tags(chars[i]) {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn starts_with_ascii_ignore_case(chars: &[char], prefix: &str) -> bool {
+    let len = prefix.len();
+    chars.len() >= len
+        && chars[..len]
+            .iter()
+            .zip(prefix.bytes())
+            .all(|(ch, b)| ch.is_ascii() && (*ch as u8).eq_ignore_ascii_case(&b))
+}
+
+fn is_url_terminator_for_tags(ch: char) -> bool {
+    ch.is_whitespace()
+        || matches!(
+            ch,
+            ')' | ']'
+                | '>'
+                | '"'
+                | '\''
+                | '）'
+                | '】'
+                | '》'
+                | '，'
+                | '。'
+                | '、'
+                | '；'
+                | '！'
+                | '？'
+        )
+}
+
 /// v1.9.0：从 Markdown / HTML 富文本正文中自动解析 `#标签`（支持层级 `#交易/复盘`）。
 /// 自动避开围栏代码块、行内代码、Markdown 标题（`# 标题`）、HTML 标签属性（如 `color:#fff`）、URL 锚点与十六进制色值。
 pub(crate) fn extract_inline_tags(content: &str) -> Vec<String> {
@@ -4109,19 +4168,21 @@ pub(crate) fn extract_inline_tags(content: &str) -> Vec<String> {
         }
     }
 
-    let chars: Vec<char> = plain.chars().collect();
+    let plain_no_urls = strip_urls_for_tags(&plain);
+    let chars: Vec<char> = plain_no_urls.chars().collect();
     let mut found = Vec::new();
     let mut i = 0usize;
     while i < chars.len() {
-        if chars[i] != '#' {
+        if chars[i] != '#' && chars[i] != '＃' {
             i += 1;
             continue;
         }
         let prev_ok = i == 0
             || chars[i - 1].is_whitespace()
+            || !chars[i - 1].is_ascii()
             || matches!(
                 chars[i - 1],
-                '(' | '（' | '[' | '【' | ',' | '，' | '、' | ';' | '；' | ':' | '：' | '。'
+                '(' | '[' | '{' | ',' | ';' | ':' | '!' | '?' | '"' | '\'' | ')' | ']' | '}'
             );
         if !prev_ok || i + 1 >= chars.len() {
             i += 1;
@@ -4137,7 +4198,7 @@ pub(crate) fn extract_inline_tags(content: &str) -> Vec<String> {
             j += 1;
         }
         let candidate: String = chars[i + 1..j].iter().collect();
-        let trimmed = candidate.trim_matches('/');
+        let trimmed = candidate.trim_matches(['/', '／']);
         // 跳过纯数字序号（如 `(#4)`、`#1`、`#42`）与十六进制色值（如 `#f6f3ec`）
         let all_ascii_digits = trimmed.chars().all(|c| c.is_ascii_digit());
         if !trimmed.is_empty() && !all_ascii_digits && !is_hex_color_like(trimmed) {
@@ -6463,6 +6524,26 @@ mod tests {
 ```";
         let tags = extract_inline_tags(content);
         assert_eq!(tags, vec!["交易/早盘", "灵感", "摘录"]);
+    }
+
+    #[test]
+    fn extract_inline_tags_supports_cjk_adjacent_hash_and_fullwidth_ime_marks() {
+        assert_eq!(
+            extract_inline_tags("今天想到一个点子#灵感/随笔"),
+            vec!["灵感/随笔"]
+        );
+        assert_eq!(extract_inline_tags("测试！#灵感/随笔"), vec!["灵感/随笔"]);
+        assert_eq!(extract_inline_tags("测试 ＃灵感/随笔"), vec!["灵感/随笔"]);
+        assert_eq!(extract_inline_tags("测试 #灵感／随笔"), vec!["灵感/随笔"]);
+        assert_eq!(
+            extract_inline_tags("<div>明天写#灵感/随笔</div>"),
+            vec!["灵感/随笔"]
+        );
+        assert_eq!(
+            extract_inline_tags("参考 https://zh.wikipedia.org/wiki/苹果#历史，顺便记 #灵感/随笔"),
+            vec!["灵感/随笔"]
+        );
+        assert!(extract_inline_tags("C#9 与 foo#bar 以及 #12 和 #fff 还有 # 一级标题").is_empty());
     }
 
     #[test]

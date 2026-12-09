@@ -10,6 +10,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -99,6 +100,7 @@ fun HomeBottomDock(
     onOpenCategories: () -> Unit,
     onQuickVoice: () -> Unit,
     onCreateDefault: () -> Unit,
+    onOpenQuickThought: () -> Unit = {},
     onToggleCreateMenu: (Boolean) -> Unit,
     onCreateMarkdown: () -> Unit,
     onCreatePlain: () -> Unit,
@@ -198,6 +200,7 @@ fun HomeBottomDock(
                     createMenuOpen = createMenuOpen,
                     // 新建笔记即将切入编辑态，仅清搜索焦点、不发送异步 hideSoftInput 避免与编辑器输入法竞态
                     onCreateDefault = { clearSearchFocus(hideKeyboard = false); onCreateDefault() },
+                    onOpenQuickThought = { clearSearchFocus(hideKeyboard = false); onOpenQuickThought() },
                     onToggleMenu = { clearSearchFocus(); onToggleCreateMenu(!createMenuOpen) }
                 )
             }
@@ -341,6 +344,7 @@ private fun BottomDockSearchCapsule(
 private fun BottomDockCreateSplitButton(
     createMenuOpen: Boolean,
     onCreateDefault: () -> Unit,
+    onOpenQuickThought: () -> Unit,
     onToggleMenu: () -> Unit
 ) {
     val colors = LocalSujiColors.current
@@ -359,7 +363,13 @@ private fun BottomDockCreateSplitButton(
         Box(
             modifier = Modifier
                 .fillMaxHeight()
-                .clickable(splitInteraction, LocalIndication.current, role = Role.Button) { haptics.tick(); onCreateDefault() }
+                .combinedClickable(
+                    interactionSource = splitInteraction,
+                    indication = LocalIndication.current,
+                    role = Role.Button,
+                    onClick = { haptics.tick(); onCreateDefault() },
+                    onLongClick = { haptics.confirm(); onOpenQuickThought() }
+                )
                 .padding(start = 13.dp, end = 9.dp),
             contentAlignment = Alignment.Center
         ) { Icon(Icons.Rounded.Add, sujiString(R.string.tr_main_sidebar_new_note), tint = colors.onAccent, modifier = Modifier.size(21.dp)) }

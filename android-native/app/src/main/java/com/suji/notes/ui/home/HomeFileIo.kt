@@ -24,6 +24,7 @@ data class HomeActions(
     val resolveCoverFile: (String) -> File,
     val onSelectNote: (String, EditorAnchorOrigin) -> Unit,
     val onCreateNote: (kindOverride: String?, categoryOverride: String?) -> Unit,
+    val onCreateQuickThought: (String) -> Unit,
     val onTogglePin: (String) -> Unit,
     val onSaveTags: (String, List<String>) -> Unit,
     val onMoveCategory: (String, String) -> Unit,
@@ -146,11 +147,14 @@ internal fun HomeOverlayLayer(
     syncPopoverOpen: Boolean,
     createMenuOpen: Boolean,
     tagDrawerOpen: Boolean,
+    quickThoughtOpen: Boolean,
     longPressNote: NoteMetadata?,
     onSearchFocusChange: (Boolean) -> Unit,
     onDismissSync: () -> Unit,
     onToggleCreateMenu: (Boolean) -> Unit,
     onDismissTagDrawer: () -> Unit,
+    onOpenQuickThought: () -> Unit,
+    onDismissQuickThought: () -> Unit,
     onOpenTagActions: (String) -> Unit,
     onDismissLongPress: () -> Unit,
     onDismissAll: () -> Unit,
@@ -172,6 +176,7 @@ internal fun HomeOverlayLayer(
         onOpenCategories = { onDismissAll(); actions.onOpenCategories() },
         onQuickVoice = { onDismissAll(); actions.onQuickVoice() },
         onCreateDefault = { onDismissAll(); actions.onCreateNote(null, null) },
+        onOpenQuickThought = onOpenQuickThought,
         onToggleCreateMenu = onToggleCreateMenu,
         onCreateMarkdown = { onDismissAll(); actions.onCreateNote("markdown", null) },
         onCreatePlain = { onDismissAll(); actions.onCreateNote("plain", null) },
@@ -216,5 +221,16 @@ internal fun HomeOverlayLayer(
         onOpenPoster = actions.onOpenPoster,
         onExportMarkdown = { target -> shareExportedMarkdown(context, target, actions.onExportMarkdownFile, actions.onToast) },
         onDeleteNote = actions.onDeleteNote
+    )
+
+    QuickThoughtBar(
+        visible = quickThoughtOpen,
+        inVaultView = vaultState.inVaultView,
+        dockHaze = dockHaze,
+        onDismiss = onDismissQuickThought,
+        onSubmit = { text ->
+            onDismissQuickThought()
+            actions.onCreateQuickThought(text)
+        }
     )
 }

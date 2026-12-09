@@ -68,6 +68,7 @@ fun HomeScreen(
     var syncPopoverOpen by remember { mutableStateOf(false) }
     var createMenuOpen by remember { mutableStateOf(false) }
     var tagDrawerOpen by remember { mutableStateOf(false) }
+    var quickThoughtOpen by remember { mutableStateOf(false) }
     var searchFocused by remember { mutableStateOf(false) }
     var longPressNote by remember { mutableStateOf<NoteMetadata?>(null) }
     var tagDialogNote by remember { mutableStateOf<NoteMetadata?>(null) }
@@ -91,7 +92,7 @@ fun HomeScreen(
     }
 
     fun closePopupsOnly() {
-        syncPopoverOpen = false; createMenuOpen = false; tagDrawerOpen = false; longPressNote = null
+        syncPopoverOpen = false; createMenuOpen = false; tagDrawerOpen = false; quickThoughtOpen = false; longPressNote = null
     }
 
     fun dismissPopups() {
@@ -99,7 +100,7 @@ fun HomeScreen(
         closePopupsOnly()
     }
 
-    LaunchedEffect(tagDrawerOpen) { onTagDrawerOpenChange?.invoke(tagDrawerOpen) }
+    LaunchedEffect(tagDrawerOpen, quickThoughtOpen) { onTagDrawerOpenChange?.invoke(tagDrawerOpen || quickThoughtOpen) }
     // 底层常驻首页仅收起自身弹层，严禁在子页（如新建笔记编辑页）激活期间抢调用全局 clearFocus/hide 杀掉前台键盘
     LaunchedEffect(session.route, vaultState.inVaultView) { closePopupsOnly() }
     LaunchedEffect(dismissSignal) { if (dismissSignal > 0) closePopupsOnly() }
@@ -109,7 +110,9 @@ fun HomeScreen(
             .distinctUntilChanged()
             .collect { scrolling -> if (scrolling && latestSearchFocused) clearInputFocus() }
     }
-    if (vaultState.inVaultView && vaultState.vaultUnlocked && !tagDrawerOpen) {
+    if (quickThoughtOpen) {
+        BackHandler { clearInputFocus(); quickThoughtOpen = false }
+    } else if (vaultState.inVaultView && vaultState.vaultUnlocked && !tagDrawerOpen) {
         BackHandler { actions.onLockVault() }
     } else if (syncPopoverOpen || createMenuOpen) {
         BackHandler { dismissPopups() }
@@ -130,11 +133,11 @@ fun HomeScreen(
             expandedTreePaths = expandedTreePaths,
             onExpandedTreePathsChange = { expandedTreePaths = it },
             onClearSearchFocus = ::clearInputFocus,
-            onToggleSyncPopover = { createMenuOpen = false; tagDrawerOpen = false; syncPopoverOpen = !syncPopoverOpen },
+            onToggleSyncPopover = { createMenuOpen = false; tagDrawerOpen = false; quickThoughtOpen = false; syncPopoverOpen = !syncPopoverOpen },
             onLongPressNote = { dismissPopups(); longPressNote = it },
             onLongPressCategory = { manageCategoryPath = it },
             onLongPressTag = { dismissPopups(); tagManageState = TagManageDialogState.QuickActions(it) },
-            onOpenTagDrawer = { clearInputFocus(); syncPopoverOpen = false; createMenuOpen = false; tagDrawerOpen = true },
+            onOpenTagDrawer = { clearInputFocus(); syncPopoverOpen = false; createMenuOpen = false; quickThoughtOpen = false; tagDrawerOpen = true },
             onDismissPopups = ::dismissPopups,
             actions = actions
         )
@@ -148,14 +151,20 @@ fun HomeScreen(
             syncPopoverOpen = syncPopoverOpen,
             createMenuOpen = createMenuOpen,
             tagDrawerOpen = tagDrawerOpen,
+            quickThoughtOpen = quickThoughtOpen,
             longPressNote = longPressNote,
             onSearchFocusChange = { focused ->
                 searchFocused = focused
-                if (focused) { createMenuOpen = false; syncPopoverOpen = false; tagDrawerOpen = false }
+                if (focused) { createMenuOpen = false; syncPopoverOpen = false; tagDrawerOpen = false; quickThoughtOpen = false }
             },
             onDismissSync = { syncPopoverOpen = false },
-            onToggleCreateMenu = { open -> if (open) { clearInputFocus(); syncPopoverOpen = false; tagDrawerOpen = false }; createMenuOpen = open },
+            onToggleCreateMenu = { open -> if (open) { clearInputFocus(); syncPopoverOpen = false; tagDrawerOpen = false; quickThoughtOpen = false }; createMenuOpen = open },
             onDismissTagDrawer = { tagDrawerOpen = false },
+            onOpenQuickThought = {
+                syncPopoverOpen = false; createMenuOpen = false; tagDrawerOpen = false; longPressNote = null
+                quickThoughtOpen = true
+            },
+            onDismissQuickThought = { quickThoughtOpen = false },
             onOpenTagActions = { tagManageState = TagManageDialogState.QuickActions(it) },
             onDismissLongPress = { longPressNote = null },
             onDismissAll = ::dismissPopups,

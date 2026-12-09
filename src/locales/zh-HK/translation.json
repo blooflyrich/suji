@@ -781,5 +781,15 @@
   },
   "cardWall": {
     "loadMore": "已顯示 {{shown}} / {{total}} 篇 · 點擊載入更多"
+  },
+  "quickThought": {
+    "placeholder": "記一句閃念，支援 #標籤…",
+    "vaultPlaceholder": "在暗匣記一句閃念，支援 #標籤…",
+    "insertTag": "插入 # 標籤",
+    "send": "傳送閃念",
+    "close": "關閉閃念",
+    "savedToast": "已記錄閃念",
+    "savedVaultToast": "已記錄至私密暗匣",
+    "saveFailed": "記錄閃念失敗：{{reason}}"
   }
 }

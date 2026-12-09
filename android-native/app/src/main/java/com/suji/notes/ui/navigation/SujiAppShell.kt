@@ -264,6 +264,18 @@ private fun rememberHomeActions(
             resolveCoverFile = vm.repo::resolveMediaFile,
             onSelectNote = { id, anchor -> vm.openNote(id, anchor = anchor) },
             onCreateNote = { kind, cat -> vm.createNewNote(kind, cat) },
+            onCreateQuickThought = { rawText ->
+                val inVault = vm.vault.state.value.inVaultView && vm.vault.state.value.vaultUnlocked
+                vm.noteActions.createQuickThought(
+                    rawText = rawText,
+                    defaultNoteKind = vm.session.value.defaultNoteKind,
+                    category = vm.homeFilter.query.value.selectedCategory,
+                    inVault = inVault,
+                    savedToast = res.getString(R.string.tr_quick_thought_saved_toast),
+                    savedVaultToast = res.getString(R.string.tr_quick_thought_saved_vault_toast),
+                    failedToastTemplate = { reason -> res.getString(R.string.tr_quick_thought_save_failed, reason) }
+                )
+            },
             onTogglePin = vm.noteActions::togglePin,
             onSaveTags = vm.noteActions::setTags,
             onMoveCategory = vm.noteActions::moveNoteCategory,

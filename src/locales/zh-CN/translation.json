@@ -800,5 +800,15 @@
   },
   "cardWall": {
     "loadMore": "已显示 {{shown}} / {{total}} 篇 · 点击加载更多"
+  },
+  "quickThought": {
+    "placeholder": "记一句闪念，支持 #标签…",
+    "vaultPlaceholder": "在暗匣记一句闪念，支持 #标签…",
+    "insertTag": "插入 # 标签",
+    "send": "发送闪念",
+    "close": "关闭闪念",
+    "savedToast": "已记录闪念",
+    "savedVaultToast": "已记录至私密暗匣",
+    "saveFailed": "记录闪念失败：{{reason}}"
   }
 }

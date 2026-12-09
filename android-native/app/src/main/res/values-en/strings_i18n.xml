@@ -264,6 +264,14 @@
     <string name="tr_poster_watermark_placeholder">Enter repeating watermark text…</string>
     <string name="tr_poster_watermark_toggle">Diagonal watermark</string>
     <string name="tr_poster_word_count_suffix">words</string>
+    <string name="tr_quick_thought_close">Close quick thought</string>
+    <string name="tr_quick_thought_insert_tag">Insert # tag</string>
+    <string name="tr_quick_thought_placeholder">Jot a quick thought, #tags supported…</string>
+    <string name="tr_quick_thought_save_failed">Failed to save thought: %1$s</string>
+    <string name="tr_quick_thought_saved_toast">Thought saved</string>
+    <string name="tr_quick_thought_saved_vault_toast">Saved to Private Vault</string>
+    <string name="tr_quick_thought_send">Send thought</string>
+    <string name="tr_quick_thought_vault_placeholder">Jot a private thought in Vault, #tags supported…</string>
     <string name="tr_settings_appearance_subtitle">Paper palette, grain &amp; layout</string>
     <string name="tr_settings_appearance_title">Appearance &amp; Paper</string>
     <string name="tr_settings_auto_save_external_file">Auto-save external files</string>

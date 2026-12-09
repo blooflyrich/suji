@@ -3,6 +3,7 @@ package com.suji.notes.core
 import android.content.Context
 import com.suji.notes.FloatingBubbleStore
 import com.suji.notes.ui.editor.PlainHtmlCodec
+import com.suji.notes.ui.theme.normalizeTag
 import kotlinx.serialization.Serializable
 
 data class QuickNoteDrainResult(
@@ -14,6 +15,13 @@ data class QuickNoteDrainResult(
     val failedCount: Int = 0,
     val missingTargetCount: Int = 0,
     val lastError: String? = null
+)
+
+data class QuickThoughtPayload(
+    val title: String,
+    val content: String,
+    val kind: String,
+    val extractedTags: List<String>
 )
 
 @Serializable
@@ -236,5 +244,156 @@ internal object QuickNoteContentComposer {
                 }
             }
         }
+    }
+
+    private val WHITESPACE_RE = Regex("""\s+""")
+
+    fun extractInlineTags(rawText: String): List<String> {
+        val plain = stripUrlsForTags(stripCodeAndHtmlForTags(rawText))
+        val found = LinkedHashMap<String, String>()
+        var i = 0
+        while (i < plain.length) {
+            if (plain[i] != '#' && plain[i] != '＃') {
+                i++
+                continue
+            }
+            val prevOk = i == 0 || isTagLeadBoundary(plain[i - 1])
+            if (!prevOk || i + 1 >= plain.length || !plain[i + 1].isLetterOrDigit()) {
+                i++
+                continue
+            }
+            var j = i + 1
+            while (j < plain.length && isTagBodyChar(plain[j])) j++
+            val candidate = plain.substring(i + 1, j).trim('/', '／')
+            val allAsciiDigits = candidate.isNotEmpty() && candidate.all { it in '0'..'9' }
+            if (candidate.isNotEmpty() && !allAsciiDigits && !isHexColorLike(candidate)) {
+                val norm = normalizeTag(candidate)
+                if (norm.isNotEmpty()) found.putIfAbsent(norm.lowercase(), norm)
+            }
+            i = j
+        }
+        return found.values.toList()
+    }
+
+    fun composeQuickThought(rawText: String, defaultNoteKind: String): QuickThoughtPayload? {
+        val normalized = rawText.replace("\r\n", "\n").replace("\r", "\n").trim()
+        if (normalized.isEmpty()) return null
+        val kind = if (defaultNoteKind == "plain") "plain" else "markdown"
+        val tags = extractInlineTags(normalized)
+        val firstLine = normalized.lineSequence().firstOrNull { it.isNotBlank() }?.trim().orEmpty()
+        val cleanLine = stripUrlsForTags(firstLine)
+        val cleanFirstLine = stripStandaloneInlineTags(cleanLine).replace(WHITESPACE_RE, " ").trim()
+        val title = (cleanFirstLine.ifEmpty { firstLine }).take(24)
+        val content = if (kind == "plain") quickTextToPlainHtml(normalized) else normalized
+        return QuickThoughtPayload(title = title, content = content, kind = kind, extractedTags = tags)
+    }
+
+    private fun stripCodeAndHtmlForTags(content: String): String {
+        val cleaned = StringBuilder(content.length)
+        var inFence = false
+        for (line in content.lineSequence()) {
+            val trimmedStart = line.trimStart()
+            if (trimmedStart.startsWith("```") || trimmedStart.startsWith("~~~")) {
+                inFence = !inFence
+                cleaned.append('\n')
+                continue
+            }
+            if (inFence) {
+                cleaned.append('\n')
+                continue
+            }
+            var rest = trimmedStart
+            var hashes = 0
+            while (hashes < rest.length && rest[hashes] == '#') hashes++
+            if (hashes in 1..6) {
+                val after = rest.substring(hashes)
+                if (after.isEmpty() || after[0] == ' ' || after[0] == '\t') {
+                    rest = after.trimStart()
+                }
+            }
+            cleaned.append(rest).append('\n')
+        }
+        val plain = StringBuilder(cleaned.length)
+        var inHtml = false
+        var inCode = false
+        for (ch in cleaned) {
+            if (inHtml) {
+                if (ch == '>') {
+                    inHtml = false
+                    plain.append(' ')
+                }
+                continue
+            }
+            if (ch == '<' && !inCode) {
+                inHtml = true
+                plain.append(' ')
+                continue
+            }
+            if (ch == '`') {
+                inCode = !inCode
+                plain.append(' ')
+                continue
+            }
+            if (!inCode) plain.append(ch)
+        }
+        return plain.toString()
+    }
+
+    private fun stripUrlsForTags(plain: String): String {
+        if (!plain.contains("http", ignoreCase = true)) return plain
+        val out = StringBuilder(plain.length)
+        var i = 0
+        while (i < plain.length) {
+            val matchLen = when {
+                plain.regionMatches(i, "https://", 0, 8, ignoreCase = true) -> 8
+                plain.regionMatches(i, "http://", 0, 7, ignoreCase = true) -> 7
+                else -> 0
+            }
+            if (matchLen > 0) {
+                out.append(' ')
+                i += matchLen
+                while (i < plain.length && !isUrlTerminatorForTags(plain[i])) i++
+                continue
+            }
+            out.append(plain[i])
+            i++
+        }
+        return out.toString()
+    }
+
+    private fun isUrlTerminatorForTags(ch: Char): Boolean =
+        ch.isWhitespace() || ch in charArrayOf(')', ']', '>', '"', '\'', '）', '】', '》', '，', '。', '、', '；', '！', '？')
+
+    private fun stripStandaloneInlineTags(line: String): String {
+        val sb = StringBuilder(line.length)
+        var i = 0
+        while (i < line.length) {
+            if ((line[i] == '#' || line[i] == '＃') && (i == 0 || isTagLeadBoundary(line[i - 1])) &&
+                i + 1 < line.length && line[i + 1].isLetterOrDigit()
+            ) {
+                var j = i + 1
+                while (j < line.length && isTagBodyChar(line[j])) j++
+                val candidate = line.substring(i + 1, j).trim('/', '／')
+                val allAsciiDigits = candidate.isNotEmpty() && candidate.all { it in '0'..'9' }
+                if (candidate.isNotEmpty() && !allAsciiDigits && !isHexColorLike(candidate)) {
+                    i = j
+                    continue
+                }
+            }
+            sb.append(line[i])
+            i++
+        }
+        return sb.toString()
+    }
+
+    private fun isTagLeadBoundary(ch: Char): Boolean =
+        ch.isWhitespace() || ch.code > 0x7F || ch in charArrayOf('(', '[', '{', ',', ';', ':', '!', '?', '"', '\'', ')', ']', '}')
+
+    private fun isTagBodyChar(ch: Char): Boolean =
+        ch.isLetterOrDigit() || ch == '_' || ch == '-' || ch == '/' || ch == '／'
+
+    private fun isHexColorLike(token: String): Boolean {
+        if (token.length !in intArrayOf(3, 4, 6, 8)) return false
+        return token.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
     }
 }

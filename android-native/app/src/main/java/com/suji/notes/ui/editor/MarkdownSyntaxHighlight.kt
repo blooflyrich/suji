@@ -64,7 +64,8 @@ private val LINK_OR_IMAGE_RE = Regex("(!?\\[)([^\\]\\n]*)(\\]\\()([^)\\n]+)(\\))
 private val BOLD_RE = Regex("(\\*\\*)(?=\\S)([^\\*\\n]+?)(?<=\\S)(\\*\\*)")
 private val STRIKE_RE = Regex("(~~)(?=\\S)([^~\\n]+?)(?<=\\S)(~~)")
 private val ITALIC_RE = Regex("(?<!\\*)\\*(?!\\*)([^\\s*\\n](?:[^*\\n]*[^\\s*\\n])?)\\*(?!\\*)")
-private val INLINE_TAG_RE = Regex("(?:^|(?<=[\\s,，。；;、()（）\\[\\]【】]))#([^\\s#`*~()（）\\[\\]【】<>\\{\\}\"'.,，。；;：:!?！？]+)")
+private val BARE_URL_RE = Regex("https?://[^\\s)\\]>\"'）】》，。、；！？]+", RegexOption.IGNORE_CASE)
+private val INLINE_TAG_RE = Regex("(?:^|(?<=[\\s\\x80-\\uffff,;:!?\"'()\\[\\]{}]))[#＃]([^\\s#＃`*~()（）\\[\\]【】<>\\{\\}\"'.,，。；;：:!?！？]+)")
 
 /**
  * 纯函数扫描 Markdown 源码，生成 1:1 字符索引高亮区间（绝不改写字符数，100% 保护 IME composition）。
@@ -254,9 +255,13 @@ private fun scanInlineSpans(
         out += MdHighlightSpan(absEnd - 1, absEnd, MdHighlightKind.MARKER)
     }
 
+    for (m in BARE_URL_RE.findAll(slice)) {
+        protectedRanges += (start + m.range.first)..(start + m.range.last + 1)
+    }
+
     for (m in INLINE_TAG_RE.findAll(slice)) {
         val body = m.groupValues[1]
-        if (body.startsWith('/') || body.endsWith('/')) continue
+        if (body.startsWith('/') || body.endsWith('/') || body.startsWith('／') || body.endsWith('／')) continue
         val absStart = start + m.range.first
         val absEnd = start + m.range.last + 1
         if (overlapsProtected(absStart, absEnd)) continue

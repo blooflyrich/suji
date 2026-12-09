@@ -281,7 +281,9 @@ private fun NoteEditorMainCanvas(
                 derivedHome = derivedHome,
                 vm = vm,
                 flags = flags,
+                bodyScroll = bodyScroll,
                 dismissSignal = dismissSignal,
+                titleFocused = titleFocused,
                 isEditorFocused = titleFocused || bodyFocused,
                 onClearDismiss = onClearDismiss,
                 onLeave = onLeave,
@@ -342,7 +344,9 @@ private fun EditorChromeHeader(
     derivedHome: HomeDerivedData,
     vm: AppSessionViewModel,
     flags: EditorOverlayFlags,
+    bodyScroll: ScrollState,
     dismissSignal: Int,
+    titleFocused: Boolean,
     isEditorFocused: Boolean,
     onClearDismiss: (Boolean) -> Unit,
     onLeave: () -> Unit,
@@ -387,8 +391,12 @@ private fun EditorChromeHeader(
             flags.moreMenu = next
         }
     )
-    // 1:1 v3.2.2：标题、元信息、隐私胶囊与印签条首帧即随页展开且固定在顶栏下方，输入法弹出或长文滚动不顶出屏幕
+    // 1:1 v3.2.2：标题、元信息、隐私胶囊与印签条首帧即随页展开且固定在顶栏下方；仅 Markdown 纯预览阅读态滚动正文时平滑收起元信息行与印签条
     if (!controller.noteNotFound) {
+        val isMarkdownPreview = !controller.isPlain && controller.markdownMode == MarkdownViewMode.PREVIEW
+        val isPureReading = isMarkdownPreview && !titleFocused && !flags.tagEditing
+        val collapseEligible = isPureReading && !controller.isLoading && controller.previewFocusRequest == null
+        val collapseMetaRows = rememberPreviewHeaderCollapsed(eligible = collapseEligible, scrollState = bodyScroll)
         EditorMetaHeader(
             title = controller.title,
             updatedAt = controller.updatedAt,
@@ -422,6 +430,8 @@ private fun EditorChromeHeader(
             },
             onTagBarBoundsChanged = onTagBarBoundsChanged,
             isEditingFocused = isEditorFocused,
+            pureReadingMode = isPureReading,
+            collapseMetaRows = collapseMetaRows,
             readingWidth = session.readingWidth,
             modifier = Modifier.pointerInput(flags.selectedImageKey) {
                 if (flags.selectedImageKey != null) {

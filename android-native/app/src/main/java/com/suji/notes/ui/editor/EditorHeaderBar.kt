@@ -3,8 +3,10 @@ package com.suji.notes.ui.editor
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -88,6 +90,8 @@ fun EditorMetaHeader(
     onTagEditingChanged: (Boolean) -> Unit = {},
     onTagBarBoundsChanged: (Rect) -> Unit = {},
     isEditingFocused: Boolean = false,
+    pureReadingMode: Boolean = false,
+    collapseMetaRows: Boolean = false,
     readingWidth: String = "comfortable",
     modifier: Modifier = Modifier
 ) {
@@ -95,6 +99,7 @@ fun EditorMetaHeader(
     val fontFamily = LocalSujiFontFamily.current
     val isFullWidth = readingWidth == "full"
     val hPad = if (isFullWidth) 12.dp else SujiTokens.EditorHorizontalPadding
+    val showTagBar = !pureReadingMode || tagEditing || tags.isNotEmpty()
 
     Column(
         modifier = modifier.fillMaxWidth(),
@@ -104,8 +109,7 @@ fun EditorMetaHeader(
             modifier = Modifier
                 .then(if (isFullWidth) Modifier.fillMaxWidth() else Modifier.widthIn(max = 700.dp).fillMaxWidth())
                 .padding(horizontal = hPad)
-                .padding(top = 10.dp, bottom = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
+                .padding(top = 10.dp, bottom = 8.dp)
         ) {
         val titleStyle = TextStyle(
             fontFamily = fontFamily,
@@ -138,27 +142,43 @@ fun EditorMetaHeader(
             }
         )
 
-        EditorMetaInfoRow(
-            updatedAt = updatedAt,
-            readWordCount = readWordCount,
-            category = category,
-            pinned = pinned,
-            privacy = privacy,
-            isEditingFocused = isEditingFocused,
-            onTogglePin = onTogglePin,
-            onOpenPrivacySheet = onOpenPrivacySheet
-        )
-
-        NoteTagBar(
-            tags = tags,
-            allTagStats = allNotebookTags,
-            editing = tagEditing,
-            dismissSignal = dismissSignal,
-            onChangeTags = onChangeTags,
-            onClickTag = onClickTag,
-            onEditingChange = onTagEditingChanged,
-            onTagBarBoundsChanged = onTagBarBoundsChanged
-        )
+        AnimatedVisibility(
+            visible = !collapseMetaRows,
+            enter = expandVertically(tween(200, easing = SujiTokens.EaseSilky)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(190, easing = SujiTokens.EaseSilky)) + fadeOut(tween(120))
+        ) {
+            Column(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                EditorMetaInfoRow(
+                    updatedAt = updatedAt,
+                    readWordCount = readWordCount,
+                    category = category,
+                    pinned = pinned,
+                    privacy = privacy,
+                    isEditingFocused = isEditingFocused,
+                    onTogglePin = onTogglePin,
+                    onOpenPrivacySheet = onOpenPrivacySheet
+                )
+                AnimatedVisibility(
+                    visible = showTagBar,
+                    enter = expandVertically(tween(180, easing = SujiTokens.EaseSilky)) + fadeIn(tween(150)),
+                    exit = shrinkVertically(tween(160, easing = SujiTokens.EaseSilky)) + fadeOut(tween(110))
+                ) {
+                    Box(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        NoteTagBar(
+                            tags = tags,
+                            allTagStats = allNotebookTags,
+                            editing = tagEditing,
+                            dismissSignal = dismissSignal,
+                            onChangeTags = onChangeTags,
+                            onClickTag = onClickTag,
+                            onEditingChange = onTagEditingChanged,
+                            onTagBarBoundsChanged = onTagBarBoundsChanged,
+                            pureReadingMode = pureReadingMode
+                        )
+                    }
+                }
+            }
+        }
         }
         HorizontalDivider(
             color = colors.paperDeep.copy(alpha = 0.35f),

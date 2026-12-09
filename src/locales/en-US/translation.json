@@ -800,5 +800,15 @@
   },
   "cardWall": {
     "loadMore": "Showing {{shown}} of {{total}} · Load more"
+  },
+  "quickThought": {
+    "placeholder": "Jot a quick thought, #tags supported…",
+    "vaultPlaceholder": "Jot a private thought in Vault, #tags supported…",
+    "insertTag": "Insert # tag",
+    "send": "Send thought",
+    "close": "Close quick thought",
+    "savedToast": "Thought saved",
+    "savedVaultToast": "Saved to Private Vault",
+    "saveFailed": "Failed to save thought: {{reason}}"
   }
 }

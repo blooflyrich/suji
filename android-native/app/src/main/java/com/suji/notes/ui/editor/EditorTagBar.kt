@@ -119,7 +119,8 @@ fun NoteTagBar(
     onChangeTags: (List<String>) -> Unit,
     onClickTag: (String) -> Unit,
     onEditingChange: (Boolean) -> Unit,
-    onTagBarBoundsChanged: (Rect) -> Unit = {}
+    onTagBarBoundsChanged: (Rect) -> Unit = {},
+    pureReadingMode: Boolean = false
 ) {
     val colors = LocalSujiColors.current
     val fontFamily = LocalSujiFontFamily.current
@@ -182,6 +183,7 @@ fun NoteTagBar(
             tags.forEach { tag ->
                 RemovableEditorTagPill(
                     tag = tag,
+                    removable = !pureReadingMode,
                     onClickTag = { onClickTag(tag) },
                     onRemove = { onChangeTags(tags.filterNot { it.equals(tag, ignoreCase = true) }) }
                 )
@@ -239,7 +241,7 @@ fun NoteTagBar(
                         }
                     )
                 }
-            } else {
+            } else if (!pureReadingMode) {
                 Row(
                     modifier = Modifier
                         .height(24.dp)
@@ -290,6 +292,7 @@ fun NoteTagBar(
 @Composable
 private fun RemovableEditorTagPill(
     tag: String,
+    removable: Boolean = true,
     onClickTag: () -> Unit,
     onRemove: () -> Unit
 ) {
@@ -304,7 +307,7 @@ private fun RemovableEditorTagPill(
             .clip(shape)
             .background(pigment.copy(alpha = if (colors.isDark) 0.17f else 0.11f))
             .border(0.7.dp, pigment.copy(alpha = if (colors.isDark) 0.34f else 0.25f), shape)
-            .padding(start = 8.dp, end = 4.dp),
+            .padding(start = 8.dp, end = if (removable) 4.dp else 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
@@ -322,11 +325,13 @@ private fun RemovableEditorTagPill(
                 modifier = Modifier.widthIn(max = 136.dp)
             )
         }
-        Box(
-            modifier = Modifier.size(16.dp).clip(CircleShape).clickable(onClick = onRemove),
-            contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Rounded.Close, "移除标签 $tag", tint = pigment.copy(alpha = 0.78f), modifier = Modifier.size(10.dp))
+        if (removable) {
+            Box(
+                modifier = Modifier.size(16.dp).clip(CircleShape).clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Rounded.Close, "移除标签 $tag", tint = pigment.copy(alpha = 0.78f), modifier = Modifier.size(10.dp))
+            }
         }
     }
 }

@@ -132,7 +132,7 @@ private val EXTRACT_IMG_RE = Regex(
 private val HTML_ATTR_RE = Regex("""([a-zA-Z_:][-a-zA-Z0-9_:.]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))""")
 
 fun normalizeTag(raw: String): String {
-    val trimmed = raw.trim().trimStart('#')
+    val trimmed = raw.trim().trimStart('#', '＃').replace('／', '/')
     val collapsed = if (trimmed.contains("//")) trimmed.replace(MULTI_SLASH_RE, "/") else trimmed
     return collapsed.trim('/').trim()
 }

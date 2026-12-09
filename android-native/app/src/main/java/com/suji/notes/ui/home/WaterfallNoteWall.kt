@@ -364,7 +364,7 @@ private fun WaterfallCardBody(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 11.dp, end = 11.dp, top = if (showCover) 9.dp else 10.dp, bottom = 8.dp)
+            .padding(start = 12.5.dp, end = 12.5.dp, top = if (showCover) 9.5.dp else 10.5.dp, bottom = 9.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -433,7 +433,7 @@ private fun WaterfallCardBody(
             }
         }
 
-        Spacer(Modifier.height(7.dp))
+        Spacer(Modifier.height(8.dp))
         WaterfallCardFooter(note = note)
     }
 }
