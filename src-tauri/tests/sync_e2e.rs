@@ -13,7 +13,7 @@
 //! - 同步总开关关闭 → Disabled，完全不联网
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 
 use async_trait::async_trait;
@@ -21,11 +21,17 @@ use tokio::sync::mpsc;
 
 use suji_lib::data::hash::{content_hash, sha256_hex};
 use suji_lib::data::model::{AttachmentMeta, DocState, NoteSyncMeta, SyncState};
+use suji_lib::data::sidecars::{
+    OcrLineBox, OcrSidecarV1, OCR_SIDECARS_SUBDIR, OCR_SIDECAR_SCHEMA_VERSION,
+};
 use suji_lib::data::state::{apply_local_change, mark_deleted};
+use suji_lib::services::notes::{NoteStore, SaveNoteRequest};
 use suji_lib::sync::diag::DiagLog;
 use suji_lib::sync::engine::SyncEngine;
+use suji_lib::sync::envelope::{self, Envelope};
 use suji_lib::sync::error::SyncError;
 use suji_lib::sync::fs_store::FsSyncStore;
+use suji_lib::sync::guard::state_fingerprint;
 use suji_lib::sync::model::{SyncResult, SyncSettings};
 use suji_lib::sync::store::SyncDataStore;
 use suji_lib::transport::channel::Channel;
@@ -631,6 +637,7 @@ async fn e2e_untrusted_peer_is_rejected_and_pair_code_grants_permanent_trust() {
             device_id: "dev-a".into(),
             attachments: true,
             device_name: "Device A".into(),
+            sidecars: true,
         })
         .unwrap();
     fake_a.send(&hello_bytes).await.unwrap();
@@ -913,10 +920,12 @@ async fn e2e_old_peer_without_attachment_support_still_synchronizes() {
             device_id,
             attachments,
             device_name,
+            sidecars,
         } => {
             assert_eq!(device_id, "dev-b");
             assert!(!attachments, "旧端 Hello 缺字段时必须降级为不支持附件");
             assert!(device_name.is_empty(), "旧端 Hello 缺字段时设备名应为空串");
+            assert!(!sidecars, "旧端 Hello 缺字段时必须降级为不支持 Sidecar");
         }
         other => panic!("解析出了错误的信封: {other:?}"),
     }
@@ -1331,6 +1340,902 @@ async fn e2e_real_fs_filters_unreferenced_images_and_prevents_resurrection() {
         "{rb2:?}"
     );
     assert!(!b_waste.exists(), "未引用图片绝不能再次同步回流");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ==================== v5.0 Stage D1：OCR Sidecar LWW 同步 e2e ================
+
+fn make_ocr_sidecar(
+    media_sha256: &str,
+    status: &str,
+    text: &str,
+    updated_at_ms: i64,
+    device_id: &str,
+) -> OcrSidecarV1 {
+    OcrSidecarV1 {
+        schema_version: OCR_SIDECAR_SCHEMA_VERSION,
+        kind: OCR_SIDECARS_SUBDIR.into(),
+        media_sha256: media_sha256.into(),
+        status: status.into(),
+        engine: if device_id.contains("win") || device_id == "dev-a" {
+            "winrt-ocr".into()
+        } else {
+            "mlkit-ocr".into()
+        },
+        language: "zh-Hans".into(),
+        updated_at_ms,
+        device_id: device_id.into(),
+        text: text.into(),
+        lines: if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![OcrLineBox {
+                text: text.into(),
+                bbox: Some([0.05, 0.1, 0.9, 0.08]),
+            }]
+        },
+    }
+}
+
+fn fs_pair_with_change_counters(
+    tag: &str,
+) -> (
+    std::path::PathBuf,
+    Arc<FsSyncStore>,
+    Arc<FsSyncStore>,
+    Arc<AtomicUsize>,
+    Arc<AtomicUsize>,
+) {
+    let dir = std::env::temp_dir().join(format!(
+        "floral-fs-{tag}-{}-{}",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    let dir_a = dir.join("a");
+    let dir_b = dir.join("b");
+    std::fs::create_dir_all(&dir_a).unwrap();
+    std::fs::create_dir_all(&dir_b).unwrap();
+    let count_a = Arc::new(AtomicUsize::new(0));
+    let count_b = Arc::new(AtomicUsize::new(0));
+    let ca = count_a.clone();
+    let cb = count_b.clone();
+    let store_a = Arc::new(
+        FsSyncStore::new(dir_a.clone(), dir_a).with_on_change(Arc::new(move || {
+            ca.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    let store_b = Arc::new(
+        FsSyncStore::new(dir_b.clone(), dir_b).with_on_change(Arc::new(move || {
+            cb.fetch_add(1, Ordering::SeqCst);
+        })),
+    );
+    (dir, store_a, store_b, count_a, count_b)
+}
+
+#[tokio::test]
+async fn e2e_v5_bidirectional_ocr_sidecar_sync_and_idempotency() {
+    let (dir, a_store, b_store, count_a, count_b) = fs_pair_with_change_counters("d1-bidir");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_a = NoteStore::new(dir.join("a"), dir.join("a"));
+    let note_store_b = NoteStore::new(dir.join("b"), dir.join("b"));
+
+    let img_a_bytes = b"png-bytes-from-a-invoice";
+    let sha_a = sha256_hex(img_a_bytes);
+    let note_a = note_store_a
+        .create_note(SaveNoteRequest {
+            title: "A 发票".into(),
+            content: String::new(),
+            category: String::new(),
+            kind: "markdown".into(),
+        })
+        .unwrap();
+    let rel_a = note_store_a
+        .save_image(&note_a.id, img_a_bytes, "png")
+        .unwrap();
+    note_store_a
+        .update_note(
+            &note_a.id,
+            SaveNoteRequest {
+                title: "A 发票".into(),
+                content: format!("![A图]({rel_a})"),
+                category: String::new(),
+                kind: "markdown".into(),
+            },
+        )
+        .unwrap();
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &sha_a,
+            "ok",
+            "A端识别的发票金额 FP-8889",
+            1_765_540_001_000,
+            "dev-a",
+        ))
+        .unwrap();
+
+    let img_b_bytes = b"png-bytes-from-b-contract";
+    let sha_b = sha256_hex(img_b_bytes);
+    let note_b = note_store_b
+        .create_note(SaveNoteRequest {
+            title: "B 合同".into(),
+            content: String::new(),
+            category: String::new(),
+            kind: "markdown".into(),
+        })
+        .unwrap();
+    let rel_b = note_store_b
+        .save_image(&note_b.id, img_b_bytes, "png")
+        .unwrap();
+    note_store_b
+        .update_note(
+            &note_b.id,
+            SaveNoteRequest {
+                title: "B 合同".into(),
+                content: format!("![B图]({rel_b})"),
+                category: String::new(),
+                kind: "markdown".into(),
+            },
+        )
+        .unwrap();
+    note_store_b
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &sha_b,
+            "ok",
+            "B端识别的合同编号 HT-2026",
+            1_765_540_002_000,
+            "dev-b",
+        ))
+        .unwrap();
+
+    // 同步前预热双端内存检索索引（尚未拥有对端 OCR）。
+    assert!(note_store_a.search_notes("HT-2026").unwrap().is_empty());
+    assert!(note_store_b.search_notes("FP-8889").unwrap().is_empty());
+
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra, SyncResult::Completed { .. }), "{ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { .. }), "{rb:?}");
+
+    // Round 1 结束即完成：笔记 + 图片 + OCR 双向收敛、搜索索引即时标脏、on_change 触发、旧媒体清单无 OCR。
+    assert_eq!(
+        note_store_a
+            .load_ocr_sidecar(&sha_b)
+            .unwrap()
+            .expect("A 应收到 B 的 OCR")
+            .text,
+        "B端识别的合同编号 HT-2026"
+    );
+    assert_eq!(
+        note_store_b
+            .load_ocr_sidecar(&sha_a)
+            .unwrap()
+            .expect("B 应收到 A 的 OCR")
+            .text,
+        "A端识别的发票金额 FP-8889"
+    );
+    assert_eq!(note_store_a.search_notes("HT-2026").unwrap().len(), 1);
+    assert_eq!(note_store_b.search_notes("FP-8889").unwrap().len(), 1);
+    assert!(count_a.load(Ordering::SeqCst) >= 1);
+    assert!(count_b.load(Ordering::SeqCst) >= 1);
+    assert!(note_store_a
+        .sync_list_media()
+        .unwrap()
+        .iter()
+        .all(|m| !m.path.contains("ocr/")));
+    assert!(note_store_b
+        .sync_list_media()
+        .unwrap()
+        .iter()
+        .all(|m| !m.path.contains("ocr/")));
+
+    // Round 2：无变更重跑必须幂等静止，零 on_change。
+    count_a.store(0, Ordering::SeqCst);
+    count_b.store(0, Ordering::SeqCst);
+    let (ra2, rb2) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(
+        matches!(
+            ra2,
+            SyncResult::Completed {
+                pushed: 0,
+                pulled: 0,
+                merged: 0,
+                attachments_pulled: 0,
+                attachments_pushed: 0,
+                ..
+            }
+        ),
+        "{ra2:?}"
+    );
+    assert!(matches!(rb2, SyncResult::Completed { .. }), "{rb2:?}");
+    assert_eq!(count_a.load(Ordering::SeqCst), 0);
+    assert_eq!(count_b.load(Ordering::SeqCst), 0);
+
+    // Round 3：纯 OCR Sidecar 更新（不改笔记也不改图片）须独立同步到对端并刷新索引与 UI。
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &sha_a,
+            "ok",
+            "A端二次识别更正 999",
+            1_765_540_005_000,
+            "dev-a",
+        ))
+        .unwrap();
+    let (ra3, rb3) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra3, SyncResult::Completed { .. }), "{ra3:?}");
+    assert!(matches!(rb3, SyncResult::Completed { .. }), "{rb3:?}");
+    assert_eq!(
+        note_store_b.load_ocr_sidecar(&sha_a).unwrap().unwrap().text,
+        "A端二次识别更正 999"
+    );
+    assert_eq!(note_store_b.search_notes("999").unwrap().len(), 1);
+    assert!(count_b.load(Ordering::SeqCst) >= 1);
+
+    // Round 4：再次完全幂等。
+    count_a.store(0, Ordering::SeqCst);
+    count_b.store(0, Ordering::SeqCst);
+    let _ = run_round_fs(a, b, &a_id, &hub).await;
+    assert_eq!(count_a.load(Ordering::SeqCst), 0);
+    assert_eq!(count_b.load(Ordering::SeqCst), 0);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn e2e_v5_ocr_sidecar_lww_single_round_convergence_no_oscillation() {
+    let (dir, a_store, b_store, count_a, count_b) = fs_pair_with_change_counters("d1-lww");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_a = NoteStore::new(dir.join("a"), dir.join("a"));
+    let note_store_b = NoteStore::new(dir.join("b"), dir.join("b"));
+
+    let img1 = b"lww-image-1";
+    let img2 = b"lww-image-2";
+    let img3 = b"lww-image-3";
+    let sha1 = sha256_hex(img1);
+    let sha2 = sha256_hex(img2);
+    let sha3 = sha256_hex(img3);
+
+    let note = note_store_a
+        .create_note(SaveNoteRequest {
+            title: "多图冲突测试".into(),
+            content: String::new(),
+            category: String::new(),
+            kind: "markdown".into(),
+        })
+        .unwrap();
+    let r1 = note_store_a.save_image(&note.id, img1, "png").unwrap();
+    let r2 = note_store_a.save_image(&note.id, img2, "png").unwrap();
+    let r3 = note_store_a.save_image(&note.id, img3, "png").unwrap();
+    note_store_a
+        .update_note(
+            &note.id,
+            SaveNoteRequest {
+                title: "多图冲突测试".into(),
+                content: format!("![]({r1})\n![]({r2})\n![]({r3})"),
+                category: String::new(),
+                kind: "markdown".into(),
+            },
+        )
+        .unwrap();
+
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let b_id = b_store.load_state().await.unwrap().device_id;
+    let _ = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+
+    // 情况 1：双端均为 ok，B 时间戳更晚 → B 胜出
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(&sha1, "ok", "A版本文本", 1_000, &a_id))
+        .unwrap();
+    note_store_b
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &sha1,
+            "ok",
+            "B版本较新文本",
+            2_000,
+            &b_id,
+        ))
+        .unwrap();
+
+    // 情况 2：A 为较早 ok，B 为更晚 empty → ok 胜出
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(&sha2, "ok", "有字识别文本", 1_000, &a_id))
+        .unwrap();
+    note_store_b
+        .save_ocr_sidecar(&make_ocr_sidecar(&sha2, "empty", "", 9_999, &b_id))
+        .unwrap();
+
+    // 情况 3：同状态同 schema 同时间戳不同文本 → device_id 字典序大者胜出
+    let (lo_dev, hi_dev, expected_tie_text) = if a_id > b_id {
+        (&b_id, &a_id, "设备A字典序大")
+    } else {
+        (&a_id, &b_id, "设备B字典序大")
+    };
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &sha3,
+            "ok",
+            if a_id == *hi_dev {
+                expected_tie_text
+            } else {
+                "字典序较小文本"
+            },
+            5_000,
+            &a_id,
+        ))
+        .unwrap();
+    note_store_b
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &sha3,
+            "ok",
+            if b_id == *hi_dev {
+                expected_tie_text
+            } else {
+                "字典序较小文本"
+            },
+            5_000,
+            &b_id,
+        ))
+        .unwrap();
+    let _ = lo_dev;
+
+    // 单轮同步即刻收敛
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra, SyncResult::Completed { .. }), "{ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { .. }), "{rb:?}");
+
+    for sha in [&sha1, &sha2, &sha3] {
+        assert_eq!(
+            note_store_a.load_ocr_sidecar(sha).unwrap(),
+            note_store_b.load_ocr_sidecar(sha).unwrap(),
+            "双端 Sidecar {sha} 必须单轮收敛一致"
+        );
+    }
+    assert_eq!(
+        note_store_a.load_ocr_sidecar(&sha1).unwrap().unwrap().text,
+        "B版本较新文本"
+    );
+    assert_eq!(
+        note_store_a.load_ocr_sidecar(&sha2).unwrap().unwrap().text,
+        "有字识别文本"
+    );
+    assert_eq!(
+        note_store_a.load_ocr_sidecar(&sha3).unwrap().unwrap().text,
+        expected_tie_text
+    );
+
+    // 连续再跑 3 轮：零重写、零 UI 通知、零振荡循环
+    for round in 1..=3 {
+        count_a.store(0, Ordering::SeqCst);
+        count_b.store(0, Ordering::SeqCst);
+        let (rx, ry) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+        assert!(
+            matches!(rx, SyncResult::Completed { .. }),
+            "第 {round} 轮: {rx:?}"
+        );
+        assert!(
+            matches!(ry, SyncResult::Completed { .. }),
+            "第 {round} 轮: {ry:?}"
+        );
+        assert_eq!(
+            count_a.load(Ordering::SeqCst),
+            0,
+            "第 {round} 轮 A 不应有抖动写入"
+        );
+        assert_eq!(
+            count_b.load(Ordering::SeqCst),
+            0,
+            "第 {round} 轮 B 不应有抖动写入"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn e2e_v5_orphan_ocr_sidecar_never_reflows() {
+    let (dir, a_store, b_store) = fs_pair("d1-orphan-filter");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_a = NoteStore::new(dir.join("a"), dir.join("a"));
+    let note_store_b = NoteStore::new(dir.join("b"), dir.join("b"));
+
+    // 1) 活跃笔记图片 + OCR
+    let active_bytes = b"active-img-bytes";
+    let active_sha = sha256_hex(active_bytes);
+    let active_note = note_store_a
+        .create_note(SaveNoteRequest {
+            title: "活跃附图".into(),
+            content: String::new(),
+            category: String::new(),
+            kind: "markdown".into(),
+        })
+        .unwrap();
+    let active_rel = note_store_a
+        .save_image(&active_note.id, active_bytes, "png")
+        .unwrap();
+    note_store_a
+        .update_note(
+            &active_note.id,
+            SaveNoteRequest {
+                title: "活跃附图".into(),
+                content: format!("![活跃]({active_rel})"),
+                category: String::new(),
+                kind: "markdown".into(),
+            },
+        )
+        .unwrap();
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &active_sha,
+            "ok",
+            "活跃图文字",
+            1_000,
+            "dev-a",
+        ))
+        .unwrap();
+
+    // 2) 回收站笔记图片 + OCR（仍属有效保护范围，可同步）
+    let trash_bytes = b"trash-img-bytes";
+    let trash_sha = sha256_hex(trash_bytes);
+    let trash_note = note_store_a
+        .create_note(SaveNoteRequest {
+            title: "回收站附图".into(),
+            content: String::new(),
+            category: String::new(),
+            kind: "markdown".into(),
+        })
+        .unwrap();
+    let trash_rel = note_store_a
+        .save_image(&trash_note.id, trash_bytes, "png")
+        .unwrap();
+    note_store_a
+        .update_note(
+            &trash_note.id,
+            SaveNoteRequest {
+                title: "回收站附图".into(),
+                content: format!("![回收站]({trash_rel})"),
+                category: String::new(),
+                kind: "markdown".into(),
+            },
+        )
+        .unwrap();
+    note_store_a.soft_delete_note(&trash_note.id).unwrap();
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &trash_sha,
+            "ok",
+            "回收站图文字",
+            1_000,
+            "dev-a",
+        ))
+        .unwrap();
+
+    // 3) 未被任何笔记引用的废图 + 其 OCR Sidecar
+    let waste_bytes = b"waste-unreferenced-img";
+    let waste_sha = sha256_hex(waste_bytes);
+    let _waste_rel = note_store_a
+        .save_image(&active_note.id, waste_bytes, "png")
+        .unwrap();
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &waste_sha,
+            "ok",
+            "废图OCR",
+            5_000,
+            "dev-a",
+        ))
+        .unwrap();
+
+    // 4) 完全没有对应图片文件的孤儿 OCR JSON
+    let ghost_sha = sha256_hex(b"missing-image-bytes");
+    note_store_a
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &ghost_sha,
+            "ok",
+            "幽灵孤儿OCR",
+            9_000,
+            "dev-a",
+        ))
+        .unwrap();
+
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra, rb) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra, SyncResult::Completed { .. }), "{ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { .. }), "{rb:?}");
+
+    assert!(note_store_b
+        .load_ocr_sidecar(&active_sha)
+        .unwrap()
+        .is_some());
+    assert!(note_store_b.load_ocr_sidecar(&trash_sha).unwrap().is_some());
+    assert!(
+        note_store_b.load_ocr_sidecar(&waste_sha).unwrap().is_none(),
+        "未引用废图的 OCR 绝不能同步到对端"
+    );
+    assert!(
+        note_store_b.load_ocr_sidecar(&ghost_sha).unwrap().is_none(),
+        "无图片对应的孤儿 OCR 绝不能同步到对端"
+    );
+
+    // 模拟 B 端本地曾有该废图及其 OCR 并执行全库清理；即使 A 端未清理，再同步也绝不回流
+    let b_waste_path = note_store_b
+        .save_image(&active_note.id, waste_bytes, "png")
+        .unwrap();
+    note_store_b
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &waste_sha,
+            "ok",
+            "旧废图OCR",
+            1_000,
+            "dev-b",
+        ))
+        .unwrap();
+    assert!(dir.join("b").join(&b_waste_path).exists());
+    let cleaned = note_store_b.clean_all_unused_images().unwrap();
+    assert_eq!(cleaned.removed_count, 1);
+    assert!(note_store_b.load_ocr_sidecar(&waste_sha).unwrap().is_none());
+
+    let _ = run_round_fs(a, b, &a_id, &hub).await;
+    assert!(
+        note_store_b.load_ocr_sidecar(&waste_sha).unwrap().is_none(),
+        "已清理图片的孤儿 OCR 绝不可再次回流"
+    );
+    assert!(
+        note_store_b.load_ocr_sidecar(&ghost_sha).unwrap().is_none(),
+        "孤儿 OCR 绝不可再次回流"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn e2e_v5_and_v4_mixed_version_sync_zero_abort() {
+    // 子场景 1 & 2：v5 (sidecars=true) 与 v4.0.x 模拟引擎 (sidecars=false) 双向互通，零 Abort
+    for v5_is_initiator in [true, false] {
+        let (dir, a_store, b_store) = fs_pair("d1-mixed-engine");
+        let hub = Arc::new(LoopbackHub::new());
+        let note_store_a = NoteStore::new(dir.join("a"), dir.join("a"));
+        let note_store_b = NoteStore::new(dir.join("b"), dir.join("b"));
+
+        let img_bytes = b"mixed-version-img";
+        let img_sha = sha256_hex(img_bytes);
+        let note_a = note_store_a
+            .create_note(SaveNoteRequest {
+                title: "混版笔记".into(),
+                content: String::new(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let rel = note_store_a
+            .save_image(&note_a.id, img_bytes, "png")
+            .unwrap();
+        note_store_a
+            .update_note(
+                &note_a.id,
+                SaveNoteRequest {
+                    title: "混版笔记".into(),
+                    content: format!("![图]({rel})"),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .unwrap();
+        note_store_a
+            .save_ocr_sidecar(&make_ocr_sidecar(
+                &img_sha,
+                "ok",
+                "v5 识字内容",
+                2_000,
+                "dev-a",
+            ))
+            .unwrap();
+
+        let _note_b = note_store_b
+            .create_note(SaveNoteRequest {
+                title: "来自旧端笔记".into(),
+                content: "v4 正文".into(),
+                category: String::new(),
+                kind: "plain".into(),
+            })
+            .unwrap();
+
+        let a_id = a_store.load_state().await.unwrap().device_id;
+        let b_id = b_store.load_state().await.unwrap().device_id;
+        let peer_b = Peer::new(&b_id, "127.0.0.1", 17321);
+        let peer_a = Peer::new(&a_id, "127.0.0.1", 17321);
+        let settings_a = Arc::new(RwLock::new(SyncSettings::default()));
+        let settings_b = Arc::new(RwLock::new(SyncSettings::default()));
+
+        let a_engine = Arc::new(
+            SyncEngine::new(
+                a_store.clone(),
+                Arc::new(MemTransport {
+                    device_id: a_id.clone(),
+                    peer: peer_b,
+                    hub: hub.clone(),
+                }),
+                None,
+                DiagLog::new(None),
+                settings_a,
+                a_id.clone(),
+            )
+            .with_sidecars_enabled(v5_is_initiator),
+        );
+        let b_engine = Arc::new(
+            SyncEngine::new(
+                b_store.clone(),
+                Arc::new(MemTransport {
+                    device_id: b_id.clone(),
+                    peer: peer_a,
+                    hub: hub.clone(),
+                }),
+                None,
+                DiagLog::new(None),
+                settings_b,
+                b_id.clone(),
+            )
+            .with_sidecars_enabled(!v5_is_initiator),
+        );
+
+        let (ra, rb) = run_round_fs(a_engine, b_engine, &a_id, &hub).await;
+        assert!(
+            matches!(ra, SyncResult::Completed { .. }),
+            "混版主动端不得 Abort: {ra:?}"
+        );
+        assert!(
+            matches!(rb, SyncResult::Completed { .. }),
+            "混版被动端不得 Abort: {rb:?}"
+        );
+        assert_eq!(
+            note_store_a.read_note(&note_a.id).unwrap().content,
+            note_store_b.read_note(&note_a.id).unwrap().content
+        );
+        assert!(dir.join("b").join(&rel).exists(), "图片文件必须正常收敛");
+        assert!(
+            note_store_b.load_ocr_sidecar(&img_sha).unwrap().is_none(),
+            "与 v4.0.x 混版同步时绝不能向旧端发送 OCR Sidecar"
+        );
+        assert_eq!(note_store_a.list_notes().unwrap().len(), 2);
+        assert_eq!(note_store_b.list_notes().unwrap().len(), 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // 子场景 3：手写 v4.0.x 线协议（Hello JSON 完全不含 "sidecars" 字段），
+    // 验证 v5 引擎作为被动端与主动端均严格不发射任何 Sidecar* 帧、零 Abort 并正常同步笔记与媒体。
+    let (dir, v5_store, _unused) = fs_pair("d1-wire-v4");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_v5 = NoteStore::new(dir.join("a"), dir.join("a"));
+    let img_bytes = b"wire-v4-compat-png";
+    let img_sha = sha256_hex(img_bytes);
+    let note_v5 = note_store_v5
+        .create_note(SaveNoteRequest {
+            title: "v5 端笔记".into(),
+            content: String::new(),
+            category: String::new(),
+            kind: "markdown".into(),
+        })
+        .unwrap();
+    let img_rel = note_store_v5
+        .save_image(&note_v5.id, img_bytes, "png")
+        .unwrap();
+    note_store_v5
+        .update_note(
+            &note_v5.id,
+            SaveNoteRequest {
+                title: "v5 端笔记".into(),
+                content: format!("![图]({img_rel})"),
+                category: String::new(),
+                kind: "markdown".into(),
+            },
+        )
+        .unwrap();
+    note_store_v5
+        .save_ocr_sidecar(&make_ocr_sidecar(
+            &img_sha,
+            "ok",
+            "旧端不应收到",
+            3_000,
+            "dev-v5",
+        ))
+        .unwrap();
+
+    let v5_id = v5_store.load_state().await.unwrap().device_id;
+
+    // 3a) 真实 v4.0.x 主动端 -> v5 被动端
+    let v5_engine = make_fs_engine(&v5_id, "v4-legacy", v5_store.clone(), hub.clone());
+    let (mut v4_ch, mut v5_ch) = mem_channel_pair();
+    let v5_task = tokio::spawn({
+        let e = v5_engine.clone();
+        async move { e.serve_incoming(&mut v5_ch, "v4-legacy").await }
+    });
+
+    // 发送完全不含 "sidecars" 字段的 v4.0.x Hello 帧
+    let v4_hello_raw =
+        br#"{"kind":"hello","device_id":"v4-legacy","attachments":true,"device_name":"v4.0.5"}"#;
+    let mut v4_hello_frame = Vec::with_capacity(4 + v4_hello_raw.len());
+    v4_hello_frame.extend_from_slice(&(v4_hello_raw.len() as u32).to_be_bytes());
+    v4_hello_frame.extend_from_slice(v4_hello_raw);
+    v4_ch.send(&v4_hello_frame).await.unwrap();
+
+    let reply_hello = envelope::decode(&v4_ch.recv().await.unwrap()).unwrap();
+    assert!(matches!(reply_hello, Envelope::Hello { .. }));
+
+    let v4_state = SyncState::new("v4-legacy".into());
+    v4_ch
+        .send(&envelope::encode(&envelope::state_envelope(&v4_state).unwrap()).unwrap())
+        .await
+        .unwrap();
+    let v5_state_env = envelope::decode(&v4_ch.recv().await.unwrap()).unwrap();
+    let v5_state = envelope::state_from_envelope(&v5_state_env).unwrap();
+
+    // 笔记交换
+    v4_ch
+        .send(&envelope::encode(&Envelope::Notes { notes: Vec::new() }).unwrap())
+        .await
+        .unwrap();
+    v4_ch
+        .send(
+            &envelope::encode(&Envelope::Want {
+                doc_ids: vec![note_v5.id.clone()],
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let v5_notes = envelope::decode(&v4_ch.recv().await.unwrap()).unwrap();
+    assert!(matches!(v5_notes, Envelope::Notes { ref notes } if notes.len() == 1));
+
+    // 附件交换（主动端 v4 先发 AttachmentCatalog 与 AttachmentRequest）
+    v4_ch
+        .send(&envelope::encode(&Envelope::AttachmentCatalog { items: Vec::new() }).unwrap())
+        .await
+        .unwrap();
+    let v5_att_cat = envelope::decode(&v4_ch.recv().await.unwrap()).unwrap();
+    let att_path = match v5_att_cat {
+        Envelope::AttachmentCatalog { items } => {
+            assert_eq!(items.len(), 1);
+            items[0].path.clone()
+        }
+        other => panic!("期望 AttachmentCatalog，收到 {other:?}"),
+    };
+    v4_ch
+        .send(
+            &envelope::encode(&Envelope::AttachmentRequest {
+                paths: vec![att_path],
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let att_data = envelope::decode(&v4_ch.recv().await.unwrap()).unwrap();
+    assert!(
+        matches!(att_data, Envelope::AttachmentData { ref items, remaining: 0 } if items.len() == 1)
+    );
+    let v5_att_req = envelope::decode(&v4_ch.recv().await.unwrap()).unwrap();
+    assert!(matches!(v5_att_req, Envelope::AttachmentRequest { ref paths } if paths.is_empty()));
+    v4_ch
+        .send(
+            &envelope::encode(&Envelope::AttachmentData {
+                items: Vec::new(),
+                remaining: 0,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    // v4 主动端直接发 Verify（不发任何 Sidecar 帧），v5 被动端必须正常回 VerifyAck 而非等待 SidecarCatalog
+    let round_id = "v4-round-1".to_string();
+    v4_ch
+        .send(
+            &envelope::encode(&Envelope::Verify {
+                round_id: round_id.clone(),
+                expected_remote_fingerprint: state_fingerprint(&v5_state),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let verify_ack = envelope::decode(&v4_ch.recv().await.unwrap()).unwrap();
+    assert!(
+        matches!(verify_ack, Envelope::VerifyAck { ref round_id, .. } if round_id == "v4-round-1"),
+        "v5 被动端必须直接回应 VerifyAck，而非插入 Sidecar 帧: {verify_ack:?}"
+    );
+    v4_ch
+        .send(&envelope::encode(&Envelope::CommitDone).unwrap())
+        .await
+        .unwrap();
+
+    let v5_res = v5_task.await.unwrap();
+    assert!(matches!(v5_res, SyncResult::Completed { .. }), "{v5_res:?}");
+
+    // 3b) v5 主动端 -> 真实 v4.0.x 被动端（验证 v5 主动端在 AttachmentData 后直接发 Verify，绝不发 SidecarCatalog）
+    let v5_task_init = tokio::spawn({
+        let e = v5_engine.clone();
+        async move { e.run_round().await }
+    });
+    let mut v4_passive_ch = loop {
+        if let Some(ch) = hub.incoming.lock().unwrap().pop() {
+            break ch;
+        }
+        if v5_task_init.is_finished() {
+            let r = v5_task_init.await.unwrap();
+            panic!("v5 主动端未建连即返回: {r:?}");
+        }
+        tokio::task::yield_now().await;
+    };
+
+    let init_hello = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+    assert!(matches!(init_hello, Envelope::Hello { sidecars: true, .. }));
+    v4_passive_ch.send(&v4_hello_frame).await.unwrap();
+
+    let v5_state_env2 = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+    let v5_state2 = envelope::state_from_envelope(&v5_state_env2).unwrap();
+    v4_passive_ch
+        .send(&envelope::encode(&envelope::state_envelope(&v4_state).unwrap()).unwrap())
+        .await
+        .unwrap();
+
+    let _v5_notes2 = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+    let _v5_want2 = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+    v4_passive_ch
+        .send(&envelope::encode(&Envelope::Notes { notes: Vec::new() }).unwrap())
+        .await
+        .unwrap();
+
+    let _v5_att_cat2 = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+    v4_passive_ch
+        .send(&envelope::encode(&Envelope::AttachmentCatalog { items: Vec::new() }).unwrap())
+        .await
+        .unwrap();
+    let _v5_att_req2 = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+    v4_passive_ch
+        .send(
+            &envelope::encode(&Envelope::AttachmentData {
+                items: Vec::new(),
+                remaining: 0,
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    v4_passive_ch
+        .send(&envelope::encode(&Envelope::AttachmentRequest { paths: Vec::new() }).unwrap())
+        .await
+        .unwrap();
+    let _v5_att_data2 = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+
+    let after_att = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+    let rid2 = match after_att {
+        Envelope::Verify {
+            round_id,
+            expected_remote_fingerprint,
+        } => {
+            assert_eq!(expected_remote_fingerprint, state_fingerprint(&v4_state));
+            assert_ne!(state_fingerprint(&v5_state2), 0);
+            round_id
+        }
+        other => panic!("v5 主动端在附件后必须直接发 Verify，绝不能发 SidecarCatalog: {other:?}"),
+    };
+    v4_passive_ch
+        .send(
+            &envelope::encode(&Envelope::VerifyAck {
+                round_id: rid2,
+                current_fingerprint: state_fingerprint(&v4_state),
+                state_json: serde_json::to_string(&v4_state).unwrap(),
+            })
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    let commit2 = envelope::decode(&v4_passive_ch.recv().await.unwrap()).unwrap();
+    assert!(matches!(commit2, Envelope::CommitDone));
+    let v5_init_res = v5_task_init.await.unwrap();
+    assert!(
+        matches!(v5_init_res, SyncResult::Completed { .. }),
+        "{v5_init_res:?}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

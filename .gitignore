@@ -78,3 +78,4 @@ temp/
 nul
 tsconfig.tsbuildinfo
 Docs/windows-install-chain-code-review.md
+src-tauri/ocr-bundle/

@@ -103,17 +103,19 @@ internal class EditorOverlayFlags {
     var privacySheet by mutableStateOf(false)
     var moveCategory by mutableStateOf(false)
     var insertLink by mutableStateOf(false)
+    var historySheet by mutableStateOf(false)
     var tagEditing by mutableStateOf(false)
     var selectedImageKey by mutableStateOf<String?>(null)
     var mdSlash by mutableStateOf<SlashTrigger?>(null)
     var plainSlash by mutableStateOf<Pair<String, SlashTrigger>?>(null)
 
     fun closeAll() {
-        moreMenu = false; privacySheet = false; moveCategory = false; insertLink = false
+        moreMenu = false; privacySheet = false; moveCategory = false; insertLink = false; historySheet = false
         tagEditing = false; selectedImageKey = null; mdSlash = null; plainSlash = null
     }
 
     fun consumeBackStep(): Boolean = when {
+        historySheet -> { historySheet = false; true }
         insertLink -> { insertLink = false; true }
         moveCategory -> { moveCategory = false; true }
         privacySheet -> { privacySheet = false; true }

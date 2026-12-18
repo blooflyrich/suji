@@ -1,10 +1,10 @@
 [workspace]
-members = [".", "crates/suji-core", "crates/suji-android"]
+members = [".", "crates/suji-core", "crates/suji-android", "crates/suji-mcp"]
 resolver = "2"
 
 [package]
 name = "suji"
-version = "4.0.5"
+version = "5.0.0"
 description = "Suji - lightweight local-first cross-platform note app"
 authors = ["Suji Contributors"]
 edition = "2021"
@@ -55,6 +55,8 @@ tauri-plugin-single-instance = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native"] }
 semver = "1"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["load-dynamic"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "gif"] }
 
 # trash 只在类 Unix 桌面使用（Windows 走 Shell API，Android 直接删除）
 [target.'cfg(all(unix, not(target_os = "android")))'.dependencies]
@@ -66,6 +68,14 @@ libc = "0.2"
 [target.'cfg(target_os = "windows")'.dependencies]
 webview2-com = "0.38"
 windows-core = "0.61"
+windows = { version = "0.61", features = [
+  "Media_Ocr",
+  "Graphics_Imaging",
+  "Storage_Streams",
+  "Globalization",
+  "Foundation",
+  "Foundation_Collections",
+] }
 windows-sys = { version = "0.59", features = [
   "Win32_Foundation",
   "Win32_Graphics_Gdi",

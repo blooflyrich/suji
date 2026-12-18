@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { message } from "@tauri-apps/plugin-dialog";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { openUrl } from "@tauri-apps/plugin-opener";
 
@@ -849,7 +850,7 @@ export function UpdateSettingsSection({
 }
 
 interface DownloadCardProps {
-  t: ReturnType<typeof useTranslation>["t"];
+  t: TFunction;
   status: UpdateState | null;
   source: DownloadSourceUsed | null;
   totalBytes: number | null;
@@ -1051,8 +1052,8 @@ function UpdateToggleRow({ label, checked, disabled = false, onChange }: UpdateT
 
 function getSourceLabel(
   source: DownloadSourceUsed | null | undefined,
-  t: ReturnType<typeof useTranslation>["t"],
-) {
+  t: TFunction,
+): string | null {
   if (source === "mirrorChyan") {
     return t("settings.update.source.mirrorChyan", { defaultValue: "MirrorChyan" });
   }

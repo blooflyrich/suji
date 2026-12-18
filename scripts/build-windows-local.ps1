@@ -206,6 +206,21 @@ try {
       }
     }
 
+    Invoke-NativeCommand "Build standalone MCP console binary ($architecture)" {
+      cargo build --manifest-path (Join-Path $repoRoot 'src-tauri/Cargo.toml') `
+        --release `
+        --target $rustTarget `
+        -p suji-mcp
+    }
+
+    $targetReleaseDir = Join-Path $repoRoot "src-tauri/target/$rustTarget/release"
+
+    if ($architecture -eq 'x64') {
+      Invoke-NativeCommand "Stage Windows x64 RapidOCR assets" {
+        & (Join-Path $PSScriptRoot 'prepare-pc-ocr-assets.ps1') -CopyTo @($targetReleaseDir)
+      }
+    }
+
     Invoke-NativeCommand "Build unsigned Tauri EXE and NSIS ($architecture)" {
       & $npmCommand.Source run tauri -- build `
         --target $rustTarget `
@@ -213,11 +228,17 @@ try {
         --no-sign `
         --ci
     }
-
-    $targetReleaseDir = Join-Path $repoRoot "src-tauri/target/$rustTarget/release"
-    $binaryPath = Join-Path $targetReleaseDir 'floral-notepaper.exe'
+    $binaryPath = if (Test-Path -LiteralPath (Join-Path $targetReleaseDir 'suji.exe') -PathType Leaf) {
+      Join-Path $targetReleaseDir 'suji.exe'
+    } else {
+      Join-Path $targetReleaseDir 'floral-notepaper.exe'
+    }
     if (-not (Test-Path -LiteralPath $binaryPath -PathType Leaf)) {
       throw "Built executable was not found: $binaryPath"
+    }
+    $mcpBinaryPath = Join-Path $targetReleaseDir 'suji-mcp.exe'
+    if (-not (Test-Path -LiteralPath $mcpBinaryPath -PathType Leaf)) {
+      throw "Built MCP console binary was not found: $mcpBinaryPath"
     }
 
     $installer = Get-ChildItem -Path (Join-Path $targetReleaseDir 'bundle/nsis') -File -Recurse -Filter '*.exe' |
@@ -233,10 +254,20 @@ try {
       "floral-notepaper_${Version}_aarch64.exe"
     }
     $portableOutput = Join-Path $outputRoot $portableName
+    $portableZipOutput = Join-Path $outputRoot "suji_${Version}_${architecture}_portable.zip"
     $installerOutput = Join-Path $outputRoot "floral-notepaper_${Version}_${architecture}-setup.exe"
     Copy-Item -LiteralPath $binaryPath -Destination $portableOutput -Force
     Copy-Item -LiteralPath $installer.FullName -Destination $installerOutput -Force
+    $portableItems = @($binaryPath, $mcpBinaryPath)
+    $ortDllPath = Join-Path $targetReleaseDir 'suji_onnxruntime.dll'
+    $ocrModelsDir = Join-Path $targetReleaseDir 'ocr-models'
+    if ((Test-Path -LiteralPath $ortDllPath -PathType Leaf) -and (Test-Path -LiteralPath $ocrModelsDir -PathType Container)) {
+      $portableItems += $ortDllPath
+      $portableItems += $ocrModelsDir
+    }
+    Compress-Archive -Path $portableItems -DestinationPath $portableZipOutput -Force
     [void]$artifacts.Add($portableOutput)
+    [void]$artifacts.Add($portableZipOutput)
     [void]$artifacts.Add($installerOutput)
 
     Write-Host "`n==> Build unsigned MSIX ($architecture)" -ForegroundColor Cyan

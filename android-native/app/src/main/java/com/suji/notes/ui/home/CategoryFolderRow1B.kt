@@ -261,6 +261,7 @@ internal fun NoteListRowTextColumn(
     titleText: String,
     previewText: String,
     searchQuery: String,
+    ocrMatched: Boolean = false,
     showCategoryChip: Boolean,
     modifier: Modifier = Modifier
 ) {
@@ -287,6 +288,9 @@ internal fun NoteListRowTextColumn(
             }
             if (note.hasAudio && !note.isMasked) {
                 NoteMiniBadge("语音", Icons.Rounded.Mic)
+            }
+            if (ocrMatched && !note.isMasked) {
+                OcrMatchedBadge()
             }
             Text(
                 text = NoteDisplayUtils.formatShortDate(note.updatedAt),

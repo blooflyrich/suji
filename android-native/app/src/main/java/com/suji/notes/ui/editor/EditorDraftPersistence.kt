@@ -80,6 +80,31 @@ class EditorDraftPersistence(
         lastSaved = SavedContentTuple(title, content, category)
     }
 
+    fun resetBaselineForRestore(title: String, content: String, category: String) {
+        externalReloadJob?.cancel()
+        pendingSaveWhilePaused = false
+        debounceJob?.cancel()
+        lastSaved = SavedContentTuple(title, content, category)
+        onStateUpdate(EditorSaveState.SAVED)
+    }
+
+    /** 已持有 `withLock` 时先冲刷内存未保存修改，保证回滚前的 `pre_restore` 快照不丢当前输入。 */
+    internal suspend fun flushDirtyUnlocked() {
+        val snap = readSnapshot()
+        if (snap.noteId.isBlank()) return
+        val resolved = resolveDraftContent(snap)
+        val target = SavedContentTuple(snap.title, resolved.content, snap.category)
+        if (lastSaved == target) return
+        repo.updateNote(
+            snap.noteId,
+            SaveNoteRequest(snap.title, resolved.content, snap.category, snap.kind),
+            suppressBroadcast = true
+        ).onSuccess { updated ->
+            lastSaved = target
+            onLocalSaved(updated, snap.plainBlocks)
+        }
+    }
+
     fun updateSavedCategory(category: String) {
         lastSaved = lastSaved?.copy(category = category)
     }

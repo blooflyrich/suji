@@ -158,14 +158,7 @@ fun NoteEditorScreen(
             isSwipingBack = isSwipingBack,
             slashItems = slashItems,
             slashUsage = slashUsage,
-            moreMenuOpen = flags.moreMenu,
-            privacySheetOpen = flags.privacySheet,
-            moveCategoryOpen = flags.moveCategory,
-            insertLinkOpen = flags.insertLink,
-            onDismissMore = { flags.moreMenu = false },
-            onDismissPrivacy = { flags.privacySheet = false },
-            onDismissMoveCategory = { flags.moveCategory = false },
-            onDismissInsertLink = { flags.insertLink = false },
+            flags = flags,
             onDismissSlash = { flags.mdSlash = null; flags.plainSlash = null },
             onSelectSlash = { item ->
                 val sc = if (controller.isPlain) SlashCommandScope.PLAIN else SlashCommandScope.MARKDOWN

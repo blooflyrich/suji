@@ -3,11 +3,12 @@
 //! 这是三层架构中"编排层 → 数据层"的接缝：真实实现由 NoteStore + SyncStateStore
 //! 组合而成；单测注入内存 mock。编排层只认这个 trait，不认具体文件布局。
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 use async_trait::async_trait;
 
 use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState, SyncState};
+use crate::data::sidecars::SidecarSyncMeta;
 use crate::sync::error::SyncError;
 
 #[async_trait]
@@ -122,6 +123,40 @@ pub trait SyncDataStore: Send + Sync {
     ) -> Result<Option<BTreeSet<String>>, SyncError> {
         Ok(None)
     }
+
+    // ---- v5.0 OCR Sidecar LWW 同步 ---------------------------------------
+    // 全部提供默认空实现，保证内存 mock 测试零改动即可编译。
+
+    /// 枚举本机已有 OCR Sidecar 的同步元数据（按 `rel_path` 排序）。
+    async fn list_sidecars(&self) -> Result<Vec<SidecarSyncMeta>, SyncError> {
+        Ok(Vec::new())
+    }
+
+    /// 枚举活跃/回收站/待合并正文所引用图片的 SHA-256 集合，用于防回流过滤。
+    /// 返回 `None` 表示当前存储不启用引用过滤（兼容内存 mock 测试）。
+    async fn referenced_sidecar_image_hashes(
+        &self,
+        _extra_contents: &[String],
+    ) -> Result<Option<HashSet<String>>, SyncError> {
+        Ok(None)
+    }
+
+    /// 读取指定 Sidecar 相对路径的原始 JSON 字节。
+    async fn read_sidecar(&self, _rel_path: &str) -> Result<Vec<u8>, SyncError> {
+        Err(SyncError::new("sidecar", "该存储未实现 Sidecar 读取"))
+    }
+
+    /// 校验并落盘对端发来的 Sidecar；若本机已有同内容或更优版本则返回 `Ok(false)`。
+    async fn write_sidecar(
+        &self,
+        _meta: &SidecarSyncMeta,
+        _bytes: &[u8],
+    ) -> Result<bool, SyncError> {
+        Ok(false)
+    }
+
+    /// 一批 Sidecar 同步落盘完成后按需聚合标记搜索索引脏标并通知 UI 刷新。
+    async fn notify_sidecars_updated(&self) {}
 
     /// 当前时间（Unix 毫秒）。可注入以便单测确定性。
     fn now_ms(&self) -> i64;

@@ -210,6 +210,9 @@ fun SettingsScreen(
                         onToast = vm::showToast
                     )
                     StorageAndUpdateSection(
+                        session = session,
+                        ocrWorker = vm.ocr,
+                        onToggleAutoOcr = vm::setAutoOcrEnabled,
                         repo = vm.repo,
                         expanded = "storage" in expandedSections,
                         onToggleExpand = { toggleSection("storage") },

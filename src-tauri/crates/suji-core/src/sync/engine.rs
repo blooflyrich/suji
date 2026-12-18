@@ -5,7 +5,7 @@
 //! 写保护在落盘前二次读取两端状态，任一端期间变更即放弃本轮。
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, RwLock,
@@ -13,12 +13,14 @@ use std::{
     time::Duration,
 };
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use tokio::sync::Mutex;
 
 use crate::data::{
     hash::{content_hash, sha256_hex},
     merge::merge_blocks,
     model::{AttachmentMeta, DocState, NoteSyncMeta, SyncState},
+    sidecars::{safe_sidecar_rel_path, SidecarSyncMeta, MAX_SIDECAR_BYTES, OCR_SIDECARS_SUBDIR},
     state::{converged_doc_state, diff_states, prune_merge_streak, self_heal, set_converged_doc},
 };
 use crate::sync::{
@@ -26,7 +28,7 @@ use crate::sync::{
         self, default_frame_budget, missing_paths, wire_from_meta, MAX_SINGLE_ATTACHMENT_BYTES,
     },
     diag::DiagLog,
-    envelope::{self, Envelope, NotePayload},
+    envelope::{self, Envelope, NotePayload, SidecarWire},
     error::SyncError,
     guard::{state_fingerprint, verify_write_guard, RoundBaseline},
     model::{SyncPhase, SyncResult, SyncSettings},
@@ -61,6 +63,8 @@ pub struct SyncEngine<D: SyncDataStore, T: PeerTransport> {
     peer_names_dirty: Arc<AtomicBool>,
     /// 最近一次 Hello 握手收到的 `(peer_id, device_name)`，供首次配对落盘信任后补写设备名。
     last_hello_peer_name: Arc<RwLock<Option<(String, String)>>>,
+    /// 是否启用 v5.0 OCR Sidecar 能力位协商（测试可设为 false 模拟 v4.0.x 旧端）。
+    sidecars_enabled: bool,
     /// 整轮互斥锁。用 try_lock 实现"重复触发直接跳过、不排队"。
     round_lock: Arc<Mutex<()>>,
 }
@@ -84,8 +88,14 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             local_device_name: Arc::new(RwLock::new(String::new())),
             peer_names_dirty: Arc::new(AtomicBool::new(false)),
             last_hello_peer_name: Arc::new(RwLock::new(None)),
+            sidecars_enabled: true,
             round_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub fn with_sidecars_enabled(mut self, enabled: bool) -> Self {
+        self.sidecars_enabled = enabled;
+        self
     }
 
     pub fn with_device_name(self, name: impl Into<String>) -> Self {
@@ -455,6 +465,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     device_id: local_id.clone(),
                     attachments: true,
                     device_name: self.local_device_name(),
+                    sidecars: self.sidecars_enabled,
                 },
                 SyncPhase::Connect,
             )
@@ -486,12 +497,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 return self.fail(SyncPhase::Connect, &SyncError::new("timeout", "接收超时"));
             }
         };
-        let (peer_attachments, peer_device_name) = match hello_reply {
+        let (peer_attachments, peer_device_name, peer_sidecars) = match hello_reply {
             Envelope::Hello {
                 device_id,
                 attachments,
                 device_name,
-            } if device_id == peer.device_id => (attachments, device_name),
+                sidecars,
+            } if device_id == peer.device_id => (attachments, device_name, sidecars),
             Envelope::Abort { reason } => {
                 self.diag.log(SyncPhase::Connect, "info", &reason);
                 return SyncResult::Skipped { reason };
@@ -615,6 +627,22 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             );
             (0, 0)
         };
+
+        // ---------- 阶段 3c：v5.0 OCR Sidecar LWW 交换 ----------
+        // 紧随 exchange_attachments 之后执行：本轮新图已在磁盘落盘，
+        // `referenced_sidecar_image_hashes` 即可算出新图 SHA-256 并单轮收口；
+        // 且 Sidecar 不入 SyncState，绝不触发写保护指纹变化。
+        if self.sidecars_enabled && peer_sidecars {
+            if let Err(r) = self.exchange_sidecars(channel, true, &extra_contents).await {
+                return r;
+            }
+        } else if verbose && !peer_sidecars {
+            self.diag.log(
+                SyncPhase::Merge,
+                "info",
+                "对端未开启 Sidecar 能力（v4.0.x 兼容模式），本轮跳过 OCR Sidecar 交换",
+            );
+        }
 
         // ---------- 阶段 5：写保护（落盘前二次确认） ----------
         let round_id = uuid::Uuid::new_v4().to_string();
@@ -1198,12 +1226,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             Ok(v) => v,
             Err(r) => return r,
         };
-        let (peer_id, peer_attachments, peer_device_name) = match hello_env {
+        let (peer_id, peer_attachments, peer_device_name, peer_sidecars) = match hello_env {
             Envelope::Hello {
                 device_id,
                 attachments,
                 device_name,
-            } => (device_id, attachments, device_name),
+                sidecars,
+            } => (device_id, attachments, device_name, sidecars),
             other => {
                 return self.fail(
                     SyncPhase::Connect,
@@ -1258,6 +1287,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                     device_id: local_id.clone(),
                     attachments: true,
                     device_name: self.local_device_name(),
+                    sidecars: self.sidecars_enabled,
                 },
                 SyncPhase::Connect,
             )
@@ -1376,6 +1406,16 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             );
             (0, 0)
         };
+
+        // 3c) v5.0 OCR Sidecar LWW 交换（与主动端严格镜像）。
+        if self.sidecars_enabled && peer_sidecars {
+            if let Err(r) = self
+                .exchange_sidecars(channel, false, &extra_contents)
+                .await
+            {
+                return r;
+            }
+        }
 
         // 4) 写保护：收 Verify，复核本机状态期间是否变更
         let verify_env = match self.recv_frame(channel, SyncPhase::WriteGuard).await {
@@ -1799,6 +1839,317 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         Ok(added)
     }
 
+    // ---------- 辅助：v5.0 OCR Sidecar LWW 交换 ---------------------------
+
+    /// 双向 OCR Sidecar 交换，返回 `(本机更新数, 本端发出数)`。
+    ///
+    /// 仅在双端 `Hello.sidecars == true` 且处于 `exchange_attachments()` 之后、`Verify` 之前调用：
+    /// - 复用 `referenced_sidecar_image_hashes` 过滤未引用/孤儿图片，绝不让已清理废图 OCR 回流；
+    /// - 按 `should_pull_sidecar` 四元组 LWW 单轮对称收敛；
+    /// - 接收落盘后通过 `notify_sidecars_updated()` 聚合标记搜索索引脏标并通知 UI。
+    async fn exchange_sidecars(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+        initiator: bool,
+        extra_contents: &[String],
+    ) -> Result<(usize, usize), SyncResult> {
+        let local_catalog = match self.data.list_sidecars().await {
+            Ok(v) => v,
+            Err(e) => {
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!("读取本机 Sidecar 清单失败，按空清单处理: {e}"),
+                );
+                Vec::new()
+            }
+        };
+        let referenced_hashes = match self
+            .data
+            .referenced_sidecar_image_hashes(extra_contents)
+            .await
+        {
+            Ok(v) => v,
+            Err(e) => {
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!("读取引用图片哈希失败，跳过 Sidecar 引用过滤: {e}"),
+                );
+                None
+            }
+        };
+
+        let advertised_catalog: Vec<SidecarSyncMeta> = local_catalog
+            .iter()
+            .filter(|item| {
+                item.size <= MAX_SIDECAR_BYTES as u64
+                    && is_allowed_ocr_sidecar(&item.rel_path, referenced_hashes.as_ref())
+            })
+            .cloned()
+            .collect();
+        let local_by_path: BTreeMap<&str, &SidecarSyncMeta> = local_catalog
+            .iter()
+            .map(|m| (m.rel_path.as_str(), m))
+            .collect();
+
+        let catalog_env = Envelope::SidecarCatalog {
+            items: advertised_catalog.clone(),
+        };
+        let recv_catalog = |env: Envelope, me: &Self| -> Result<Vec<SidecarSyncMeta>, SyncResult> {
+            match env {
+                Envelope::SidecarCatalog { items } => Ok(items),
+                Envelope::Abort { reason } => Err(SyncResult::Aborted { reason }),
+                other => Err(me.fail(
+                    SyncPhase::Exchange,
+                    &SyncError::new("protocol", format!("期望 SidecarCatalog，收到 {other:?}")),
+                )),
+            }
+        };
+        let remote_catalog = if initiator {
+            self.send_env(channel, &catalog_env, SyncPhase::Exchange)
+                .await?;
+            recv_catalog(self.recv_frame(channel, SyncPhase::Exchange).await?, self)?
+        } else {
+            let items = recv_catalog(self.recv_frame(channel, SyncPhase::Exchange).await?, self)?;
+            self.send_env(channel, &catalog_env, SyncPhase::Exchange)
+                .await?;
+            items
+        };
+
+        let mut needed_set = BTreeSet::new();
+        for remote_item in &remote_catalog {
+            if remote_item.size > MAX_SIDECAR_BYTES as u64
+                || !is_allowed_ocr_sidecar(&remote_item.rel_path, referenced_hashes.as_ref())
+            {
+                continue;
+            }
+            let local_item = local_by_path.get(remote_item.rel_path.as_str()).copied();
+            if should_pull_sidecar(local_item, remote_item) {
+                needed_set.insert(remote_item.rel_path.clone());
+            }
+        }
+        let needed: Vec<String> = needed_set.iter().cloned().collect();
+
+        let recv_request = |env: Envelope, me: &Self| -> Result<Vec<String>, SyncResult> {
+            match env {
+                Envelope::SidecarRequest { paths } => Ok(paths),
+                Envelope::Abort { reason } => Err(SyncResult::Aborted { reason }),
+                other => Err(me.fail(
+                    SyncPhase::Merge,
+                    &SyncError::new("protocol", format!("期望 SidecarRequest，收到 {other:?}")),
+                )),
+            }
+        };
+        let (pulled, pushed) = if initiator {
+            self.send_env(
+                channel,
+                &Envelope::SidecarRequest { paths: needed },
+                SyncPhase::Merge,
+            )
+            .await?;
+            let pulled = self.receive_sidecar_data(channel, &needed_set).await?;
+            let requested = recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
+            let pushed = self
+                .send_sidecar_data(channel, &advertised_catalog, requested)
+                .await?;
+            (pulled, pushed)
+        } else {
+            let requested = recv_request(self.recv_frame(channel, SyncPhase::Merge).await?, self)?;
+            let pushed = self
+                .send_sidecar_data(channel, &advertised_catalog, requested)
+                .await?;
+            self.send_env(
+                channel,
+                &Envelope::SidecarRequest { paths: needed },
+                SyncPhase::Merge,
+            )
+            .await?;
+            let pulled = self.receive_sidecar_data(channel, &needed_set).await?;
+            (pulled, pushed)
+        };
+
+        if pulled > 0 {
+            self.data.notify_sidecars_updated().await;
+        }
+        if pulled > 0 || pushed > 0 {
+            self.diag.log(
+                SyncPhase::Merge,
+                "info",
+                format!("Sidecar 同步: 本机更新={pulled} 发给对端={pushed}"),
+            );
+        }
+        Ok((pulled, pushed))
+    }
+
+    async fn send_sidecar_data(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+        catalog: &[SidecarSyncMeta],
+        requested: Vec<String>,
+    ) -> Result<usize, SyncResult> {
+        if requested.is_empty() {
+            self.send_env(
+                channel,
+                &Envelope::SidecarData {
+                    items: Vec::new(),
+                    remaining: 0,
+                },
+                SyncPhase::Merge,
+            )
+            .await?;
+            return Ok(0);
+        }
+        let by_path: BTreeMap<&str, &SidecarSyncMeta> =
+            catalog.iter().map(|m| (m.rel_path.as_str(), m)).collect();
+        let unique_requested: BTreeSet<String> = requested.into_iter().collect();
+        let max_encoded_bytes = default_frame_budget();
+        let mut planned_batches: Vec<Vec<&SidecarSyncMeta>> = Vec::new();
+        let mut current_batch: Vec<&SidecarSyncMeta> = Vec::new();
+        let mut current_bytes = 0usize;
+        for path in &unique_requested {
+            let Some(&meta) = by_path.get(path.as_str()) else {
+                self.diag.log(
+                    SyncPhase::Merge,
+                    "warn",
+                    format!("对端请求了本机允许清单外的 Sidecar {path}，忽略"),
+                );
+                continue;
+            };
+            if meta.size > MAX_SIDECAR_BYTES as u64 {
+                continue;
+            }
+            let encoded = ((meta.size as usize).saturating_add(2) / 3).saturating_mul(4);
+            if !current_batch.is_empty()
+                && current_bytes.saturating_add(encoded) > max_encoded_bytes
+            {
+                planned_batches.push(std::mem::take(&mut current_batch));
+                current_bytes = 0;
+            }
+            current_bytes = current_bytes.saturating_add(encoded);
+            current_batch.push(meta);
+        }
+        if !current_batch.is_empty() {
+            planned_batches.push(current_batch);
+        }
+        if planned_batches.is_empty() {
+            self.send_env(
+                channel,
+                &Envelope::SidecarData {
+                    items: Vec::new(),
+                    remaining: 0,
+                },
+                SyncPhase::Merge,
+            )
+            .await?;
+            return Ok(0);
+        }
+
+        let total = planned_batches.len();
+        let mut count = 0usize;
+        for (i, batch) in planned_batches.into_iter().enumerate() {
+            let mut items = Vec::with_capacity(batch.len());
+            for meta in batch {
+                let bytes = match self.data.read_sidecar(&meta.rel_path).await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        self.diag.log(
+                            SyncPhase::Merge,
+                            "warn",
+                            format!("读取 Sidecar {} 失败，跳过: {e}", meta.rel_path),
+                        );
+                        continue;
+                    }
+                };
+                if bytes.len() > MAX_SIDECAR_BYTES
+                    || bytes.len() as u64 != meta.size
+                    || sha256_hex(&bytes) != meta.file_hash
+                {
+                    self.diag.log(
+                        SyncPhase::Merge,
+                        "warn",
+                        format!("Sidecar {} 发送前哈希复核不一致，跳过", meta.rel_path),
+                    );
+                    continue;
+                }
+                items.push(SidecarWire {
+                    rel_path: meta.rel_path.clone(),
+                    file_hash: meta.file_hash.clone(),
+                    size: meta.size,
+                    status: meta.status.clone(),
+                    schema_version: meta.schema_version,
+                    updated_at_ms: meta.updated_at_ms,
+                    device_id: meta.device_id.clone(),
+                    bytes_b64: STANDARD.encode(&bytes),
+                });
+                count += 1;
+            }
+            let remaining = (total - i - 1) as u32;
+            self.send_env(
+                channel,
+                &Envelope::SidecarData { items, remaining },
+                SyncPhase::Merge,
+            )
+            .await?;
+        }
+        Ok(count)
+    }
+
+    async fn receive_sidecar_data(
+        &self,
+        channel: &mut dyn crate::transport::channel::Channel,
+        requested_paths: &BTreeSet<String>,
+    ) -> Result<usize, SyncResult> {
+        let mut updated = 0usize;
+        loop {
+            match self.recv_frame(channel, SyncPhase::Merge).await? {
+                Envelope::SidecarData { items, remaining } => {
+                    for wire in &items {
+                        if !requested_paths.contains(&wire.rel_path) {
+                            self.diag.log(
+                                SyncPhase::Merge,
+                                "warn",
+                                format!("收到未请求的 Sidecar {}，忽略", wire.rel_path),
+                            );
+                            continue;
+                        }
+                        let bytes = match STANDARD.decode(wire.bytes_b64.as_bytes()) {
+                            Ok(b) => b,
+                            Err(e) => {
+                                self.diag.log(
+                                    SyncPhase::Merge,
+                                    "warn",
+                                    format!("Sidecar {} base64 解码失败: {e}", wire.rel_path),
+                                );
+                                continue;
+                            }
+                        };
+                        match self.data.write_sidecar(&wire.meta(), &bytes).await {
+                            Ok(true) => updated += 1,
+                            Ok(false) => {}
+                            Err(e) => self.diag.log(
+                                SyncPhase::Merge,
+                                "warn",
+                                format!("Sidecar {} 落盘失败，跳过: {e}", wire.rel_path),
+                            ),
+                        }
+                    }
+                    if remaining == 0 {
+                        break;
+                    }
+                }
+                Envelope::Abort { reason } => return Err(SyncResult::Aborted { reason }),
+                other => {
+                    return Err(self.fail(
+                        SyncPhase::Merge,
+                        &SyncError::new("protocol", format!("期望 SidecarData，收到 {other:?}")),
+                    ))
+                }
+            }
+        }
+        Ok(updated)
+    }
+
     // ---------- 辅助 ----------
 
     fn fail(&self, phase: SyncPhase, error: impl std::fmt::Display) -> SyncResult {
@@ -1904,6 +2255,55 @@ fn select_peer(mut peers: Vec<Peer>, local_id: &str) -> Option<Peer> {
     peers.retain(|p| p.device_id != local_id);
     peers.sort_by(|a, b| a.sort_key().cmp(&b.sort_key()));
     peers.into_iter().next()
+}
+
+fn sidecar_status_rank(status: &str) -> u8 {
+    match status {
+        "ok" => 1,
+        "empty" => 0,
+        _ => 0,
+    }
+}
+
+/// 对称幂等四元组 LWW 决策函数：
+/// `rank(s) = (status_rank(ok=1, empty=0), schema_version, updated_at_ms, device_id)`。
+///
+/// - 本机缺失 → `true`
+/// - `local.file_hash == remote.file_hash` → `false`（内容一致，幂等跳过）
+/// - 否则仅当 `rank(remote) > rank(local)` 时拉取覆盖，单轮收敛零振荡。
+pub fn should_pull_sidecar(local: Option<&SidecarSyncMeta>, remote: &SidecarSyncMeta) -> bool {
+    let Some(local) = local else {
+        return true;
+    };
+    if local.file_hash == remote.file_hash {
+        return false;
+    }
+    let local_rank = (
+        sidecar_status_rank(&local.status),
+        local.schema_version,
+        local.updated_at_ms,
+        local.device_id.as_str(),
+    );
+    let remote_rank = (
+        sidecar_status_rank(&remote.status),
+        remote.schema_version,
+        remote.updated_at_ms,
+        remote.device_id.as_str(),
+    );
+    remote_rank > local_rank
+}
+
+fn is_allowed_ocr_sidecar(rel_path: &str, referenced_hashes: Option<&HashSet<String>>) -> bool {
+    let Ok((subdir, hex)) = safe_sidecar_rel_path(rel_path) else {
+        return false;
+    };
+    if subdir != OCR_SIDECARS_SUBDIR {
+        return false;
+    }
+    match referenced_hashes {
+        Some(ref_set) => ref_set.contains(hex),
+        None => true,
+    }
 }
 
 #[cfg(test)]
@@ -2136,6 +2536,7 @@ mod tests {
                 device_id: "dev-b".into(),
                 attachments: false,
                 device_name: String::new(),
+                sidecars: false,
             }),
             frame(envelope::state_envelope(&remote_at_exchange).unwrap()),
             frame(Envelope::Notes { notes: vec![] }),
@@ -2187,6 +2588,7 @@ mod tests {
                 device_id: "dev-b".into(),
                 attachments: false,
                 device_name: String::new(),
+                sidecars: false,
             }),
             frame(envelope::state_envelope(&remote).unwrap()),
             frame(Envelope::Notes { notes: vec![] }),
@@ -2331,5 +2733,53 @@ mod tests {
             !diag.recent(20).is_empty(),
             "手动触发 run_round 应输出完整诊断日志"
         );
+    }
+
+    #[test]
+    fn should_pull_sidecar_tuple_lww_is_symmetric_and_idempotent() {
+        fn meta(hash: &str, status: &str, schema: u32, ts: i64, dev: &str) -> SidecarSyncMeta {
+            SidecarSyncMeta {
+                rel_path:
+                    "ocr/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.json"
+                        .into(),
+                file_hash: hash.into(),
+                size: 120,
+                status: status.into(),
+                schema_version: schema,
+                updated_at_ms: ts,
+                device_id: dev.into(),
+            }
+        }
+
+        let ok_a_old = meta("h1", "ok", 1, 1_000, "dev-a");
+        let ok_b_new = meta("h2", "ok", 1, 2_000, "dev-b");
+        let empty_b_newer = meta("h3", "empty", 1, 9_999, "dev-b");
+        let ok_a_v2 = meta("h4", "ok", 2, 500, "dev-a");
+        let ok_a_tie = meta("h5", "ok", 1, 2_000, "dev-a");
+
+        // 本机缺失必拉取；内容一致幂等跳过
+        assert!(should_pull_sidecar(None, &ok_a_old));
+        assert!(!should_pull_sidecar(Some(&ok_a_old), &ok_a_old));
+
+        // 有效识别结果 (ok) 永远胜过更晚时间戳的空结果 (empty)
+        assert!(!should_pull_sidecar(Some(&ok_a_old), &empty_b_newer));
+        assert!(should_pull_sidecar(Some(&empty_b_newer), &ok_a_old));
+
+        // schema_version 更高者胜出
+        assert!(should_pull_sidecar(Some(&ok_b_new), &ok_a_v2));
+        assert!(!should_pull_sidecar(Some(&ok_a_v2), &ok_b_new));
+
+        // 同状态同版本按 updated_at_ms 新者胜出
+        assert!(should_pull_sidecar(Some(&ok_a_old), &ok_b_new));
+        assert!(!should_pull_sidecar(Some(&ok_b_new), &ok_a_old));
+
+        // 同时钟按 device_id 字典序破平：严格仅一端拉取，零振荡
+        assert!(should_pull_sidecar(Some(&ok_a_tie), &ok_b_new));
+        assert!(!should_pull_sidecar(Some(&ok_b_new), &ok_a_tie));
+
+        // 四元组全等但文件哈希不同时，双方均不互相拉取（零振荡）
+        let same_rank_other_hash = meta("h9", "ok", 1, 2_000, "dev-b");
+        assert!(!should_pull_sidecar(Some(&ok_b_new), &same_rank_other_hash));
+        assert!(!should_pull_sidecar(Some(&same_rank_other_hash), &ok_b_new));
     }
 }

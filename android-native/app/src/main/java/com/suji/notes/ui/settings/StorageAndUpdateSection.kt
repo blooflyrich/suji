@@ -27,11 +27,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.suji.notes.BuildConfig
 import com.suji.notes.R
+import com.suji.notes.core.AndroidOcrWorker
 import com.suji.notes.core.LocalSujiResources
 import com.suji.notes.core.SujiRepository
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiPill
 import com.suji.notes.ui.home.sujiTightTextStyle
+import com.suji.notes.ui.state.AppSessionState
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import kotlinx.coroutines.launch
@@ -41,6 +43,9 @@ import kotlinx.coroutines.launch
  */
 @Composable
 fun StorageAndUpdateSection(
+    session: AppSessionState,
+    ocrWorker: AndroidOcrWorker,
+    onToggleAutoOcr: (Boolean) -> Unit,
     repo: SujiRepository,
     expanded: Boolean,
     onToggleExpand: () -> Unit,
@@ -104,6 +109,14 @@ fun StorageAndUpdateSection(
                     color = if (ok) colors.accent else colors.danger
                 )
             }
+
+            HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.6.dp)
+            OcrSettingsBlock(
+                autoOcrEnabled = session.config.autoOcrEnabled,
+                ocrWorker = ocrWorker,
+                onToggleAutoOcr = onToggleAutoOcr,
+                onToast = onToast
+            )
 
             HorizontalDivider(color = colors.paperDeep.copy(alpha = 0.35f), thickness = 0.6.dp)
             SettingsActionRow(

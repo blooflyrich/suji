@@ -68,12 +68,13 @@ import coil3.request.ImageRequest
 import coil3.toBitmap
 import com.suji.notes.R
 import com.suji.notes.core.NoteMetadata
-import com.suji.notes.core.NoteSearchHit
+import com.suji.notes.core.NoteSearchHitV2
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.design.rememberSujiHaptics
 import com.suji.notes.ui.design.sujiPressScale
 import com.suji.notes.ui.state.EditorAnchorOrigin
+import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.theme.LocalSujiColors
 import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.OrientalTagPill
@@ -95,7 +96,7 @@ fun WaterfallNoteWall(
     gridState: LazyStaggeredGridState,
     bgHaze: HazeState? = null,
     searchQuery: String,
-    searchHits: Map<String, NoteSearchHit>,
+    searchHits: Map<String, NoteSearchHitV2>,
     selectedTags: Set<String>,
     inVaultView: Boolean,
     hasActiveFilter: Boolean,
@@ -130,11 +131,16 @@ fun WaterfallNoteWall(
                     }
                 }
             ) { note ->
+                val (snippetOverride, ocrMatched) = HomeFilterEngine.resolveCardSearchPresentation(
+                    note,
+                    searchHits[note.id]
+                )
                 WaterfallNoteCard(
                     note = note,
                     bgHaze = bgHaze,
                     searchQuery = searchQuery,
-                    snippetOverride = searchHits[note.id]?.snippet,
+                    snippetOverride = snippetOverride,
+                    ocrMatched = ocrMatched,
                     activeTagsLower = activeTagsLower,
                     resolveCoverFile = resolveCoverFile,
                     onClick = { anchor -> onSelectNote(note.id, anchor) },
@@ -172,6 +178,7 @@ private fun WaterfallNoteCard(
     bgHaze: HazeState?,
     searchQuery: String,
     snippetOverride: String?,
+    ocrMatched: Boolean,
     activeTagsLower: Set<String>,
     resolveCoverFile: (String) -> File,
     onClick: (EditorAnchorOrigin) -> Unit,
@@ -298,6 +305,7 @@ private fun WaterfallNoteCard(
                 showCover = showCover,
                 searchQuery = searchQuery,
                 snippetOverride = snippetOverride,
+                ocrMatched = ocrMatched,
                 activeTagsLower = activeTagsLower,
                 onTogglePin = onTogglePin,
                 onTagClick = onTagClick
@@ -337,6 +345,7 @@ private fun WaterfallCardBody(
     showCover: Boolean,
     searchQuery: String,
     snippetOverride: String?,
+    ocrMatched: Boolean,
     activeTagsLower: Set<String>,
     onTogglePin: () -> Unit,
     onTagClick: (String) -> Unit
@@ -434,6 +443,6 @@ private fun WaterfallCardBody(
         }
 
         Spacer(Modifier.height(8.dp))
-        WaterfallCardFooter(note = note)
+        WaterfallCardFooter(note = note, ocrMatched = ocrMatched)
     }
 }

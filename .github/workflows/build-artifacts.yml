@@ -158,7 +158,11 @@ jobs:
           key: ${{ steps.restore-nsis-downloads.outputs.cache-primary-key }}
 
       - name: Build
-        run: npm run tauri build
+        shell: pwsh
+        run: |
+          & 'scripts/prepare-pc-ocr-assets.ps1' -CopyTo @('src-tauri/target/release')
+          cargo build --manifest-path src-tauri/Cargo.toml --release -p suji-mcp
+          npm run tauri build
 
       - name: Collect artifacts
         shell: pwsh
@@ -174,13 +178,24 @@ jobs:
 
           $setupAsset = Join-Path $releaseDir "suji-desktop-v${ver}-x64-setup.exe"
           $portableAsset = Join-Path $releaseDir "suji-desktop-v${ver}-x64-portable.exe"
+          $portableZip = Join-Path $releaseDir "suji-desktop-v${ver}-x64-portable.zip"
           $portableSource = if (Test-Path 'src-tauri/target/release/suji.exe') {
             'src-tauri/target/release/suji.exe'
           } else {
             'src-tauri/target/release/floral-notepaper.exe'
           }
+          $mcpBinary = 'src-tauri/target/release/suji-mcp.exe'
+          if (-not (Test-Path $mcpBinary)) {
+            throw "suji-mcp.exe was not found at $mcpBinary."
+          }
+          $ortDll = 'src-tauri/target/release/suji_onnxruntime.dll'
+          $ocrModels = 'src-tauri/target/release/ocr-models'
+          if (-not (Test-Path $ortDll) -or -not (Test-Path $ocrModels)) {
+            throw "PC RapidOCR assets missing from src-tauri/target/release."
+          }
           Copy-Item $setupSource.FullName $setupAsset -Force
           Copy-Item $portableSource $portableAsset -Force
+          Compress-Archive -Path @($portableSource, $mcpBinary, $ortDll, $ocrModels) -DestinationPath $portableZip -Force
 
       - name: Upload artifacts
         uses: actions/upload-artifact@v4

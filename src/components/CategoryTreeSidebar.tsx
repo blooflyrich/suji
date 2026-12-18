@@ -69,6 +69,7 @@ interface NoteListCardProps {
   compact?: boolean;
   showCategoryBadge?: boolean;
   snippetOverride?: string;
+  ocrMatched?: boolean;
   highlightQuery?: string;
   imageBaseDir?: string;
   isMobile?: boolean;
@@ -97,6 +98,7 @@ export const NoteListCard = memo(function NoteListCard({
   compact = false,
   showCategoryBadge = false,
   snippetOverride,
+  ocrMatched = false,
   highlightQuery,
   imageBaseDir,
   isMobile = false,
@@ -453,6 +455,14 @@ export const NoteListCard = memo(function NoteListCard({
                 <span>语音</span>
               </span>
             ) : null}
+            {ocrMatched && !isMasked ? (
+              <span
+                className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded-full text-[9px] leading-none font-body bg-bamboo-mist/90 text-bamboo shrink-0"
+                title={t("search.ocrMatchBadge", { defaultValue: "图中文字" })}
+              >
+                <span>{t("search.ocrMatchBadge", { defaultValue: "图中文字" })}</span>
+              </span>
+            ) : null}
             {isPlain ? (
               <span
                 className="inline-flex items-center leading-none px-1.5 py-[2px] rounded text-[9px] font-body bg-bamboo/10 text-bamboo/75 shrink-0"
@@ -589,6 +599,7 @@ interface PinnedNotesSectionProps {
   themeKey?: string;
   searchQuery?: string;
   searchSnippets?: Map<string, string>;
+  searchOcrMatchIds?: Set<string>;
   imageBaseDir?: string;
   isMobile?: boolean;
   swipedNoteId?: string | null;
@@ -610,6 +621,7 @@ export const PinnedNotesSection = memo(function PinnedNotesSection({
   themeKey = "",
   searchQuery,
   searchSnippets,
+  searchOcrMatchIds,
   imageBaseDir,
   isMobile,
   swipedNoteId,
@@ -651,6 +663,7 @@ export const PinnedNotesSection = memo(function PinnedNotesSection({
             themeKey={themeKey}
             showCategoryBadge
             snippetOverride={searchSnippets?.get(note.id)}
+            ocrMatched={note.privacy !== "masked" && Boolean(searchOcrMatchIds?.has(note.id))}
             highlightQuery={searchQuery}
             imageBaseDir={imageBaseDir}
             isMobile={isMobile}
@@ -762,6 +775,7 @@ interface CategoryTreeSectionProps {
   isMobile: boolean;
   searchQuery?: string;
   searchSnippets?: Map<string, string>;
+  searchOcrMatchIds?: Set<string>;
   imageBaseDir?: string;
   swipedNoteId?: string | null;
   onSwipeOpenChange?: (id: string | null) => void;
@@ -807,6 +821,7 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
   isMobile,
   searchQuery,
   searchSnippets,
+  searchOcrMatchIds,
   imageBaseDir,
   swipedNoteId,
   onSwipeOpenChange,
@@ -1122,6 +1137,9 @@ export const CategoryTreeSection = memo(function CategoryTreeSection({
                     compact
                     showCategoryBadge={false}
                     snippetOverride={searchSnippets?.get(note.id)}
+                    ocrMatched={
+                      note.privacy !== "masked" && Boolean(searchOcrMatchIds?.has(note.id))
+                    }
                     highlightQuery={searchQuery}
                     imageBaseDir={imageBaseDir}
                     isMobile={isMobile}

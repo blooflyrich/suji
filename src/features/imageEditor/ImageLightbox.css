@@ -219,3 +219,122 @@
   background: rgba(255, 255, 255, 0.15);
   margin: 0 2px;
 }
+
+.floral-lightbox-btn.active {
+  background: rgba(255, 255, 255, 0.18);
+  color: #ffffff;
+}
+
+.floral-lightbox-ocr-ready-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #5fc085;
+  flex-shrink: 0;
+}
+
+.floral-lightbox-ocr-panel {
+  width: min(640px, calc(100vw - 32px));
+  max-height: 34vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 16px;
+  background: rgba(24, 26, 24, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.floral-lightbox-ocr-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.floral-lightbox-ocr-title {
+  color: rgba(246, 243, 236, 0.94);
+  font-size: 12.5px;
+  font-weight: 500;
+  font-family: var(--font-body);
+}
+
+.floral-lightbox-ocr-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.floral-lightbox-ocr-action {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.08);
+  color: rgba(246, 243, 236, 0.9);
+  font-size: 11.5px;
+  font-family: var(--font-body);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 140ms ease;
+}
+
+.floral-lightbox-ocr-action:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.floral-lightbox-ocr-action:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.floral-lightbox-ocr-action.primary {
+  background: #2d5a3d;
+  border-color: rgba(95, 192, 133, 0.4);
+  color: #f6f3ec;
+}
+
+.floral-lightbox-ocr-action.primary:hover:not(:disabled) {
+  background: #3a7a52;
+}
+
+.floral-lightbox-ocr-body {
+  padding: 10px 14px 12px;
+  overflow-y: auto;
+  min-height: 52px;
+  touch-action: pan-y;
+}
+
+.floral-lightbox-ocr-text {
+  color: rgba(246, 243, 236, 0.92);
+  font-size: 13px;
+  line-height: 1.65;
+  font-family: var(--font-body);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: text;
+}
+
+.floral-lightbox-ocr-hint {
+  margin: 4px 0;
+  color: rgba(246, 243, 236, 0.72);
+  font-size: 12.5px;
+  line-height: 1.55;
+  font-family: var(--font-body);
+}
+
+.floral-lightbox-ocr-hint.warn {
+  color: #f3c46b;
+}
+
+.floral-lightbox-ocr-hint.error {
+  color: #f28b82;
+}

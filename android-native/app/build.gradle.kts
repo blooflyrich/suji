@@ -45,8 +45,8 @@ android {
         applicationId = "com.suji.notes"
         minSdk = 24
         targetSdk = 36
-        versionCode = 4000005
-        versionName = "4.0.5"
+        versionCode = 5000000
+        versionName = "5.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -115,6 +115,9 @@ android {
     }
 
     packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
@@ -156,6 +159,9 @@ dependencies {
 
     // Android 12+ GPU RenderEffect 真液态玻璃实时模糊
     implementation("dev.chrisbanes.haze:haze:1.5.2")
+
+    // 按需离线高精度 RapidOCR 引擎运行时（模型文件约 20.5 MB 支持首次按需下载与随时删除）
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")

@@ -54,6 +54,70 @@ export interface NoteSearchHit {
   score: number;
 }
 
+export type SearchScope = "public" | "vault_only";
+
+export type MatchSource = "title" | "tag" | "category" | "body" | "ocr" | "transcript";
+
+export interface SearchNotesV2Request {
+  query: string;
+  scope?: SearchScope;
+  tags?: string[];
+  categoryPrefix?: string;
+  kind?: NoteKind;
+  hasImage?: boolean;
+  hasAudio?: boolean;
+  hasOcr?: boolean;
+  hasTodo?: boolean;
+  afterMs?: number;
+  beforeMs?: number;
+  limit?: number;
+}
+
+export interface NoteSearchHitV2 {
+  id: string;
+  snippet: string;
+  score: number;
+  matchedSources: MatchSource[];
+  matchedMediaPath?: string;
+}
+
+export interface OcrLineBox {
+  text: string;
+  bbox?: [number, number, number, number];
+}
+
+export interface OcrSidecarV1 {
+  schemaVersion: number;
+  kind: string;
+  mediaSha256: string;
+  status: "ok" | "empty";
+  engine: string;
+  language: string;
+  updatedAtMs: number;
+  deviceId: string;
+  text: string;
+  lines: OcrLineBox[];
+}
+
+export interface OcrBackfillStatus {
+  supported: boolean;
+  enabled: boolean;
+  running: boolean;
+  totalImages: number;
+  completedImages: number;
+  pendingImages: number;
+  sessionProcessed: number;
+  sessionFailed: number;
+  languagePackMissing: boolean;
+  availableLanguages: string[];
+  lastError?: string | null;
+  activeEngine?: string;
+  rapidOcrReady?: boolean;
+  rapidOcrModelVersion?: string;
+  legacyEngineImages?: number;
+  reprocessingLegacy?: boolean;
+}
+
 export interface TagMutationResult {
   affectedNotes: number;
   pinnedTags: string[];

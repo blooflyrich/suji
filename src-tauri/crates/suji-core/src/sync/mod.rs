@@ -7,14 +7,14 @@ pub mod attachments;
 pub mod diag;
 pub mod engine;
 pub mod envelope;
-pub mod fs_store;
 pub mod error;
+pub mod fs_store;
 pub mod guard;
 pub mod model;
 pub mod store;
 
-pub use engine::SyncEngine;
+pub use engine::{should_pull_sidecar, SyncEngine};
 pub use error::SyncError;
-pub use guard::{verify_write_guard, GuardVerdict, RoundBaseline, state_fingerprint};
+pub use guard::{state_fingerprint, verify_write_guard, GuardVerdict, RoundBaseline};
 pub use model::{SyncPhase, SyncProgress, SyncResult, SyncSettings};
 pub use store::SyncDataStore;

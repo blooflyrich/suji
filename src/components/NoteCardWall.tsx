@@ -121,6 +121,7 @@ interface WallCardProps {
   imageBaseDir?: string;
   searchQuery?: string;
   snippetOverride?: string;
+  ocrMatched?: boolean;
   t: TFunction;
   onRegisterCard: (id: string, el: HTMLDivElement | null) => void;
   onSelect: (id: string) => void;
@@ -139,6 +140,7 @@ const WallCard = memo(function WallCard({
   imageBaseDir,
   searchQuery,
   snippetOverride,
+  ocrMatched = false,
   t,
   onRegisterCard,
   onSelect,
@@ -507,6 +509,14 @@ const WallCard = memo(function WallCard({
                 <span>语音</span>
               </span>
             ) : null}
+            {ocrMatched && !isMasked ? (
+              <span
+                className="inline-flex items-center gap-0.5 px-1.5 py-[2px] rounded-full bg-bamboo-mist/90 text-bamboo font-body text-[9px] leading-none shrink-0"
+                title={t("search.ocrMatchBadge", { defaultValue: "图中文字" })}
+              >
+                <span>{t("search.ocrMatchBadge", { defaultValue: "图中文字" })}</span>
+              </span>
+            ) : null}
           </div>
           {note.category ? (
             <span
@@ -533,6 +543,7 @@ interface NoteCardWallProps {
   imageBaseDir?: string;
   searchQuery?: string;
   searchSnippets?: Map<string, string>;
+  searchOcrMatchIds?: Set<string>;
   t: TFunction;
   onSelectNote: (id: string) => void;
   onOpenNoteMenu: (event: MouseEvent<HTMLElement>, noteId: string) => void;
@@ -569,6 +580,7 @@ export const NoteCardWall = memo(function NoteCardWall({
   imageBaseDir,
   searchQuery,
   searchSnippets,
+  searchOcrMatchIds,
   t,
   onSelectNote,
   onOpenNoteMenu,
@@ -810,6 +822,7 @@ export const NoteCardWall = memo(function NoteCardWall({
               imageBaseDir={imageBaseDir}
               searchQuery={searchQuery}
               snippetOverride={searchSnippets?.get(note.id)}
+              ocrMatched={note.privacy !== "masked" && Boolean(searchOcrMatchIds?.has(note.id))}
               t={t}
               onRegisterCard={registerCard}
               onSelect={onSelectNote}
@@ -832,6 +845,7 @@ export const NoteCardWall = memo(function NoteCardWall({
               imageBaseDir={imageBaseDir}
               searchQuery={searchQuery}
               snippetOverride={searchSnippets?.get(note.id)}
+              ocrMatched={note.privacy !== "masked" && Boolean(searchOcrMatchIds?.has(note.id))}
               t={t}
               onRegisterCard={registerCard}
               onSelect={onSelectNote}

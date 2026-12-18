@@ -1,7 +1,7 @@
 package com.suji.notes
 
 import com.suji.notes.core.NoteMetadata
-import com.suji.notes.core.NoteSearchHit
+import com.suji.notes.core.NoteSearchHitV2
 import com.suji.notes.core.SujiLocaleManager
 import com.suji.notes.ui.state.HomeFilterEngine
 import com.suji.notes.ui.state.HomeFilterQuery
@@ -46,8 +46,8 @@ class Stage0FilterAndLocaleTests {
             preview = "秘密口令 998877"
         )
         val hits = mapOf(
-            "m1" to NoteSearchHit(id = "m1", snippet = "秘密口令 998877"),
-            "n1" to NoteSearchHit(id = "n1", snippet = "秘密口令 998877")
+            "m1" to NoteSearchHitV2(id = "m1", snippet = "秘密口令 998877"),
+            "n1" to NoteSearchHitV2(id = "n1", snippet = "秘密口令 998877")
         )
 
         val derived = HomeFilterEngine.compute(

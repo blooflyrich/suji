@@ -187,9 +187,8 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     dockHaze: HazeState,
     tagBarEditing: Boolean, hasSelectedImage: Boolean, isExiting: Boolean = false, isSwipingBack: Boolean = false,
     slashItems: List<SlashCommandItem>, slashUsage: Map<String, SlashUsageEntry>,
-    moreMenuOpen: Boolean, privacySheetOpen: Boolean, moveCategoryOpen: Boolean, insertLinkOpen: Boolean,
-    onDismissMore: () -> Unit, onDismissPrivacy: () -> Unit, onDismissMoveCategory: () -> Unit,
-    onDismissInsertLink: () -> Unit, onDismissSlash: () -> Unit, onSelectSlash: (SlashCommandItem) -> Unit,
+    flags: EditorOverlayFlags,
+    onDismissSlash: () -> Unit, onSelectSlash: (SlashCommandItem) -> Unit,
     onOpenMoveCategory: () -> Unit, onOpenInsertLink: () -> Unit, onOpenPoster: () -> Unit,
     onRecordVoice: () -> Unit, onEnterEditAtEnd: () -> Unit, onPickImage: () -> Unit,
     onPasteImage: () -> Unit, onImeDone: () -> Unit, onOpenSettings: () -> Unit, onDeleteNote: () -> Unit
@@ -244,14 +243,14 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     }
 
     EditorMoreMenuOverlay(
-        visible = moreMenuOpen,
+        visible = flags.moreMenu,
         dockHaze = dockHaze,
         hasSavedNoteId = controller.noteId.isNotBlank(),
         isPlain = controller.isPlain,
         pinned = controller.pinned,
         privacy = controller.privacy,
         saveState = controller.saveState,
-        onDismiss = onDismissMore,
+        onDismiss = { flags.moreMenu = false },
         onSaveNow = { controller.saveNowAsync(manual = true) },
         onOpenPoster = onOpenPoster,
         onExportMarkdown = {
@@ -269,29 +268,30 @@ internal fun BoxScope.NoteEditorOverlaysHost(
         onPasteImage = onPasteImage,
         onRecordVoice = onRecordVoice,
         onCleanUnusedImages = controller::cleanUnusedImages,
+        onOpenHistory = { if (controller.noteId.isNotBlank()) { flags.closeAll(); flags.historySheet = true } },
         onOpenSettings = { controller.saveNowAsync(manual = false); onOpenSettings() },
         onDeleteNote = onDeleteNote
     )
 
     EditorPrivacyBottomSheet(
-        visible = privacySheetOpen,
+        visible = flags.privacySheet,
         currentPrivacy = controller.privacy,
         dockHaze = dockHaze,
         onSelectPrivacy = controller::requestPrivacyChange,
-        onDismiss = onDismissPrivacy
+        onDismiss = { flags.privacySheet = false }
     )
 
-    if (moveCategoryOpen) {
+    if (flags.moveCategory) {
         MoveCategoryDialog(
             note = NoteMetadata(id = controller.noteId, title = controller.title, category = controller.category),
             categories = session.categories,
             scopedNotes = derivedHome.scopedNotes,
-            onDismiss = onDismissMoveCategory,
+            onDismiss = { flags.moveCategory = false },
             onSelectCategory = { _, nextCat -> controller.moveCategory(nextCat) }
         )
     }
 
-    if (insertLinkOpen) {
+    if (flags.insertLink) {
         val activeId = controller.activePlainBlockId
         val activeSel = controller.activePlainSelection
         val selectedLabel = remember(activeId, activeSel) {
@@ -303,6 +303,19 @@ internal fun BoxScope.NoteEditorOverlaysHost(
                 )
             } else ""
         }
-        InsertLinkDialog(true, selectedLabel, onDismissInsertLink, controller::applyPlainLink)
+        InsertLinkDialog(true, selectedLabel, { flags.insertLink = false }, controller::applyPlainLink)
     }
+
+    EditorSnapshotHistorySheet(
+        visible = flags.historySheet && controller.noteId.isNotBlank(),
+        noteId = controller.noteId,
+        currentContent = controller.currentContent,
+        currentKind = if (controller.isPlain) "plain" else "markdown",
+        renderHtmlMarkdown = session.config.renderHtmlMarkdown,
+        dockHaze = dockHaze,
+        repo = vm.repo,
+        controller = controller,
+        onDismiss = { flags.historySheet = false },
+        onToast = vm::showToast
+    )
 }

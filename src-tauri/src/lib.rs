@@ -1,4 +1,6 @@
-pub use suji_core::{app_log, data, json_io, locales, services, sync, transport};
+pub use suji_core::{
+    app_log, data, json_io, locales, mcp, search, services, sync, sync_runtime, transport,
+};
 pub mod sync_app;
 
 /// 将 `tauri::Error` 转为共享 `AppError`（避免在跨 crate 处违反 Rust 孤儿规则）。
@@ -6,9 +8,15 @@ pub(crate) fn tauri_err(error: tauri::Error) -> services::notes::AppError {
     services::notes::AppError::new("tauri", error.to_string())
 }
 
-// 桌面专属模块：托盘/全局快捷键/多窗口/自动更新在 Android 上不编译。
+// 桌面专属模块：托盘/全局快捷键/多窗口/自动更新/WinRT OCR/本地 MCP HTTP 服务在 Android 上不编译。
 #[cfg(not(target_os = "android"))]
 pub mod desktop;
+#[cfg(not(target_os = "android"))]
+pub mod mcp_http;
+#[cfg(not(target_os = "android"))]
+pub mod ocr_rapid;
+#[cfg(not(target_os = "android"))]
+pub mod ocr_win;
 #[cfg(not(target_os = "android"))]
 pub mod updater;
 
@@ -20,6 +28,9 @@ use services::notes::{
 #[cfg(not(target_os = "android"))]
 use std::{env, io::Write};
 use std::{fs, path::PathBuf};
+use suji_core::data::sidecars::OcrSidecarV1;
+use suji_core::search::{NoteSearchHitV2, SearchNotesV2Request};
+use suji_core::services::snapshots::{NoteSnapshot, NoteSnapshotMeta};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[tauri::command]
@@ -157,10 +168,19 @@ async fn notes_get(id: String) -> Result<Note, AppError> {
 
 /// 笔记本地变更后通知同步层（去抖触发）。同步运行时未初始化时静默跳过。
 /// 桌面与手机一致：编辑笔记后自动同步，无需用户点「立即同步」。
-fn notify_sync_of_local_change(app: &AppHandle) {
+pub(crate) fn notify_sync_of_local_change(app: &AppHandle) {
     if let Some(runtime) = app.try_state::<sync_app::SyncRuntime>() {
         runtime.notify_local_change();
     }
+}
+
+pub(crate) fn notify_ocr_worker(app: &AppHandle) {
+    #[cfg(not(target_os = "android"))]
+    if let Some(ocr) = app.try_state::<ocr_win::OcrRuntime>() {
+        ocr.notify_scan();
+    }
+    #[cfg(target_os = "android")]
+    let _ = app;
 }
 
 fn record_local_deletion(store: &crate::services::notes::NoteStore, id: &str) {
@@ -182,7 +202,7 @@ struct NotesChangedPayload {
     updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
-fn emit_notes_changed(
+pub(crate) fn emit_notes_changed(
     app: &AppHandle,
     window: Option<&tauri::WebviewWindow>,
     note_id: Option<String>,
@@ -210,6 +230,7 @@ async fn notes_create(
         Some(note.updated_at),
     );
     notify_sync_of_local_change(&app);
+    notify_ocr_worker(&app);
     Ok(note)
 }
 
@@ -228,6 +249,7 @@ async fn notes_update(
         Some(note.updated_at),
     );
     notify_sync_of_local_change(&app);
+    notify_ocr_worker(&app);
     Ok(note)
 }
 
@@ -349,6 +371,190 @@ async fn notes_search(query: String) -> Result<Vec<NoteSearchHit>, AppError> {
 }
 
 #[tauri::command]
+async fn notes_search_v2(request: SearchNotesV2Request) -> Result<Vec<NoteSearchHitV2>, AppError> {
+    run_blocking(move || default_store()?.search_notes_v2(&request.into_search_query())).await
+}
+
+#[tauri::command]
+async fn ocr_get_for_image(media_ref: String) -> Result<Option<OcrSidecarV1>, AppError> {
+    run_blocking(move || default_store()?.load_ocr_by_ref_or_sha256(&media_ref)).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn ocr_run_for_image(
+    app: AppHandle,
+    media_ref: String,
+    force: Option<bool>,
+) -> Result<OcrSidecarV1, AppError> {
+    let ocr = app
+        .try_state::<ocr_win::OcrRuntime>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| AppError::new("ocrNotInitialized", "OCR 运行时尚未初始化"))?;
+    let app_clone = app.clone();
+    run_blocking(move || ocr.run_for_image(&app_clone, &media_ref, force.unwrap_or(false))).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn ocr_run_for_note(
+    app: AppHandle,
+    note_id: String,
+    force: Option<bool>,
+) -> Result<Vec<OcrSidecarV1>, AppError> {
+    let ocr = app
+        .try_state::<ocr_win::OcrRuntime>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| AppError::new("ocrNotInitialized", "OCR 运行时尚未初始化"))?;
+    let app_clone = app.clone();
+    run_blocking(move || ocr.run_for_note(&app_clone, &note_id, force.unwrap_or(false))).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn ocr_backfill_status(app: AppHandle) -> Result<ocr_win::OcrBackfillStatus, AppError> {
+    let ocr = app
+        .try_state::<ocr_win::OcrRuntime>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| AppError::new("ocrNotInitialized", "OCR 运行时尚未初始化"))?;
+    run_blocking(move || ocr.status()).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn ocr_reprocess_legacy(app: AppHandle) -> Result<ocr_win::OcrBackfillStatus, AppError> {
+    let ocr = app
+        .try_state::<ocr_win::OcrRuntime>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| AppError::new("ocrNotInitialized", "OCR 运行时尚未初始化"))?;
+    let app_clone = app.clone();
+    run_blocking(move || ocr.reprocess_legacy(&app_clone)).await
+}
+
+#[tauri::command]
+async fn snapshots_list(note_id: String) -> Result<Vec<NoteSnapshotMeta>, AppError> {
+    run_blocking(move || default_store()?.list_note_snapshots(&note_id)).await
+}
+
+#[tauri::command]
+async fn snapshots_get(note_id: String, snapshot_id: String) -> Result<NoteSnapshot, AppError> {
+    run_blocking(move || default_store()?.get_note_snapshot(&note_id, &snapshot_id)).await
+}
+
+#[tauri::command]
+async fn snapshots_restore(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    note_id: String,
+    snapshot_id: String,
+) -> Result<Note, AppError> {
+    let note = run_blocking(move || {
+        default_store()?.restore_note_snapshot(&note_id, &snapshot_id, "user")
+    })
+    .await?;
+    emit_notes_changed(
+        &app,
+        Some(&window),
+        Some(note.id.clone()),
+        Some(note.updated_at),
+    );
+    notify_sync_of_local_change(&app);
+    notify_ocr_worker(&app);
+    Ok(note)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn mcp_get_config() -> Result<mcp::McpConfig, AppError> {
+    run_blocking(|| {
+        let store = default_store()?;
+        mcp::load_mcp_config(store.config_dir())
+    })
+    .await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn mcp_save_config(
+    app: AppHandle,
+    config: mcp::McpConfig,
+) -> Result<mcp::McpConfig, AppError> {
+    let saved = run_blocking(move || {
+        let store = default_store()?;
+        mcp::save_mcp_config(store.config_dir(), config)
+    })
+    .await?;
+    if let Some(mcp_rt) = app
+        .try_state::<mcp_http::McpHttpRuntime>()
+        .map(|s| s.inner().clone())
+    {
+        let app_clone = app.clone();
+        let cfg_clone = saved.clone();
+        run_blocking(move || {
+            mcp_rt.reload(&app_clone, cfg_clone)?;
+            Ok(())
+        })
+        .await?;
+    }
+    Ok(saved)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn mcp_get_status(app: AppHandle) -> Result<mcp_http::McpStatus, AppError> {
+    let mcp_rt = app
+        .try_state::<mcp_http::McpHttpRuntime>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| AppError::new("mcpNotInitialized", "MCP 运行时尚未初始化"))?;
+    run_blocking(move || Ok(mcp_rt.status())).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn mcp_regenerate_token(app: AppHandle) -> Result<mcp::McpConfig, AppError> {
+    let updated = run_blocking(|| {
+        let store = default_store()?;
+        mcp::regenerate_mcp_token(store.config_dir())
+    })
+    .await?;
+    if updated.enabled {
+        if let Some(mcp_rt) = app
+            .try_state::<mcp_http::McpHttpRuntime>()
+            .map(|s| s.inner().clone())
+        {
+            let app_clone = app.clone();
+            let cfg_clone = updated.clone();
+            run_blocking(move || {
+                mcp_rt.reload(&app_clone, cfg_clone)?;
+                Ok(())
+            })
+            .await?;
+        }
+    }
+    Ok(updated)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn mcp_get_client_config(app: AppHandle) -> Result<mcp::McpClientConfigBundle, AppError> {
+    let mcp_rt = app
+        .try_state::<mcp_http::McpHttpRuntime>()
+        .map(|s| s.inner().clone())
+        .ok_or_else(|| AppError::new("mcpNotInitialized", "MCP 运行时尚未初始化"))?;
+    run_blocking(move || mcp_rt.client_config_bundle()).await
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn mcp_list_audit(limit: Option<usize>) -> Result<Vec<mcp::McpAuditEntry>, AppError> {
+    run_blocking(move || {
+        let store = default_store()?;
+        mcp::McpAuditLog::from_data_dir(store.data_dir()).list_recent(limit.unwrap_or(50))
+    })
+    .await
+}
+
+#[tauri::command]
 async fn notes_import_markdown(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -366,6 +572,7 @@ async fn notes_import_markdown(
         Some(note.updated_at),
     );
     notify_sync_of_local_change(&app);
+    notify_ocr_worker(&app);
     Ok(note)
 }
 
@@ -669,7 +876,7 @@ async fn notes_set_privacy(
 }
 
 #[tauri::command]
-async fn images_save(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
+async fn images_save(app: AppHandle, request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
     // 前端以 raw payload 直传图片字节流（noteId / 扩展名走 headers），
     // 先提取 owned bytes 再转入 spawn_blocking 避免阻塞 WebView2 UI 线程。
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
@@ -694,18 +901,22 @@ async fn images_save(request: tauri::ipc::Request<'_>) -> Result<String, AppErro
     let note_id = header("x-note-id")?;
     let extension = header("x-image-ext")?;
     let bytes = data.clone();
-    run_blocking(move || default_store()?.save_image(&note_id, &bytes, &extension)).await
+    let res =
+        run_blocking(move || default_store()?.save_image(&note_id, &bytes, &extension)).await?;
+    notify_ocr_worker(&app);
+    Ok(res)
 }
 
 /// Android WebView 的 IPC 不支持 raw binary body（`images_save` 会失败）。
 /// 提供 base64 参数版本作为回退；桌面端仍走 raw payload，零拷贝更省内存。
 #[tauri::command]
 async fn images_save_base64(
+    app: AppHandle,
     note_id: String,
     extension: String,
     data_b64: String,
 ) -> Result<String, AppError> {
-    run_blocking(move || {
+    let res = run_blocking(move || {
         use base64::{engine::general_purpose::STANDARD, Engine as _};
         let data = STANDARD.decode(data_b64.as_bytes()).map_err(|e| AppError {
             code: "invalidPayload".into(),
@@ -714,7 +925,9 @@ async fn images_save_base64(
         })?;
         default_store()?.save_image(&note_id, &data, &extension)
     })
-    .await
+    .await?;
+    notify_ocr_worker(&app);
+    Ok(res)
 }
 
 /// v1.2.8：录音 / 音频文件写盘。Android WebView 不支持 Tauri raw payload，
@@ -738,8 +951,12 @@ async fn audio_save_base64(
 }
 
 #[tauri::command]
-async fn images_save_from_path(note_id: String, file_path: String) -> Result<String, AppError> {
-    run_blocking(move || {
+async fn images_save_from_path(
+    app: AppHandle,
+    note_id: String,
+    file_path: String,
+) -> Result<String, AppError> {
+    let res = run_blocking(move || {
         let path = PathBuf::from(&file_path);
         let extension = path
             .extension()
@@ -748,7 +965,9 @@ async fn images_save_from_path(note_id: String, file_path: String) -> Result<Str
             .to_string();
         default_store()?.save_image_from_path(&note_id, &path, &extension)
     })
-    .await
+    .await?;
+    notify_ocr_worker(&app);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -974,7 +1193,10 @@ fn percent_decode_header(input: &str) -> String {
 }
 
 #[tauri::command]
-async fn attachments_save(request: tauri::ipc::Request<'_>) -> Result<String, AppError> {
+async fn attachments_save(
+    app: AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, AppError> {
     let tauri::ipc::InvokeBody::Raw(data) = request.body() else {
         return Err(AppError {
             code: "invalidPayload".into(),
@@ -994,7 +1216,9 @@ async fn attachments_save(request: tauri::ipc::Request<'_>) -> Result<String, Ap
             details: Default::default(),
         })?;
     let bytes = data.clone();
-    run_blocking(move || default_store()?.save_attachment(&bytes, &extension)).await
+    let res = run_blocking(move || default_store()?.save_attachment(&bytes, &extension)).await?;
+    notify_ocr_worker(&app);
+    Ok(res)
 }
 
 #[tauri::command]
@@ -1365,6 +1589,15 @@ fn config_save(app: AppHandle, config: AppConfig) -> Result<AppConfig, AppError>
         }
     }
     let _ = app.emit("config-changed", &saved);
+    if saved.auto_ocr_enabled {
+        if let Some(ocr) = app.try_state::<ocr_win::OcrRuntime>() {
+            if !previous.auto_ocr_enabled {
+                ocr.reset_language_pack_check_and_scan();
+            } else {
+                ocr.notify_scan();
+            }
+        }
+    }
     Ok(saved)
 }
 
@@ -1600,6 +1833,12 @@ pub fn run() {
                 }
                 Err(e) => eprintln!("failed to init sync runtime: {e}"),
             }
+            let ocr_rt = ocr_win::OcrRuntime::new();
+            ocr_rt.start(app.handle().clone());
+            app.manage(ocr_rt);
+            let mcp_rt = mcp_http::McpHttpRuntime::new();
+            mcp_rt.start(app.handle().clone());
+            app.manage(mcp_rt);
             desktop::setup_desktop(app)?;
             Ok(())
         })
@@ -1620,6 +1859,21 @@ pub fn run() {
             notes_purge_batch,
             notes_trash_empty,
             notes_search,
+            notes_search_v2,
+            ocr_get_for_image,
+            ocr_run_for_image,
+            ocr_run_for_note,
+            ocr_backfill_status,
+            ocr_reprocess_legacy,
+            snapshots_list,
+            snapshots_get,
+            snapshots_restore,
+            mcp_get_config,
+            mcp_save_config,
+            mcp_get_status,
+            mcp_regenerate_token,
+            mcp_get_client_config,
+            mcp_list_audit,
             notes_import_markdown,
             notes_export_markdown,
             backup_export,
@@ -1704,15 +1958,20 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
-        .run(move |_app_handle, _event| {
+        .run(move |app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(mcp_rt) = app_handle.try_state::<mcp_http::McpHttpRuntime>() {
+                    mcp_rt.stop();
+                }
+            }
             #[cfg(target_os = "macos")]
             if let tauri::RunEvent::Reopen {
                 has_visible_windows,
                 ..
-            } = _event
+            } = event
             {
                 if !has_visible_windows {
-                    if let Err(error) = desktop::show_main_window(_app_handle) {
+                    if let Err(error) = desktop::show_main_window(app_handle) {
                         eprintln!("failed to show main window on dock click: {error}");
                     }
                 }
@@ -1771,6 +2030,16 @@ macro_rules! mobile_unsupported_commands {
 
 #[cfg(target_os = "android")]
 mobile_unsupported_commands!(
+    ocr_run_for_image,
+    ocr_run_for_note,
+    ocr_backfill_status,
+    ocr_reprocess_legacy,
+    mcp_get_config,
+    mcp_save_config,
+    mcp_get_status,
+    mcp_regenerate_token,
+    mcp_get_client_config,
+    mcp_list_audit,
     config_migrate_data_dir,
     global_shortcut_check,
     start_shortcut_recording,
@@ -1858,6 +2127,21 @@ pub fn run() {
             notes_purge_batch,
             notes_trash_empty,
             notes_search,
+            notes_search_v2,
+            ocr_get_for_image,
+            ocr_run_for_image,
+            ocr_run_for_note,
+            ocr_backfill_status,
+            ocr_reprocess_legacy,
+            snapshots_list,
+            snapshots_get,
+            snapshots_restore,
+            mcp_get_config,
+            mcp_save_config,
+            mcp_get_status,
+            mcp_regenerate_token,
+            mcp_get_client_config,
+            mcp_list_audit,
             notes_import_markdown,
             notes_export_markdown,
             backup_export,

@@ -3,8 +3,8 @@ import type { ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { TFunction } from "i18next";
 import { convertFileSrc } from "@tauri-apps/api/core";
-import { searchNotes } from "../features/notes/api";
-import type { NoteMetadata, NoteSearchHit } from "../features/notes/types";
+import { searchNotesV2 } from "../features/notes/api";
+import type { NoteMetadata, NoteSearchHitV2 } from "../features/notes/types";
 import {
   displayPreview,
   filterNotes,
@@ -55,7 +55,7 @@ interface CommandPaletteProps {
 }
 
 type PaletteEntry =
-  | { kind: "note"; id: string; note: NoteMetadata; snippet?: string }
+  | { kind: "note"; id: string; note: NoteMetadata; snippet?: string; ocrMatched?: boolean }
   | { kind: "command"; id: string; command: CommandPaletteAction };
 
 let cachedPaletteQuery = "";
@@ -127,7 +127,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
-  const [hits, setHits] = useState<NoteSearchHit[] | null>(null);
+  const [hits, setHits] = useState<NoteSearchHitV2[] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const seqRef = useRef(0);
@@ -153,7 +153,10 @@ export function CommandPalette({
     }
     const seq = ++seqRef.current;
     const timer = window.setTimeout(() => {
-      void searchNotes(cleanQuery)
+      void searchNotesV2({
+        query: cleanQuery,
+        scope: vaultOpen ? "vault_only" : "public",
+      })
         .then((res) => {
           if (seqRef.current === seq) setHits(res);
         })
@@ -162,7 +165,7 @@ export function CommandPalette({
         });
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [open, isCommandMode, cleanQuery]);
+  }, [open, isCommandMode, cleanQuery, vaultOpen]);
 
   const allCommands = useMemo<CommandPaletteAction[]>(() => {
     const base: CommandPaletteAction[] = [
@@ -346,11 +349,13 @@ export function CommandPalette({
         const note = byId.get(hit.id);
         if (note && !seen.has(note.id)) {
           seen.add(note.id);
+          const isMasked = note.privacy === "masked";
           matchedNotes.push({
             kind: "note",
             id: `note-${note.id}`,
             note,
-            snippet: hit.snippet || undefined,
+            snippet: isMasked ? undefined : hit.snippet || undefined,
+            ocrMatched: !isMasked && hit.matchedSources.includes("ocr"),
           });
         }
       }
@@ -539,6 +544,11 @@ export function CommandPalette({
                           >
                             {highlightQuery(getDisplayTitle(entry.note, t), cleanQuery)}
                           </span>
+                          {entry.ocrMatched && entry.note.privacy !== "masked" && (
+                            <span className="inline-flex items-center leading-none px-1.5 py-[2px] rounded-full bg-bamboo-mist/90 text-bamboo text-[9px] shrink-0">
+                              {t("search.ocrMatchBadge", { defaultValue: "图中文字" })}
+                            </span>
+                          )}
                           {entry.note.category && (
                             <span className="inline-flex items-center leading-none px-1.5 py-[2px] rounded bg-paper-deep/50 text-[9.5px] text-bamboo/80 shrink-0 max-w-[110px] truncate">
                               {entry.note.category}

@@ -16,6 +16,13 @@ impl SyncEventSink for TauriSyncEventSink {
         } else {
             let _ = self.0.emit(event, payload);
         }
+        #[cfg(not(target_os = "android"))]
+        if event == "notes-changed" {
+            use tauri::Manager;
+            if let Some(ocr) = self.0.try_state::<crate::ocr_win::OcrRuntime>() {
+                ocr.notify_scan();
+            }
+        }
     }
 }
 

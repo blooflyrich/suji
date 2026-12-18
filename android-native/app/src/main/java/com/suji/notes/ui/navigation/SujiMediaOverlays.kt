@@ -2,6 +2,8 @@ package com.suji.notes.ui.navigation
 
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.suji.notes.R
@@ -31,6 +33,7 @@ internal fun BoxScope.SujiMediaOverlays(
     overlayHaze: HazeState
 ) {
     val colors = LocalSujiColors.current
+    val ocrStatus by vm.ocr.status.collectAsState()
     val titlePrefix = sujiString(R.string.tr_voice_note_title_prefix)
     val savedPublicMsg = sujiString(R.string.tr_voice_saved_note)
     val savedVaultMsg = sujiString(R.string.tr_voice_saved_vault_note)
@@ -57,6 +60,10 @@ internal fun BoxScope.SujiMediaOverlays(
     ImageLightboxOverlay(
         session = mediaState.lightbox,
         resolveMediaFile = vm.repo::resolveMediaFile,
+        onLoadOcr = vm.ocr::loadCachedOcr,
+        onRunOcr = vm.ocr::recognizeImage,
+        ocrModelState = ocrStatus.modelState,
+        onDownloadOcrModels = { onReady -> vm.ocr.downloadModels(onReady) },
         onRequestAnnotate = { noteId, imageRef ->
             vm.media.openAnnotator(noteId = noteId, imageRef = imageRef)
         },

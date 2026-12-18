@@ -38,3 +38,7 @@
 -dontwarn org.scilab.forge.jlatexmath.**
 -dontwarn java.awt.**
 -dontwarn javax.swing.**
+
+# Keep ONNX Runtime Android JNI classes & native method signatures
+-keep class ai.onnxruntime.** { *; }
+-dontwarn ai.onnxruntime.**

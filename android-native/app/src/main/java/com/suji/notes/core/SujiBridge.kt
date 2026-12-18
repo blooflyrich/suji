@@ -71,6 +71,7 @@ object SujiBridge {
     external fun nativeNotesPurgeBatch(idsJson: String): String
     external fun nativeNotesTrashEmpty(): String
     external fun nativeNotesSearch(query: String): String
+    external fun nativeSearchNotesV2(queryJson: String): String
     external fun nativeNotesMoveCategory(id: String, category: String): String
     external fun nativeNotesTogglePin(id: String): String
     external fun nativeNotesSetTags(id: String, tagsJson: String): String
@@ -100,6 +101,23 @@ object SujiBridge {
     external fun nativeAttachmentsSaveAnnotations(name: String, json: String): String
     external fun nativeAttachmentsLoadAnnotations(name: String): String?
     external fun nativeAttachmentsDeleteAnnotations(name: String): String
+
+    external fun nativeOcrLoad(mediaSha256: String): String?
+    external fun nativeOcrSave(sidecarJson: String): String
+    external fun nativeOcrListPendingImages(limit: Int): String
+    external fun nativeOcrLibrarySummary(): String
+    external fun nativeOcrListLegacyImages(targetEngine: String, limit: Int): String
+    external fun nativeOcrModelSpecsJson(): String
+    external fun nativeOcrPlanSlices(imgW: Int, imgH: Int): String
+    external fun nativeOcrDetDims(sliceW: Int, sliceH: Int, limitSideLen: Int): IntArray
+    external fun nativeOcrDetPreprocess(sliceRgb: ByteArray, sliceW: Int, sliceH: Int, detW: Int, detH: Int): FloatArray
+    external fun nativeOcrExtractBoxes(probMap: FloatArray, mapW: Int, mapH: Int, origW: Int, origH: Int): String
+    external fun nativeOcrPrepareRecBatch(sliceRgb: ByteArray, sliceW: Int, sliceH: Int, quadsJson: String, targetH: Int): FloatArray
+    external fun nativeOcrMergeLines(rawLinesJson: String, imgW: Int, imgH: Int): String
+
+    external fun nativeSnapshotsList(noteId: String): String
+    external fun nativeSnapshotsGet(noteId: String, snapshotId: String): String
+    external fun nativeSnapshotsRestore(noteId: String, snapshotId: String): String
 
     external fun nativeBackupExport(destPath: String): String
     external fun nativeConfigGet(): String

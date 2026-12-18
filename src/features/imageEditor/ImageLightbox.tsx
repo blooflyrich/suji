@@ -5,7 +5,8 @@ import { useTranslation } from "react-i18next";
 import { showToast } from "../../components/Toast";
 import { copyImageToClipboard } from "../images/copyImage";
 import { resolveMarkdownImageSrc } from "../markdown/imageSrc";
-import { getErrorMessage } from "../notes/api";
+import { getErrorMessage, ocrGetForImage, ocrRunForImage } from "../notes/api";
+import type { OcrSidecarV1 } from "../notes/types";
 import { computeAnchoredLightboxZoom } from "./annotationDoc";
 import "./ImageLightbox.css";
 
@@ -23,6 +24,24 @@ const MAX_SCALE = 5;
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function isLocalMediaRef(raw: string): boolean {
+  const trimmed = raw.trim().toLowerCase();
+  return (
+    Boolean(trimmed) &&
+    !trimmed.startsWith("http://") &&
+    !trimmed.startsWith("https://") &&
+    !trimmed.startsWith("data:") &&
+    !trimmed.startsWith("blob:")
+  );
+}
+
+function isOcrLangPackMissingError(err: unknown): boolean {
+  if (typeof err === "object" && err !== null && "code" in err) {
+    return (err as { code?: unknown }).code === "ocrLanguagePackMissing";
+  }
+  return String(err).includes("ocrLanguagePackMissing");
 }
 
 function touchDistance(t1: Touch, t2: Touch): number {
@@ -54,6 +73,14 @@ export function ImageLightbox({
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
+  const [ocrOpen, setOcrOpen] = useState(false);
+  const [ocrLoading, setOcrLoading] = useState(false);
+  const [ocrSidecar, setOcrSidecar] = useState<OcrSidecarV1 | null>(null);
+  const [ocrError, setOcrError] = useState<string | null>(null);
+  const [ocrLangMissing, setOcrLangMissing] = useState(false);
+  const [ocrCopied, setOcrCopied] = useState(false);
+  const ocrCopiedTimerRef = useRef<number | null>(null);
+  const ocrSeqRef = useRef(0);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const backdropRef = useRef<HTMLDivElement>(null);
@@ -116,13 +143,112 @@ export function ImageLightbox({
 
   useEffect(() => {
     setCopied(false);
+    setOcrOpen(false);
+    setOcrLoading(false);
+    setOcrSidecar(null);
+    setOcrError(null);
+    setOcrLangMissing(false);
+    setOcrCopied(false);
+    const seq = ++ocrSeqRef.current;
+    if (!isMobile && isLocalMediaRef(currentRawSrc)) {
+      void ocrGetForImage(currentRawSrc)
+        .then((res) => {
+          if (ocrSeqRef.current === seq) {
+            setOcrSidecar(res);
+          }
+        })
+        .catch(() => {
+          // 静默忽略缓存读取失败，用户主动点击「识字」时再给出提示
+        });
+    }
     return () => {
       if (copiedTimerRef.current !== null) {
         window.clearTimeout(copiedTimerRef.current);
         copiedTimerRef.current = null;
       }
+      if (ocrCopiedTimerRef.current !== null) {
+        window.clearTimeout(ocrCopiedTimerRef.current);
+        ocrCopiedTimerRef.current = null;
+      }
     };
-  }, [currentRawSrc]);
+  }, [currentRawSrc, isMobile]);
+
+  const handleRunOcr = useCallback(
+    async (force: boolean) => {
+      if (!isLocalMediaRef(currentRawSrc)) {
+        showToast(
+          t("lightbox.ocrLocalOnly", { defaultValue: "暂仅支持对本地图片离线识字" }),
+          "info",
+        );
+        return;
+      }
+      const seq = ++ocrSeqRef.current;
+      setOcrLoading(true);
+      setOcrError(null);
+      setOcrLangMissing(false);
+      try {
+        const res = await ocrRunForImage(currentRawSrc, force);
+        if (ocrSeqRef.current === seq) {
+          setOcrSidecar(res);
+        }
+      } catch (err) {
+        if (ocrSeqRef.current === seq) {
+          if (isOcrLangPackMissingError(err)) {
+            setOcrLangMissing(true);
+            setOcrError(
+              t("lightbox.ocrLangPackMissing", {
+                defaultValue:
+                  "系统未安装简体中文 OCR 语言包，请在 Windows「设置 → 时间和语言 → 语言和区域」中添加简体中文语言功能后重试。",
+              }),
+            );
+          } else {
+            setOcrError(
+              t("lightbox.ocrFailed", {
+                error: getErrorMessage(err),
+                defaultValue: `识字失败：${getErrorMessage(err)}`,
+              }),
+            );
+          }
+        }
+      } finally {
+        if (ocrSeqRef.current === seq) {
+          setOcrLoading(false);
+        }
+      }
+    },
+    [currentRawSrc, t],
+  );
+
+  const handleToggleOcrPanel = useCallback(() => {
+    if (!isLocalMediaRef(currentRawSrc)) {
+      showToast(t("lightbox.ocrLocalOnly", { defaultValue: "暂仅支持对本地图片离线识字" }), "info");
+      return;
+    }
+    setOcrOpen((prev) => {
+      const next = !prev;
+      if (next && !ocrSidecar && !ocrLoading) {
+        void handleRunOcr(false);
+      }
+      return next;
+    });
+  }, [currentRawSrc, handleRunOcr, ocrLoading, ocrSidecar, t]);
+
+  const handleCopyOcrText = useCallback(async () => {
+    const text = ocrSidecar?.text?.trim();
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setOcrCopied(true);
+      showToast(t("lightbox.ocrCopied", { defaultValue: "已复制图中文字" }), "info");
+      if (ocrCopiedTimerRef.current !== null) window.clearTimeout(ocrCopiedTimerRef.current);
+      ocrCopiedTimerRef.current = window.setTimeout(() => {
+        setOcrCopied(false);
+        ocrCopiedTimerRef.current = null;
+      }, 1400);
+    } catch (err) {
+      showToast(getErrorMessage(err), "error");
+    }
+  }, [ocrSidecar, t]);
 
   const resetZoom = useCallback((animated = true) => {
     setAnimateTransform(animated);
@@ -192,6 +318,9 @@ export function ImageLightbox({
         !event.altKey &&
         event.key.toLowerCase() === "c"
       ) {
+        if (window.getSelection()?.toString()) {
+          return;
+        }
         event.preventDefault();
         void handleCopyCurrentImage();
       }
@@ -205,6 +334,9 @@ export function ImageLightbox({
     const backdrop = backdropRef.current;
     if (!backdrop) return;
     const onWheel = (e: WheelEvent) => {
+      if ((e.target as HTMLElement | null)?.closest(".floral-lightbox-ocr-panel")) {
+        return;
+      }
       e.preventDefault();
       e.stopPropagation();
       const stage = stageRef.current;
@@ -404,7 +536,11 @@ export function ImageLightbox({
           return;
         }
         const target = e.target as HTMLElement | null;
-        if (target?.closest("button, .floral-lightbox-bar, .floral-lightbox-pill")) {
+        if (
+          target?.closest(
+            "button, .floral-lightbox-bar, .floral-lightbox-pill, .floral-lightbox-ocr-panel",
+          )
+        ) {
           return;
         }
         if (!isPointInsideImage(e.clientX, e.clientY)) {
@@ -543,6 +679,64 @@ export function ImageLightbox({
       </div>
 
       <div className="floral-lightbox-footer">
+        {!isMobile && ocrOpen && (
+          <div
+            className="floral-lightbox-ocr-panel"
+            role="region"
+            aria-label={t("lightbox.ocrTitle", { defaultValue: "图中文字" })}
+          >
+            <div className="floral-lightbox-ocr-header">
+              <span className="floral-lightbox-ocr-title">
+                {t("lightbox.ocrTitle", { defaultValue: "图中文字" })}
+              </span>
+              <div className="floral-lightbox-ocr-actions">
+                <button
+                  type="button"
+                  className="floral-lightbox-ocr-action"
+                  disabled={ocrLoading}
+                  onClick={() => void handleRunOcr(true)}
+                >
+                  {t("lightbox.ocrRerun", { defaultValue: "重新识别" })}
+                </button>
+                {ocrSidecar?.text.trim() ? (
+                  <button
+                    type="button"
+                    className="floral-lightbox-ocr-action primary"
+                    onClick={() => void handleCopyOcrText()}
+                  >
+                    {ocrCopied
+                      ? t("imageEditor.copiedShort", { defaultValue: "已复制" })
+                      : t("lightbox.ocrCopyAll", { defaultValue: "复制全部" })}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="floral-lightbox-ocr-action"
+                  onClick={() => setOcrOpen(false)}
+                >
+                  {t("lightbox.close", { defaultValue: "关闭" })}
+                </button>
+              </div>
+            </div>
+            <div className="floral-lightbox-ocr-body">
+              {ocrLoading ? (
+                <p className="floral-lightbox-ocr-hint">
+                  {t("lightbox.ocrLoading", { defaultValue: "正在离线识别图中文字…" })}
+                </p>
+              ) : ocrError ? (
+                <p className={`floral-lightbox-ocr-hint ${ocrLangMissing ? "warn" : "error"}`}>
+                  {ocrError}
+                </p>
+              ) : ocrSidecar?.text.trim() ? (
+                <div className="floral-lightbox-ocr-text">{ocrSidecar.text}</div>
+              ) : (
+                <p className="floral-lightbox-ocr-hint">
+                  {t("lightbox.ocrEmpty", { defaultValue: "未在图中识别到文字" })}
+                </p>
+              )}
+            </div>
+          </div>
+        )}
         {safeImages.length > 1 && safeImages.length <= 12 && (
           <div className="floral-lightbox-dots" aria-hidden="true">
             {safeImages.map((src, i) => (
@@ -622,6 +816,39 @@ export function ImageLightbox({
                     : t("imageEditor.copyImage", { defaultValue: "复制图片" })}
                 </span>
               </button>
+              {isLocalMediaRef(currentRawSrc) && (
+                <>
+                  <span className="floral-lightbox-divider" />
+                  <button
+                    type="button"
+                    className={`floral-lightbox-btn ${ocrOpen ? "active" : ""}`}
+                    onClick={handleToggleOcrPanel}
+                    title={t("lightbox.ocrTitle", { defaultValue: "图中文字" })}
+                  >
+                    <svg
+                      width="14"
+                      height="14"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
+                      <path d="M4 7V5a1 1 0 0 1 1-1h2" />
+                      <path d="M17 4h2a1 1 0 0 1 1 1v2" />
+                      <path d="M20 17v2a1 1 0 0 1-1 1h-2" />
+                      <path d="M7 20H5a1 1 0 0 1-1-1v-2" />
+                      <path d="M8 9h8" />
+                      <path d="M12 9v7" />
+                    </svg>
+                    <span>{t("lightbox.ocr", { defaultValue: "识字" })}</span>
+                    {ocrSidecar?.status === "ok" && ocrSidecar.text.trim() ? (
+                      <span className="floral-lightbox-ocr-ready-dot" aria-hidden="true" />
+                    ) : null}
+                  </button>
+                </>
+              )}
               {onEdit && <span className="floral-lightbox-divider" />}
             </>
           )}

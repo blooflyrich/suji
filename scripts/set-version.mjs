@@ -47,6 +47,7 @@ const cargoTomlPaths = [
   new URL("../src-tauri/Cargo.toml", import.meta.url),
   new URL("../src-tauri/crates/suji-core/Cargo.toml", import.meta.url),
   new URL("../src-tauri/crates/suji-android/Cargo.toml", import.meta.url),
+  new URL("../src-tauri/crates/suji-mcp/Cargo.toml", import.meta.url),
 ];
 
 for (const tomlPath of cargoTomlPaths) {

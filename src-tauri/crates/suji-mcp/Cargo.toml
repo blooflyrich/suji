@@ -1,0 +1,15 @@
+[package]
+name = "suji-mcp"
+version = "5.0.0"
+description = "Standalone pure-console stdio MCP bridge & offline executor for Suji"
+authors = ["Suji Contributors"]
+edition = "2021"
+
+[[bin]]
+name = "suji-mcp"
+path = "src/main.rs"
+
+[dependencies]
+suji-core = { path = "../suji-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

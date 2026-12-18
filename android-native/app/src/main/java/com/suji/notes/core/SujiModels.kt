@@ -131,7 +131,8 @@ data class AppConfig(
     val surfaceWidth: Int? = null,
     val surfaceHeight: Int? = null,
     val toggleVisibilityShortcut: String = "",
-    val openAtCursor: Boolean = true
+    val openAtCursor: Boolean = true,
+    val autoOcrEnabled: Boolean = true
 )
 
 @Serializable

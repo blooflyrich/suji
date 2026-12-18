@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -181,7 +182,15 @@ fun NoteMiniBadge(
 }
 
 @Composable
-fun WaterfallCardFooter(note: NoteMetadata) {
+fun OcrMatchedBadge() {
+    NoteMiniBadge(
+        text = sujiString(R.string.tr_search_ocr_match_badge),
+        icon = Icons.Rounded.DocumentScanner
+    )
+}
+
+@Composable
+fun WaterfallCardFooter(note: NoteMetadata, ocrMatched: Boolean = false) {
     val colors = LocalSujiColors.current
     val metaStyle = sujiTightTextStyle(FontFamily.Monospace, 9.sp, 11.sp, colors.inkGhost)
 
@@ -201,6 +210,9 @@ fun WaterfallCardFooter(note: NoteMetadata) {
             }
             if (note.hasAudio && !note.isMasked) {
                 NoteMiniBadge(text = "语音", icon = Icons.Rounded.Mic)
+            }
+            if (ocrMatched && !note.isMasked) {
+                OcrMatchedBadge()
             }
         }
         if (note.category.isNotBlank()) {

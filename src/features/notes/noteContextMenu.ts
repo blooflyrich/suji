@@ -7,6 +7,7 @@ export type NoteContextMenuAction =
   | "mask"
   | "vault"
   | "poster"
+  | "history"
   | "export"
   | "move"
   | "delete";
@@ -50,6 +51,10 @@ export function getNoteContextMenuItems(
     {
       action: "poster",
       label: translate("noteMenu.poster", { defaultValue: "生成素记长图" }),
+    },
+    {
+      action: "history",
+      label: translate("noteMenu.history", { defaultValue: "历史快照…" }),
     },
     {
       action: "export",

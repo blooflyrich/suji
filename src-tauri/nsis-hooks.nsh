@@ -19,10 +19,48 @@
 ; 规则名刻意使用 ASCII：NSIS 传参给 netsh 时的编码不受系统区域设置影响，
 ; 也方便用户用 `netsh advfirewall firewall show rule name=...` 自行核对/删除。
 !macro NSIS_HOOK_POSTINSTALL
+  !searchreplace SUJI_MCP_SRCPATH "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "suji-mcp.exe"
+  !if /fileexists "${SUJI_MCP_SRCPATH}"
+    SetOutPath $INSTDIR
+    File "/oname=suji-mcp.exe" "${SUJI_MCP_SRCPATH}"
+  !else
+    !warning "suji-mcp.exe not found next to ${MAINBINARYSRCPATH}; build with `cargo build --release -p suji-mcp` before bundling NSIS."
+  !endif
+  !searchreplace SUJI_ORT_SRCPATH "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "suji_onnxruntime.dll"
+  !if /fileexists "${SUJI_ORT_SRCPATH}"
+    SetOutPath $INSTDIR
+    File "/oname=suji_onnxruntime.dll" "${SUJI_ORT_SRCPATH}"
+  !else
+    !warning "suji_onnxruntime.dll not found next to ${MAINBINARYSRCPATH}; run scripts/prepare-pc-ocr-assets.ps1 before bundling NSIS."
+  !endif
+  !searchreplace SUJI_OCR_DET_SRCPATH "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "ocr-models\ppocrv5\ch_PP-OCRv5_det_mobile.onnx"
+  !searchreplace SUJI_OCR_REC_SRCPATH "${MAINBINARYSRCPATH}" "${MAINBINARYNAME}.exe" "ocr-models\ppocrv5\ch_PP-OCRv5_rec_mobile.onnx"
+  !if /fileexists "${SUJI_OCR_DET_SRCPATH}"
+    !if /fileexists "${SUJI_OCR_REC_SRCPATH}"
+      SetOutPath "$INSTDIR\ocr-models\ppocrv5"
+      File "/oname=ch_PP-OCRv5_det_mobile.onnx" "${SUJI_OCR_DET_SRCPATH}"
+      File "/oname=ch_PP-OCRv5_rec_mobile.onnx" "${SUJI_OCR_REC_SRCPATH}"
+      SetOutPath $INSTDIR
+    !else
+      !warning "PP-OCRv5 rec model not found; run scripts/prepare-pc-ocr-assets.ps1 before bundling NSIS."
+    !endif
+  !else
+    !warning "PP-OCRv5 det model not found; run scripts/prepare-pc-ocr-assets.ps1 before bundling NSIS."
+  !endif
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Suji LAN Sync UDP 17320" dir=in action=allow protocol=UDP localport=17320 profile=any'
   Pop $0
   nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Suji LAN Sync TCP 17321" dir=in action=allow protocol=TCP localport=17321 profile=any'
   Pop $0
+!macroend
+
+!macro NSIS_HOOK_PREUNINSTALL
+  Delete "$INSTDIR\suji-mcp.exe"
+  Delete "$INSTDIR\suji_onnxruntime.dll"
+  Delete "$INSTDIR\onnxruntime.dll"
+  Delete "$INSTDIR\ocr-models\ppocrv5\ch_PP-OCRv5_det_mobile.onnx"
+  Delete "$INSTDIR\ocr-models\ppocrv5\ch_PP-OCRv5_rec_mobile.onnx"
+  RMDir "$INSTDIR\ocr-models\ppocrv5"
+  RMDir "$INSTDIR\ocr-models"
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL

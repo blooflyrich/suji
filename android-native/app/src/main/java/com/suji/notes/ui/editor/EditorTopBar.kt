@@ -203,6 +203,7 @@ fun EditorMoreMenuOverlay(
     onPasteImage: () -> Unit,
     onRecordVoice: () -> Unit,
     onCleanUnusedImages: () -> Unit,
+    onOpenHistory: () -> Unit = {},
     onOpenSettings: () -> Unit,
     onDeleteNote: () -> Unit
 ) {
@@ -282,6 +283,8 @@ fun EditorMoreMenuOverlay(
                     MoreMenuDivider()
                     MoreMenuRow("开始录音") { onDismiss(); onRecordVoice() }
                     if (hasSavedNoteId) {
+                        MoreMenuDivider()
+                        MoreMenuRow(sujiString(R.string.tr_snapshots_title)) { onDismiss(); onOpenHistory() }
                         MoreMenuDivider()
                         MoreMenuRow(sujiString(R.string.tr_main_images_clean_unused)) { onDismiss(); onCleanUnusedImages() }
                     }

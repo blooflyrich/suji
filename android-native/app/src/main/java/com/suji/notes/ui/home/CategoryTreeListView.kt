@@ -49,7 +49,7 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import com.suji.notes.R
 import com.suji.notes.core.NoteMetadata
-import com.suji.notes.core.NoteSearchHit
+import com.suji.notes.core.NoteSearchHitV2
 import com.suji.notes.core.sujiString
 import com.suji.notes.ui.design.SujiGlassSurface
 import com.suji.notes.ui.design.sujiPressScale
@@ -82,7 +82,7 @@ fun CategoryTreeListView(
     bgHaze: HazeState? = null,
     selectedCategory: String,
     searchQuery: String,
-    searchHits: Map<String, NoteSearchHit>,
+    searchHits: Map<String, NoteSearchHitV2>,
     selectedTags: Set<String>,
     inVaultView: Boolean,
     hasActiveFilter: Boolean,
@@ -181,17 +181,24 @@ fun CategoryTreeListView(
                             color = LocalSujiColors.current.inkGhost,
                             modifier = Modifier.padding(start = (row.depth * 14 + 28).dp, top = 4.dp, bottom = 6.dp)
                         )
-                        is TreeListRow.NoteRow -> NoteListRowCard(
-                            note = row.note,
-                            depth = row.depth,
-                            showCategoryChip = row.showCategoryChip,
-                            bgHaze = bgHaze,
-                            searchQuery = searchQuery,
-                            snippetOverride = searchHits[row.note.id]?.snippet,
-                            resolveCoverFile = resolveCoverFile,
-                            onClick = { anchor -> onSelectNote(row.note.id, anchor) },
-                            onLongPress = { onLongPressNote(row.note) }
-                        )
+                        is TreeListRow.NoteRow -> {
+                            val (snippetOverride, ocrMatched) = HomeFilterEngine.resolveCardSearchPresentation(
+                                row.note,
+                                searchHits[row.note.id]
+                            )
+                            NoteListRowCard(
+                                note = row.note,
+                                depth = row.depth,
+                                showCategoryChip = row.showCategoryChip,
+                                bgHaze = bgHaze,
+                                searchQuery = searchQuery,
+                                snippetOverride = snippetOverride,
+                                ocrMatched = ocrMatched,
+                                resolveCoverFile = resolveCoverFile,
+                                onClick = { anchor -> onSelectNote(row.note.id, anchor) },
+                                onLongPress = { onLongPressNote(row.note) }
+                            )
+                        }
                     }
                 }
             }
@@ -280,6 +287,7 @@ private fun NoteListRowCard(
     bgHaze: HazeState?,
     searchQuery: String,
     snippetOverride: String?,
+    ocrMatched: Boolean,
     resolveCoverFile: (String) -> File,
     onClick: (EditorAnchorOrigin) -> Unit,
     onLongPress: () -> Unit
@@ -343,6 +351,7 @@ private fun NoteListRowCard(
                 titleText = titleText,
                 previewText = previewText,
                 searchQuery = searchQuery,
+                ocrMatched = ocrMatched,
                 showCategoryChip = showCategoryChip,
                 modifier = Modifier.weight(1f)
             )

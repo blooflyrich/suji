@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { openUrl } from "@tauri-apps/plugin-opener";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   checkGlobalShortcut,
@@ -7,8 +9,11 @@ import {
   listSystemFonts,
 } from "../features/settings/api";
 import { cleanAllUnusedImages } from "../features/images/api";
+import { ocrBackfillStatus, ocrReprocessLegacy } from "../features/notes/api";
+import type { OcrBackfillStatus } from "../features/notes/types";
 import { UpdateSettingsSection } from "../features/update/UpdateSettingsSection";
 import { SyncSettingsSection } from "../features/sync/SyncSettingsSection";
+import { McpSettingsSection } from "../features/mcp/McpSettingsSection";
 import { exportFullBackup, formatByteSize } from "../features/backup/api";
 import { useRuntimeCapabilities } from "../features/platform/capabilities";
 import {
@@ -80,8 +85,10 @@ interface SettingsPanelProps {
   onClose: () => void;
   active?: boolean;
   vaultCount?: number;
+  categories?: string[];
   onRequestOpenVault?: () => void;
   onRequestSetupOrChangePin?: () => void;
+  onOpenNoteHistory?: (noteId: string, snapshotId?: string) => void;
 }
 
 export const SettingsPanel = memo(function SettingsPanel({
@@ -91,8 +98,10 @@ export const SettingsPanel = memo(function SettingsPanel({
   onClose,
   active = true,
   vaultCount = 0,
+  categories = [],
   onRequestOpenVault,
   onRequestSetupOrChangePin,
+  onOpenNoteHistory,
 }: SettingsPanelProps) {
   const { t } = useTranslation();
   const capabilities = useRuntimeCapabilities();
@@ -123,6 +132,37 @@ export const SettingsPanel = memo(function SettingsPanel({
   const [monetRefreshing, setMonetRefreshing] = useState(false);
   const [monetStudioOpen, setMonetStudioOpen] = useState(false);
   const [monetHexDraft, setMonetHexDraft] = useState(() => getCachedMonetSeedHex());
+  const [ocrStatus, setOcrStatus] = useState<OcrBackfillStatus | null>(null);
+  const [ocrStatusBusy, setOcrStatusBusy] = useState(false);
+  const [reprocessBusy, setReprocessBusy] = useState(false);
+  const [reprocessError, setReprocessError] = useState<string | null>(null);
+
+  const refreshOcrStatus = useCallback(async () => {
+    if (!capabilities.desktopFeatures) return;
+    setOcrStatusBusy(true);
+    try {
+      const next = await ocrBackfillStatus();
+      setOcrStatus(next);
+    } catch {
+      // 忽略暂不可用状态
+    } finally {
+      setOcrStatusBusy(false);
+    }
+  }, [capabilities.desktopFeatures]);
+
+  const handleReprocessLegacyOcr = useCallback(async () => {
+    if (!capabilities.desktopFeatures || reprocessBusy) return;
+    setReprocessBusy(true);
+    setReprocessError(null);
+    try {
+      const next = await ocrReprocessLegacy();
+      setOcrStatus(next);
+    } catch (err) {
+      setReprocessError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReprocessBusy(false);
+    }
+  }, [capabilities.desktopFeatures, reprocessBusy]);
 
   const handleExportBackup = async () => {
     if (backupBusy) return;
@@ -206,6 +246,32 @@ export const SettingsPanel = memo(function SettingsPanel({
     config.fontChoice === "custom"
       ? config.fontChoice
       : "harmony";
+
+  useEffect(() => {
+    if (!active || !capabilities.desktopFeatures) return;
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void ocrBackfillStatus()
+      .then((status) => {
+        if (!cancelled) setOcrStatus(status);
+      })
+      .catch(() => {});
+    void listen("ocr-status-changed", () => {
+      if (cancelled) return;
+      void ocrBackfillStatus()
+        .then((status) => {
+          if (!cancelled) setOcrStatus(status);
+        })
+        .catch(() => {});
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, [active, capabilities.desktopFeatures, config.autoOcrEnabled]);
 
   useEffect(() => {
     setCustomFontDraft(config.customFontFamily ?? "");
@@ -1641,6 +1707,15 @@ export const SettingsPanel = memo(function SettingsPanel({
           </div>
         </section>
 
+        {/* 本地 MCP Server（仅桌面端展示） */}
+        {capabilities.desktopFeatures && (
+          <McpSettingsSection
+            active={active}
+            categories={categories}
+            onOpenNoteHistory={onOpenNoteHistory}
+          />
+        )}
+
         {/* 六、同步、备份与存储 */}
         <section className="floral-apple-card rounded-2xl p-3.5 space-y-3">
           <SectionHeader title="同步、备份与存储" subtitle="纯本地文件管理 · 局域网端到端加密" />
@@ -1674,6 +1749,136 @@ export const SettingsPanel = memo(function SettingsPanel({
             {backupError && (
               <p className="text-[10.5px] leading-relaxed text-red-500 break-all">{backupError}</p>
             )}
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-paper-deep/35 bg-paper/60 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-[12px] font-medium text-ink-soft">
+                  {t("settings.ocr.title", { defaultValue: "图片离线识字（OCR）" })}
+                </h3>
+                <p className="text-[10px] leading-relaxed text-ink-ghost mt-0.5">
+                  {t("settings.ocr.autoHint", {
+                    defaultValue:
+                      "纯本地离线识别笔记截图与插图文字，用于全文检索与局域网同步，绝不上传云端。",
+                  })}
+                </p>
+              </div>
+            </div>
+            <ToggleRow
+              label={t("settings.ocr.autoLabel", { defaultValue: "后台自动识别图片文字" })}
+              checked={config.autoOcrEnabled ?? true}
+              onChange={(checked) => setConfigValue("autoOcrEnabled", checked)}
+            />
+            {capabilities.desktopFeatures && ocrStatus ? (
+              <div className="space-y-2 pt-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] leading-relaxed text-ink-ghost">
+                  <span>
+                    {ocrStatus.rapidOcrReady
+                      ? t("settings.ocr.engineRapid", {
+                          version: ocrStatus.rapidOcrModelVersion || "PP-OCRv5",
+                          defaultValue: "当前引擎：RapidOCR {{version}}（ONNX 本地高精度）",
+                        })
+                      : t("settings.ocr.engineWinrtFallback", {
+                          defaultValue:
+                            "当前引擎：Windows 系统 OCR（未加载 PP-OCRv5 模型，已自动降级）",
+                        })}
+                  </span>
+                </div>
+                {ocrStatus.rapidOcrReady &&
+                ((ocrStatus.legacyEngineImages ?? 0) > 0 || ocrStatus.reprocessingLegacy) ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={reprocessBusy || ocrStatus.reprocessingLegacy || ocrStatusBusy}
+                      onClick={() => void handleReprocessLegacyOcr()}
+                      className="rounded-lg border border-paper-deep/60 bg-paper px-2.5 py-1 text-[10.5px] font-medium text-ink-soft transition hover:border-ink-faint/50 hover:bg-paper-warm disabled:opacity-50"
+                    >
+                      {ocrStatus.reprocessingLegacy || reprocessBusy
+                        ? t("settings.ocr.reprocessingLegacy", {
+                            defaultValue: "正在排队使用 PP-OCRv5 重识历史图片…",
+                          })
+                        : t("settings.ocr.reprocessLegacy", {
+                            count: ocrStatus.legacyEngineImages ?? 0,
+                            defaultValue: "用高精度模型重识历史图片（{{count}} 张）",
+                          })}
+                    </button>
+                    {reprocessError ? (
+                      <span className="text-[10px] text-rose-600 dark:text-rose-400">
+                        {reprocessError}
+                      </span>
+                    ) : null}
+                  </div>
+                ) : null}
+                <p className="text-[10.5px] leading-relaxed text-ink-faint">
+                  {ocrStatus.totalImages === 0
+                    ? t("settings.ocr.statusEmpty", { defaultValue: "当前暂无需要识字的本地图片" })
+                    : ocrStatus.running
+                      ? ocrStatus.pendingImages > 0
+                        ? t("settings.ocr.statusRunning", {
+                            pending: ocrStatus.pendingImages,
+                            defaultValue: `后台低优先级扫描中（待处理 ${ocrStatus.pendingImages} 张）…`,
+                          })
+                        : ocrStatus.reprocessingLegacy && (ocrStatus.legacyEngineImages ?? 0) > 0
+                          ? t("settings.ocr.statusReprocessing", {
+                              remaining: ocrStatus.legacyEngineImages ?? 0,
+                              defaultValue: `正在后台重识历史图片（剩余 ${ocrStatus.legacyEngineImages ?? 0} 张）…`,
+                            })
+                          : t("settings.ocr.statusProgress", {
+                              completed: ocrStatus.completedImages,
+                              total: ocrStatus.totalImages,
+                              defaultValue: `已识字 ${ocrStatus.completedImages} / ${ocrStatus.totalImages} 张图片`,
+                            })
+                      : ocrStatus.pendingImages === 0
+                        ? `${t("settings.ocr.statusProgress", {
+                            completed: ocrStatus.completedImages,
+                            total: ocrStatus.totalImages,
+                            defaultValue: `已识字 ${ocrStatus.completedImages} / ${ocrStatus.totalImages} 张图片`,
+                          })} · ${t("settings.ocr.statusAllDone", {
+                            defaultValue: "全部图片已完成离线识字",
+                          })}`
+                        : t("settings.ocr.statusProgress", {
+                            completed: ocrStatus.completedImages,
+                            total: ocrStatus.totalImages,
+                            defaultValue: `已识字 ${ocrStatus.completedImages} / ${ocrStatus.totalImages} 张图片`,
+                          })}
+                </p>
+                {ocrStatus.languagePackMissing ? (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 p-2.5 space-y-2">
+                    <p className="text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      {t("settings.ocr.langPackMissingTitle", {
+                        defaultValue: "缺少 Windows 简体中文 OCR 语言包",
+                      })}
+                    </p>
+                    <p className="text-[10px] leading-relaxed text-ink-faint">
+                      {t("settings.ocr.langPackMissingHint", {
+                        defaultValue:
+                          "自动后台识字已暂停。请打开 Windows 设置 → 时间和语言 → 语言和区域，为「中文（简体）」安装光学字符识别（OCR）后点击重新检测。",
+                      })}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => void openUrl("ms-settings:regionlanguage")}
+                        className="h-7 px-2.5 rounded-lg bg-bamboo text-cloud text-[10.5px] font-medium hover:bg-bamboo-light active:scale-[0.97] transition-all cursor-pointer"
+                      >
+                        {t("settings.ocr.openWindowsLangSettings", {
+                          defaultValue: "打开 Windows 语言设置",
+                        })}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={ocrStatusBusy}
+                        onClick={() => void refreshOcrStatus()}
+                        className="h-7 px-2.5 rounded-lg border border-paper-deep/55 bg-cloud/80 text-ink-soft text-[10.5px] font-medium hover:text-bamboo hover:border-bamboo/45 active:scale-[0.97] transition-all cursor-pointer disabled:opacity-50"
+                      >
+                        {t("settings.ocr.recheck", { defaultValue: "重新检测" })}
+                      </button>
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-2 rounded-xl border border-paper-deep/35 bg-paper/60 p-3">

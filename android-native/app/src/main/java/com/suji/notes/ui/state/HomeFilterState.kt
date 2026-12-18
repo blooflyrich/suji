@@ -2,7 +2,7 @@ package com.suji.notes.ui.state
 
 import com.suji.notes.core.ListLayoutMode
 import com.suji.notes.core.NoteMetadata
-import com.suji.notes.core.NoteSearchHit
+import com.suji.notes.core.NoteSearchHitV2
 import com.suji.notes.ui.home.TagOrganizerEngine
 import com.suji.notes.ui.theme.normalizeTag
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +24,7 @@ data class HomeFilterQuery(
     val selectedTags: Set<String> = emptySet(),
     val tagMultiSelect: Boolean = false,
     val searchQuery: String = "",
-    val searchHits: Map<String, NoteSearchHit> = emptyMap(),
+    val searchHits: Map<String, NoteSearchHitV2> = emptyMap(),
     val listLayout: ListLayoutMode = ListLayoutMode.WATERFALL
 )
 
@@ -67,6 +67,15 @@ object HomeFilterEngine {
         )
     }
 
+    fun resolveCardSearchPresentation(
+        note: NoteMetadata,
+        hit: NoteSearchHitV2?
+    ): Pair<String?, Boolean> {
+        if (note.isMasked || hit == null) return null to false
+        val snippet = hit.snippet.takeIf { it.isNotBlank() }
+        return snippet to hit.isOcrMatched
+    }
+
     fun compute(
         allNotes: List<NoteMetadata>,
         inVaultView: Boolean,
@@ -87,8 +96,8 @@ object HomeFilterEngine {
             val terms = q.lowercase().split(WS_RE).filter { it.isNotEmpty() }
             val hitIds = filter.searchHits.keys
             scopedNotes.filter { note ->
-                // 1:1 v3.2.2 防窥隐私防线：防窥笔记严禁经由 preview 或全文索引命中，仅匹配标题/标签/分类
-                if (!note.isMasked && terms.size == 1 && hitIds.contains(note.id)) {
+                // 1:1 v3.2.2 / v5.0 防窥隐私防线：防窥笔记严禁经由 preview / OCR / 全文索引命中，仅匹配标题/标签/分类
+                if (!note.isMasked && hitIds.contains(note.id)) {
                     true
                 } else {
                     val titleLower = note.title.lowercase()
@@ -98,19 +107,13 @@ object HomeFilterEngine {
                         val norm = normalizeTag(t).lowercase()
                         if (norm.isEmpty()) emptyList() else listOf(norm, "#$norm")
                     }
-                    val localMatch = terms.all { term ->
+                    terms.all { term ->
                         val cleanTag = term.trimStart('#')
                         titleLower.contains(term) ||
                             previewLower.contains(term) ||
                             catLower.contains(term) ||
                             tagTokens.any { tk -> tk.contains(term) || (cleanTag.isNotEmpty() && tk == cleanTag) }
                     }
-                    localMatch || (!note.isMasked && hitIds.contains(note.id) && terms.all { term ->
-                        val snippet = filter.searchHits[note.id]?.snippet?.lowercase().orEmpty()
-                        titleLower.contains(term) || previewLower.contains(term) ||
-                            snippet.contains(term) || catLower.contains(term) ||
-                            tagTokens.any { it.contains(term) }
-                    })
                 }
             }
         }
@@ -253,7 +256,7 @@ class HomeFilterStateHolder(
         }
     }
 
-    fun updateSearchHits(hits: Map<String, NoteSearchHit>) {
+    fun updateSearchHits(hits: Map<String, NoteSearchHitV2>) {
         _query.update { it.copy(searchHits = hits) }
     }
 

@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.suji.notes.FloatingBubbleService
 import com.suji.notes.FloatingBubbleStore
 import com.suji.notes.SujiApplication
+import com.suji.notes.core.AndroidOcrWorker
 import com.suji.notes.core.AppConfig
 import com.suji.notes.core.CoreEvent
 import com.suji.notes.core.FontChoice
@@ -91,7 +92,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         onActionToast = ::showActionToast
     )
     val appearance = AppearanceController(app = application, scope = viewModelScope, repo = repo, sessionFlow = _session, persistConfig = ::persistConfig)
-
+    val ocr = AndroidOcrWorker(application, viewModelScope, repo)
     val media = MediaOverlayStateHolder(
         scope = viewModelScope,
         repo = repo,
@@ -141,6 +142,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
 
             appearance.syncFloatingThemePalette()
             appearance.refreshMonetWallpaperIfAuto()
+            ocr.startIfEnabled(config?.autoOcrEnabled ?: true)
 
             val stashedOpen = QuickNoteIngestor.consumePendingOpen()
             val toOpen = coldDrain.takeIf { it.openNewDraft || !it.openNoteId.isNullOrBlank() } ?: stashedOpen
@@ -167,7 +169,10 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         viewModelScope.launch {
             SujiBridge.events.collect { ev ->
                 when (ev) {
-                    is CoreEvent.NotesChanged -> scheduleReloadNotes()
+                    is CoreEvent.NotesChanged -> {
+                        scheduleReloadNotes()
+                        ocr.scheduleScan()
+                    }
                     is CoreEvent.SyncStarted -> sync.onSyncStartedEvent()
                     is CoreEvent.SyncProgress -> sync.onSyncProgressEvent(ev.rawPayload)
                     is CoreEvent.SyncPeersChanged -> sync.onPeersChangedEvent()
@@ -249,28 +254,24 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
         if (trimmed.isEmpty()) return
         searchJob = viewModelScope.launch {
             delay(140L)
-            val hits = repo.searchNotes(trimmed).getOrDefault(emptyList())
+            val scope = if (vault.state.value.inVaultView && vault.state.value.vaultUnlocked) "vault_only" else "public"
+            val hits = repo.searchNotesV2(trimmed, scope = scope).getOrDefault(emptyList())
             homeFilter.updateSearchHits(hits.associateBy { it.id })
         }
     }
 
-    fun showToast(message: String) {
-        showToastInternal(SujiToastState(message), durationMs = 2200L)
+    fun setAutoOcrEnabled(enabled: Boolean) {
+        appearance.setAutoOcrEnabled(enabled)
+        ocr.setAutoEnabled(enabled)
     }
 
-    fun showActionToast(
-        message: String,
-        actionLabel: String,
-        durationMs: Long = 3500L,
-        onAction: () -> Unit
-    ) {
+    fun showToast(message: String) { showToastInternal(SujiToastState(message), durationMs = 2200L) }
+
+    fun showActionToast(message: String, actionLabel: String, durationMs: Long = 3500L, onAction: () -> Unit) {
         showToastInternal(SujiToastState(message, actionLabel, onAction), durationMs = durationMs)
     }
 
-    fun dismissToast() {
-        toastJob?.cancel()
-        _session.update { it.copy(toast = null) }
-    }
+    fun dismissToast() { toastJob?.cancel(); _session.update { it.copy(toast = null) } }
 
     private fun showToastInternal(toast: SujiToastState, durationMs: Long) {
         toastJob?.cancel()
@@ -316,7 +317,6 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun navigateTo(route: SujiRoute) { _session.update { it.copy(route = route) } }
-
     fun navigateHome(skipEmptyDraftDiscard: Boolean = false) {
         val current = _session.value
         val leavingEditorId = (current.route as? SujiRoute.Editor)?.noteId.orEmpty()
@@ -331,9 +331,7 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     fun requestSetNotePrivacy(noteId: String, nextPrivacy: String) {
         if (nextPrivacy == "vault") {
             val hasPin = _session.value.config.vaultPinHash.isNotBlank()
-            vault.requestMoveNoteToVault(noteId, hasPin) { targetId ->
-                noteActions.setPrivacy(targetId, "vault", "已移入私密暗匣")
-            }
+            vault.requestMoveNoteToVault(noteId, hasPin) { targetId -> noteActions.setPrivacy(targetId, "vault", "已移入私密暗匣") }
         } else {
             val msg = if (nextPrivacy.isEmpty() && vault.state.value.inVaultView) "已移出私密暗匣" else null
             noteActions.setPrivacy(noteId, nextPrivacy, msg)
@@ -341,16 +339,10 @@ class AppSessionViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun requestOpenVault() {
-        if (vault.state.value.inVaultView && vault.state.value.vaultUnlocked) {
-            lockVaultIfNeeded(notifyToast = true)
-            return
-        }
+        if (vault.state.value.inVaultView && vault.state.value.vaultUnlocked) { lockVaultIfNeeded(notifyToast = true); return }
         vault.requestOpenVault(_session.value.config.vaultPinHash.isNotBlank())
     }
-
-    fun requestChangeVaultPin() {
-        vault.requestChangePin(_session.value.config.vaultPinHash.isNotBlank())
-    }
+    fun requestChangeVaultPin() { vault.requestChangePin(_session.value.config.vaultPinHash.isNotBlank()) }
 
     fun onVaultUnlocked() {
         vault.onUnlockSuccess(

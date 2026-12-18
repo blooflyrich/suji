@@ -10,6 +10,7 @@ pub mod error;
 pub mod hash;
 pub mod merge;
 pub mod model;
+pub mod sidecars;
 pub mod state;
 pub mod tombstone;
 
@@ -19,4 +20,8 @@ pub use merge::merge_blocks;
 pub use model::{
     AttachmentMeta, ConflictBlock, DocState, MergeOutcome, StateDiff, SyncState,
     ATTACHMENT_FRAME_BUDGET, SYNC_STATE_VERSION,
+};
+pub use sidecars::{
+    OcrLineBox, OcrSidecarV1, SidecarStore, SidecarSyncMeta, MAX_SIDECAR_BYTES,
+    OCR_SIDECARS_SUBDIR, OCR_SIDECAR_SCHEMA_VERSION,
 };

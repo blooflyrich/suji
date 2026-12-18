@@ -134,7 +134,7 @@ import {
   renameCategory,
   renameGlobalTag,
   saveExternalFile,
-  searchNotes,
+  searchNotesV2,
   setNotePrivacy,
   setNoteTags,
   setPinnedTags,
@@ -191,7 +191,7 @@ import type {
   Note,
   NoteMetadata,
   NotePrivacy,
-  NoteSearchHit,
+  NoteSearchHitV2,
 } from "../features/notes/types";
 import {
   buildCategoryTree,
@@ -255,6 +255,9 @@ const LazyQuickTagModal = lazy(() =>
 );
 const LazyVaultLockModal = lazy(() =>
   import("./VaultLockModal").then((m) => ({ default: m.VaultLockModal })),
+);
+const LazyNoteHistoryDrawer = lazy(() =>
+  import("./NoteHistoryDrawer").then((m) => ({ default: m.NoteHistoryDrawer })),
 );
 
 type SaveState = "idle" | "dirty" | "saving" | "saved" | "error";
@@ -584,8 +587,11 @@ export function MainWindow({
   const [searchQuery, setSearchQuery] = useState("");
   /** v2.2.0：移动端底部玻璃胶囊内联搜索输入框引用。 */
   const mobileSearchInputRef = useRef<HTMLInputElement>(null);
-  /** v1.5.3：Rust 全文检索结果（匹配标题/分类/文件名/完整正文并带上下文摘要）。 */
-  const [fullTextHits, setFullTextHits] = useState<NoteSearchHit[] | null>(null);
+  /** v1.5.3 / v5.0：Rust 全文与 OCR 检索结果（匹配标题/分类/印签/正文/OCR 并带命中来源）。 */
+  const [fullTextHits, setFullTextHits] = useState<NoteSearchHitV2[] | null>(null);
+  const [ocrSearchTick, setOcrSearchTick] = useState(0);
+  const searchQueryLiveRef = useRef("");
+  searchQueryLiveRef.current = searchQuery;
   const searchSeqRef = useRef(0);
   /** v1.5.4：移动端预览页 1:1 跟手滑动返回所需的 DOM 引用（零文字浮层、纯 GPU 动画）。 */
   const mobileRootRef = useRef<HTMLDivElement>(null);
@@ -680,6 +686,11 @@ export function MainWindow({
   });
   /** v1.8.0：锤子风格「花笺长图」海报预览与导出弹窗。 */
   const [posterNote, setPosterNote] = useState<PosterNoteInput | null>(null);
+  /** v5.0：本地历史快照对比与一键回滚抽屉会话。 */
+  const [historyDrawerSession, setHistoryDrawerSession] = useState<{
+    noteId: string;
+    initialSnapshotId?: string | null;
+  } | null>(null);
   /** v1.8.0：Markdown 编辑器选中文字浮动格式条与 `/` 斜杠命令菜单。 */
   const [mdSelectionBarRect, setMdSelectionBarRect] = useState<{
     left: number;
@@ -1024,6 +1035,23 @@ export function MainWindow({
   }, []);
 
   useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+    void listen("ocr-status-changed", () => {
+      if (!cancelled && searchQueryLiveRef.current.trim()) {
+        setOcrSearchTick((t) => t + 1);
+      }
+    }).then((fn) => {
+      if (cancelled) fn();
+      else unlisten = fn;
+    });
+    return () => {
+      cancelled = true;
+      unlisten?.();
+    };
+  }, []);
+
+  useEffect(() => {
     const trimmed = searchQuery.trim();
     const seq = ++searchSeqRef.current;
     if (!trimmed) {
@@ -1031,7 +1059,10 @@ export function MainWindow({
       return;
     }
     const timer = window.setTimeout(() => {
-      void searchNotes(trimmed)
+      void searchNotesV2({
+        query: trimmed,
+        scope: vaultOpen ? "vault_only" : "public",
+      })
         .then((hits) => {
           if (searchSeqRef.current === seq) {
             setFullTextHits(hits);
@@ -1044,17 +1075,21 @@ export function MainWindow({
         });
     }, 90);
     return () => window.clearTimeout(timer);
-  }, [searchQuery, notes]);
+  }, [searchQuery, notes, vaultOpen, ocrSearchTick]);
 
-  const searchSnippets = useMemo(() => {
-    const map = new Map<string, string>();
+  const { searchSnippets, searchOcrMatchIds } = useMemo(() => {
+    const snippets = new Map<string, string>();
+    const ocrIds = new Set<string>();
+    const maskedIds = new Set(notes.filter((n) => n.privacy === "masked").map((n) => n.id));
     if (fullTextHits) {
       for (const hit of fullTextHits) {
-        if (hit.snippet) map.set(hit.id, hit.snippet);
+        if (maskedIds.has(hit.id)) continue;
+        if (hit.snippet) snippets.set(hit.id, hit.snippet);
+        if (hit.matchedSources.includes("ocr")) ocrIds.add(hit.id);
       }
     }
-    return map;
-  }, [fullTextHits]);
+    return { searchSnippets: snippets, searchOcrMatchIds: ocrIds };
+  }, [fullTextHits, notes]);
 
   const vaultCount = useMemo(
     () => notes.filter((note) => note.privacy === "vault").length,
@@ -1078,10 +1113,6 @@ export function MainWindow({
     if (!trimmed) {
       return filterNotesByCategory(scopedNotes, activeCategory);
     }
-    // 暗匣模式下仅在已解锁的暗匣笔记内存范围内检索，与常规全文检索隔离
-    if (vaultOpen) {
-      return filterNotesByCategory(filterNotes(scopedNotes, trimmed), activeCategory);
-    }
     if (fullTextHits !== null) {
       const byId = new Map(scopedNotes.map((n) => [n.id, n]));
       const seen = new Set<string>();
@@ -1103,7 +1134,7 @@ export function MainWindow({
       return filterNotesByCategory(matched, activeCategory);
     }
     return filterNotesByCategory(filterNotes(scopedNotes, trimmed), activeCategory);
-  }, [scopedNotes, vaultOpen, deferredSearchQuery, fullTextHits, activeCategory]);
+  }, [scopedNotes, deferredSearchQuery, fullTextHits, activeCategory]);
 
   const ribbonTagStats = useMemo(
     () => collectTagStats(notesBeforeTagFilter),
@@ -2938,6 +2969,10 @@ export function MainWindow({
       setPosterNote(null);
       return true;
     }
+    if (historyDrawerSession) {
+      setHistoryDrawerSession(null);
+      return true;
+    }
     if (quickTagNoteId) {
       setQuickTagNoteId(null);
       return true;
@@ -3272,6 +3307,38 @@ export function MainWindow({
       return next;
     });
   }, []);
+
+  const handleOpenHistoryForNote = useCallback(
+    async (targetNoteId?: string, initialSnapshotId?: string) => {
+      const targetId = targetNoteId ?? selectedIdRef.current;
+      if (!targetId) return;
+      if (targetNoteId) {
+        setSettingsOpen(false);
+      }
+      if (targetId !== selectedIdRef.current) {
+        await handleSelectNoteRef.current(targetId);
+        if (selectedIdRef.current !== targetId) return;
+      }
+      setHistoryDrawerSession({
+        noteId: targetId,
+        initialSnapshotId: initialSnapshotId ?? null,
+      });
+    },
+    [],
+  );
+
+  const handleSnapshotRestored = useCallback(
+    (restored: Note) => {
+      lastLocalSaveRef.current = { id: restored.id, updatedAt: restored.updatedAt };
+      if (selectedIdRef.current === restored.id) {
+        applyNote(restored);
+        setSplitPreviewState({ id: restored.id, content: restored.content });
+      }
+      replaceNoteMetadata(restored);
+      void refreshNotes();
+    },
+    [applyNote, refreshNotes, replaceNoteMetadata],
+  );
 
   const handleOpenPosterForNote = useCallback(async (noteMeta?: NoteMetadata | null) => {
     const targetId = noteMeta?.id ?? selectedIdRef.current;
@@ -3999,6 +4066,12 @@ export function MainWindow({
     if (action === "poster") {
       setNoteMenuClosing(true);
       void handleOpenPosterForNote(note);
+      return;
+    }
+
+    if (action === "history") {
+      setNoteMenuClosing(true);
+      void handleOpenHistoryForNote(note.id);
       return;
     }
 
@@ -7419,6 +7492,7 @@ export function MainWindow({
                       imageBaseDir={imageBaseDir ?? undefined}
                       searchQuery={deferredSearchQuery}
                       searchSnippets={searchSnippets}
+                      searchOcrMatchIds={searchOcrMatchIds}
                       t={t}
                       onSelectNote={onSidebarSelectNote}
                       onOpenNoteMenu={handleOpenNoteMenu}
@@ -7437,6 +7511,7 @@ export function MainWindow({
                           themeKey={`${settingsConfig?.theme ?? "system"}:${settingsConfig?.paperTheme ?? "xuan"}:${settingsConfig?.accentMode ?? "paper"}:${monetRevision}`}
                           searchQuery={deferredSearchQuery}
                           searchSnippets={searchSnippets}
+                          searchOcrMatchIds={searchOcrMatchIds}
                           imageBaseDir={imageBaseDir ?? undefined}
                           isMobile={isMobile}
                           swipedNoteId={swipedNoteId}
@@ -7469,6 +7544,7 @@ export function MainWindow({
                             isMobile={isMobile}
                             searchQuery={deferredSearchQuery}
                             searchSnippets={searchSnippets}
+                            searchOcrMatchIds={searchOcrMatchIds}
                             imageBaseDir={imageBaseDir ?? undefined}
                             swipedNoteId={swipedNoteId}
                             onSwipeOpenChange={setSwipedNoteId}
@@ -7540,6 +7616,9 @@ export function MainWindow({
                                   isHovered={note.id === menuTargetNoteId}
                                   showCategoryBadge={false}
                                   snippetOverride={searchSnippets.get(note.id)}
+                                  ocrMatched={
+                                    note.privacy !== "masked" && searchOcrMatchIds.has(note.id)
+                                  }
                                   highlightQuery={deferredSearchQuery}
                                   imageBaseDir={imageBaseDir ?? undefined}
                                   isMobile={isMobile}
@@ -7993,6 +8072,30 @@ export function MainWindow({
                       <path d="M12 16v3m-1.5-1.5L12 19l1.5-1.5" />
                     </svg>
                   </button>
+
+                  {selectedNote && !isExternal && (
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenHistoryForNote(selectedNote.id)}
+                      className="w-7 h-7 flex items-center justify-center rounded-lg text-ink-ghost hover:text-bamboo hover:bg-bamboo-mist/50 transition-all cursor-pointer shrink-0"
+                      title={t("snapshots.openHistory", { defaultValue: "查看历史快照" })}
+                      aria-label={t("snapshots.openHistory", { defaultValue: "查看历史快照" })}
+                    >
+                      <svg
+                        width="13.5"
+                        height="13.5"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <circle cx="12" cy="12" r="9" />
+                        <polyline points="12 7 12 12 15.5 14" />
+                      </svg>
+                    </button>
+                  )}
 
                   {selectedNote && !isExternal && (
                     <NotePrivacyPill
@@ -9080,8 +9183,12 @@ export function MainWindow({
                   onClose={handleCloseSettings}
                   active={visibleSidePanel === "settings"}
                   vaultCount={vaultCount}
+                  categories={categories}
                   onRequestOpenVault={handleRequestOpenVault}
                   onRequestSetupOrChangePin={handleRequestSetupOrChangePin}
+                  onOpenNoteHistory={(noteId, snapshotId) =>
+                    void handleOpenHistoryForNote(noteId, snapshotId)
+                  }
                 />
               ) : null}
             </div>
@@ -9465,6 +9572,47 @@ export function MainWindow({
             initialPaperTheme={settingsConfig?.paperTheme}
             isMobile={isMobile}
             onClose={() => setPosterNote(null)}
+          />
+        </Suspense>
+      )}
+
+      {historyDrawerSession && (
+        <Suspense fallback={null}>
+          <LazyNoteHistoryDrawer
+            open
+            noteId={historyDrawerSession.noteId}
+            noteTitle={
+              selectedId === historyDrawerSession.noteId
+                ? title
+                : (notes.find((n) => n.id === historyDrawerSession.noteId)?.title ?? "")
+            }
+            currentContent={selectedId === historyDrawerSession.noteId ? content : ""}
+            currentCategory={
+              selectedId === historyDrawerSession.noteId
+                ? (selectedNote?.category ?? "")
+                : (notes.find((n) => n.id === historyDrawerSession.noteId)?.category ?? "")
+            }
+            currentTags={
+              selectedId === historyDrawerSession.noteId
+                ? (selectedNote?.tags ?? [])
+                : (notes.find((n) => n.id === historyDrawerSession.noteId)?.tags ?? [])
+            }
+            currentKind={
+              selectedId === historyDrawerSession.noteId
+                ? noteKind
+                : (notes.find((n) => n.id === historyDrawerSession.noteId)?.kind ?? "markdown")
+            }
+            initialSnapshotId={historyDrawerSession.initialSnapshotId}
+            onBeforeRestore={async () => {
+              if (
+                selectedIdRef.current === historyDrawerSession.noteId &&
+                saveStateRef.current === "dirty"
+              ) {
+                await saveCurrentNote(true);
+              }
+            }}
+            onRestored={handleSnapshotRestored}
+            onClose={() => setHistoryDrawerSession(null)}
           />
         </Suspense>
       )}

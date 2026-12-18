@@ -214,6 +214,10 @@ class AppearanceController(
         persistConfig { it.copy(renderHtmlMarkdown = enabled) }
     }
 
+    fun setAutoOcrEnabled(enabled: Boolean) {
+        persistConfig { it.copy(autoOcrEnabled = enabled) }
+    }
+
     fun setBackgroundImage(path: String, displayName: String) {
         val next = sessionFlow.value.background.copy(
             imagePath = path,

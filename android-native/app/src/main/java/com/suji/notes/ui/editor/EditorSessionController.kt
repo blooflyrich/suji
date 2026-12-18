@@ -134,17 +134,8 @@ class EditorSessionController(
             val loaded = repo.getNote(route.noteId).getOrNull()
             if (loaded == null) { isLoading = false; noteNotFound = true; return@launch }
             val prepared = persistence.prepareLoadedNote(loaded, renderHtmlMarkdown)
-            noteId = loaded.id; isPlain = loaded.isPlain; title = loaded.title; category = loaded.category
-            updatedAt = loaded.updatedAt; pinned = loaded.pinned; tags = loaded.tags; privacy = loaded.privacy
-            wordCount = prepared.wordCount; lastLocalSaveStamp = null
-            if (prepared.plainBlocks != null) {
-                plainBlocks = prepared.plainBlocks
-                activePlainBlockId = prepared.plainBlocks.firstOrNull { it is PlainBlock.Text }?.id
-                activeComposingPlainBlockId = null; plainHistory.clear(); plainStructureRevision++
-            } else {
-                preparsedPreview = prepared.preparsedMarkdown
-                markdownValue = TextFieldValue(loaded.content, TextRange(loaded.content.length))
-                mdHistory.reset()
+            applyLoadedState(loaded, prepared, isExternalReload = false)
+            if (!loaded.isPlain) {
                 val blankNote = loaded.title.isBlank() && loaded.content.isBlank()
                 markdownMode = if (blankNote || defaultViewMode == "edit" || loaded.id == freshDraftNoteId) {
                     MarkdownViewMode.EDIT
@@ -152,6 +143,30 @@ class EditorSessionController(
             }
             persistence.seedSavedBaseline(loaded.title, loaded.content, loaded.category)
             saveState = EditorSaveState.SAVED; refreshHistoryFlags(); isLoading = false
+        }
+    }
+
+    private fun applyLoadedState(loaded: Note, prepared: PreparedLoadedNote, isExternalReload: Boolean) {
+        noteId = loaded.id; isPlain = loaded.isPlain; title = loaded.title; category = loaded.category
+        updatedAt = loaded.updatedAt; pinned = loaded.pinned; tags = loaded.tags; privacy = loaded.privacy
+        wordCount = prepared.wordCount
+        if (!isExternalReload) lastLocalSaveStamp = null
+        if (prepared.plainBlocks != null) {
+            plainBlocks = prepared.plainBlocks; activeComposingPlainBlockId = null; plainStructureRevision++
+            if (!isExternalReload) {
+                activePlainBlockId = prepared.plainBlocks.firstOrNull { it is PlainBlock.Text }?.id; plainHistory.clear()
+            } else if (prepared.plainBlocks.none { it.id == activePlainBlockId }) {
+                activePlainBlockId = prepared.plainBlocks.firstOrNull { it is PlainBlock.Text }?.id
+            }
+        } else {
+            preparsedPreview = prepared.preparsedMarkdown
+            if (!isExternalReload) {
+                markdownValue = TextFieldValue(loaded.content, TextRange(loaded.content.length)); mdHistory.reset()
+            } else {
+                val s = markdownValue.selection.start.coerceIn(0, loaded.content.length)
+                val e = markdownValue.selection.end.coerceIn(0, loaded.content.length)
+                markdownValue = TextFieldValue(loaded.content, TextRange(s, e))
+            }
         }
     }
 
@@ -186,20 +201,7 @@ class EditorSessionController(
                 val loaded = prepared.note
                 if (loaded.id != noteId || saveState != EditorSaveState.SAVED || hasActiveComposition(loaded.isPlain)) return@scheduleExternalReload
                 lastLocalSaveStamp = null
-                isPlain = loaded.isPlain; title = loaded.title; category = loaded.category
-                updatedAt = loaded.updatedAt; pinned = loaded.pinned; tags = loaded.tags; privacy = loaded.privacy
-                wordCount = prepared.wordCount
-                if (prepared.plainBlocks != null) {
-                    plainBlocks = prepared.plainBlocks; activeComposingPlainBlockId = null; plainStructureRevision++
-                    if (prepared.plainBlocks.none { it.id == activePlainBlockId }) {
-                        activePlainBlockId = prepared.plainBlocks.firstOrNull { it is PlainBlock.Text }?.id
-                    }
-                } else {
-                    preparsedPreview = prepared.preparsedMarkdown
-                    val s = markdownValue.selection.start.coerceIn(0, loaded.content.length)
-                    val e = markdownValue.selection.end.coerceIn(0, loaded.content.length)
-                    markdownValue = TextFieldValue(loaded.content, TextRange(s, e))
-                }
+                applyLoadedState(loaded, prepared, isExternalReload = true)
                 persistence.seedSavedBaseline(loaded.title, loaded.content, loaded.category)
             }
         )
@@ -430,4 +432,17 @@ class EditorSessionController(
     fun flushOnPause() = persistence.flushOnPause()
     fun flushBeforeExit() { wordCounter.cancel(); persistence.flushBeforeExit() }
     fun markDeletedSkipFlush() { wordCounter.cancel(); persistence.cancelPendingAndSkipFlush() }
+
+    suspend fun restoreSnapshot(snapshotId: String, renderHtmlMarkdown: Boolean): Result<Note> = persistence.withLock {
+        val id = noteId
+        if (id.isBlank()) return@withLock Result.failure(IllegalStateException("note not saved"))
+        persistence.flushDirtyUnlocked()
+        val restored = repo.restoreSnapshot(id, snapshotId, suppressBroadcast = true).getOrElse { return@withLock Result.failure(it) }
+        val prepared = persistence.prepareLoadedNote(restored, renderHtmlMarkdown)
+        applyLoadedState(restored, prepared, isExternalReload = false)
+        lastLocalSaveStamp = LocalSaveStamp(restored.updatedAt, prepared.wordCount)
+        persistence.resetBaselineForRestore(restored.title, restored.content, restored.category)
+        refreshHistoryFlags(); onNotePatched(restored, prepared.plainBlocks); onNotesChanged()
+        Result.success(restored)
+    }
 }

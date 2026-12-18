@@ -1,8 +1,14 @@
 use crate::data::attachments::AttachmentStore;
 use crate::data::hash::{invalidate_file_hash, sha256_file_cached, sha256_hex};
 use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState};
+use crate::data::sidecars::{OcrSidecarV1, SidecarStore};
 use crate::data::state::SyncStateStore;
 use crate::json_io::write_json_atomic;
+use crate::search::{
+    execute_search, mark_dirty_all, mark_dirty_doc, parse_search_query, NoteSearchHitV2,
+    SearchQuery, SearchScope,
+};
+use crate::services::snapshots::{NoteSnapshot, NoteSnapshotMeta, SnapshotStore};
 use chrono::{DateTime, TimeZone, Utc};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -194,6 +200,8 @@ pub struct AppConfig {
     pub toggle_visibility_shortcut: String,
     #[serde(default = "default_open_at_cursor")]
     pub open_at_cursor: bool,
+    #[serde(default = "default_true")]
+    pub auto_ocr_enabled: bool,
     // Legacy fields — read from old config, never written back
     #[serde(default, skip_serializing)]
     pub notes_dir: Option<String>,
@@ -401,7 +409,7 @@ impl From<serde_json::Error> for AppError {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct MetadataFile {
-    notes: Vec<NoteMetadata>,
+    pub(crate) notes: Vec<NoteMetadata>,
     #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
     pinned_tags_state: PinnedTagsState,
     #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
@@ -799,7 +807,7 @@ fn recycle_path(path: &Path) -> Result<(), AppError> {
 
 /// v1.3.0：分类路径校验。允许 `A/B/C` 多级，但仍拒绝路径穿越与平台分隔符。
 /// 目录由 `fs::create_dir_all` 创建，笔记正文落在 `notes/<路径>/<文件名>`。
-fn is_valid_category_path(name: &str) -> bool {
+pub(crate) fn is_valid_category_path(name: &str) -> bool {
     if name.is_empty()
         || name.starts_with('/')
         || name.starts_with('\\')
@@ -1197,7 +1205,7 @@ impl NoteStore {
         Ok(note.clone())
     }
 
-    fn local_device_id(&self) -> String {
+    pub fn local_device_id(&self) -> String {
         SyncStateStore::new(self.data_dir.join("sync").join("state.json"))
             .device_id()
             .unwrap_or_default()
@@ -1745,118 +1753,36 @@ impl NoteStore {
         }
         self.save_metadata(&metadata_file)?;
         let _ = self.delete_note_images(id);
+        let _ = self.snapshot_store().delete_note_snapshots(id);
         Ok(())
     }
 
-    /// v1.5.3 全文检索：同时检索标题、分类、文件名与完整正文（含 HTML 富文本纯文本化内容），
-    /// 支持空格分隔多关键词 AND 匹配，并提取命中位置附近的上下文摘要。
+    /// v5.0 全文索引检索（结构化查询 + 字段加权 BM25 + 严格隐私隔离）。
+    pub fn search_notes_v2(&self, query: &SearchQuery) -> Result<Vec<NoteSearchHitV2>, AppError> {
+        execute_search(self, query)
+    }
+
+    /// v5.0 解析混写检索表达式并执行检索。
+    pub fn search_notes_parsed(
+        &self,
+        raw_query: &str,
+        scope: SearchScope,
+    ) -> Result<Vec<NoteSearchHitV2>, AppError> {
+        let query = parse_search_query(raw_query, scope);
+        execute_search(self, &query)
+    }
+
+    /// v1.5.3 全文检索（v5.0 起底层委托给 CJK 倒排索引 + BM25 引擎，100% 保留兼容签名与隐私语义）。
     pub fn search_notes(&self, query: &str) -> Result<Vec<NoteSearchHit>, AppError> {
-        self.ensure_storage()?;
-        let normalized_query = normalize_search_text(query);
-        let terms: Vec<&str> = normalized_query.split_whitespace().collect();
-        if terms.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let metadata = self.load_metadata()?.notes;
-        let mut hits: Vec<(u32, DateTime<Utc>, NoteSearchHit)> = Vec::new();
-
-        for note in metadata {
-            if note.deleted_at.is_some() {
-                continue;
-            }
-            // v3.1.0：暗匣笔记在常规搜索中彻底隐身；防窥遮罩笔记仅匹配标题/分类/印签，绝不泄露正文密钥片段。
-            let privacy = normalize_privacy(&note.privacy);
-            if privacy == "vault" {
-                continue;
-            }
-            let is_masked = privacy == "masked";
-            let path = self.note_path_in_category(&note.file_name, &note.category);
-            if !path.exists() {
-                continue;
-            }
-
-            let plain_body = if is_masked {
-                String::new()
-            } else {
-                let raw_body = fs::read_to_string(&path).unwrap_or_default();
-                sync_plain_text(&raw_body)
-            };
-
-            let title_norm = normalize_search_text(&note.title);
-            let category_norm = normalize_search_text(&note.category);
-            let tags_joined = note
-                .tags
-                .iter()
-                .map(|tag| format!("#{tag} {tag}"))
-                .collect::<Vec<_>>()
-                .join(" ");
-            let tags_norm = normalize_search_text(&tags_joined);
-            let file_norm = if is_masked {
-                String::new()
-            } else {
-                normalize_search_text(&note.file_name)
-            };
-            let body_norm = if is_masked {
-                String::new()
-            } else {
-                normalize_search_text(&plain_body)
-            };
-
-            let all_matched = terms.iter().all(|term| {
-                title_norm.contains(term)
-                    || category_norm.contains(term)
-                    || tags_norm.contains(term)
-                    || (!is_masked && (file_norm.contains(term) || body_norm.contains(term)))
-            });
-            if !all_matched {
-                continue;
-            }
-
-            let mut score: u32 = 0;
-            if title_norm.contains(&normalized_query) {
-                score += 140;
-            }
-            if tags_norm.contains(&normalized_query) {
-                score += 95;
-            }
-            if category_norm.contains(&normalized_query) {
-                score += 50;
-            }
-            if !is_masked && body_norm.contains(&normalized_query) {
-                score += 35;
-            }
-            for term in &terms {
-                if title_norm.contains(term) {
-                    score += 80;
-                }
-                if category_norm.contains(term) {
-                    score += 30;
-                }
-                if !is_masked && body_norm.contains(term) {
-                    score += 20;
-                }
-            }
-
-            let snippet = if is_masked {
-                "私密内容已隐藏".to_string()
-            } else {
-                extract_search_snippet(&plain_body, &terms).unwrap_or_else(|| note.preview.clone())
-            };
-
-            hits.push((
-                score,
-                note.updated_at,
-                NoteSearchHit {
-                    id: note.id,
-                    snippet,
-                    score,
-                },
-            ));
-        }
-
-        hits.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
-        Ok(hits.into_iter().map(|(_, _, hit)| hit).collect())
+        let hits = self.search_notes_parsed(query, SearchScope::Public)?;
+        Ok(hits
+            .into_iter()
+            .map(|h| NoteSearchHit {
+                id: h.id,
+                snippet: h.snippet,
+                score: h.score,
+            })
+            .collect())
     }
 
     /// v1.5.3 回收站批量彻底删除：一次读盘写盘移除多篇笔记，返回实际彻底删除的笔记 ID 列表。
@@ -1887,6 +1813,7 @@ impl NoteStore {
                 let _ = recycle_path(&path);
             }
             let _ = self.delete_note_images(&note.id);
+            let _ = self.snapshot_store().delete_note_snapshots(&note.id);
             purged_ids.push(note.id);
         }
         self.save_metadata(&metadata_file)?;
@@ -1917,6 +1844,7 @@ impl NoteStore {
                 let _ = recycle_path(&path);
             }
             let _ = self.delete_note_images(&note.id);
+            let _ = self.snapshot_store().delete_note_snapshots(&note.id);
             purged_ids.push(note.id);
         }
         self.save_metadata(&metadata_file)?;
@@ -2261,6 +2189,7 @@ impl NoteStore {
             }
             invalidate_file_hash(&path);
         }
+        mark_dirty_doc(&self.data_dir, id);
         Ok((dirty_metadata, ui_meta_changed || body_changed))
     }
 
@@ -2375,6 +2304,7 @@ impl NoteStore {
             invalidate_file_hash(&path);
         }
         let _ = self.delete_note_images(id);
+        mark_dirty_doc(&self.data_dir, id);
         Ok(true)
     }
 
@@ -2985,11 +2915,445 @@ impl NoteStore {
             }
         }
 
+        // 同步清理已无任何活跃/回收站笔记引用的孤儿 OCR Sidecar（保护 originals/ 与 audio/）
+        if let Ok(active_hashes) = self.collect_image_hashes_from_refs(&referenced) {
+            let _ = self
+                .sidecar_store()
+                .clean_orphan_ocr_sidecars(&active_hashes);
+            mark_dirty_all(&self.data_dir);
+        }
+
         Ok(CleanAllUnusedImagesResult {
             scanned_notes: active_notes.len(),
             removed_count,
             removed_orphan_dirs,
         })
+    }
+
+    // ===== v5.0 Sidecar 与防误改快照门面 =====
+
+    pub fn sidecar_store(&self) -> SidecarStore {
+        SidecarStore::new(self.data_dir.clone())
+    }
+
+    pub fn snapshot_store(&self) -> SnapshotStore {
+        SnapshotStore::new(self.data_dir.clone())
+    }
+
+    pub(crate) fn resolve_existing_media_path(&self, media_ref: &str) -> Option<PathBuf> {
+        let trimmed = media_ref.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("..")
+            || trimmed.contains('\\')
+            || trimmed.contains('\0')
+        {
+            return None;
+        }
+        let normalized = trimmed.trim_start_matches('/');
+        if normalized.starts_with("images/")
+            || normalized.starts_with("attachments/")
+            || normalized.starts_with("audio/")
+        {
+            let mut candidate = self.data_dir.clone();
+            for seg in normalized.split('/') {
+                if seg.is_empty() || seg == "." || seg == ".." {
+                    return None;
+                }
+                candidate.push(seg);
+            }
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+        None
+    }
+
+    fn collect_image_hashes_from_refs(
+        &self,
+        refs: &BTreeSet<String>,
+    ) -> Result<HashSet<String>, AppError> {
+        let mut hashes = HashSet::new();
+        for rel in refs {
+            if !(rel.starts_with("images/") || rel.starts_with("attachments/")) {
+                continue;
+            }
+            if let Some(abs) = self.resolve_existing_media_path(rel) {
+                if let Ok((sha, _)) = sha256_file_cached(&abs) {
+                    hashes.insert(sha);
+                }
+            }
+        }
+        Ok(hashes)
+    }
+
+    pub fn collect_referenced_image_hashes(
+        &self,
+        extra_contents: &[String],
+    ) -> Result<HashSet<String>, AppError> {
+        let refs = self.collect_referenced_media_paths(extra_contents)?;
+        self.collect_image_hashes_from_refs(&refs)
+    }
+
+    pub fn save_ocr_sidecar(&self, sidecar: &OcrSidecarV1) -> Result<PathBuf, AppError> {
+        let path = self
+            .sidecar_store()
+            .save_ocr(sidecar)
+            .map_err(|e| AppError::new(e.code, e.message))?;
+        mark_dirty_all(&self.data_dir);
+        Ok(path)
+    }
+
+    pub fn load_ocr_sidecar(&self, media_sha256: &str) -> Result<Option<OcrSidecarV1>, AppError> {
+        self.sidecar_store()
+            .load_ocr(media_sha256)
+            .map_err(|e| AppError::new(e.code, e.message))
+    }
+
+    pub fn delete_ocr_sidecar(&self, media_sha256: &str) -> Result<bool, AppError> {
+        let deleted = self
+            .sidecar_store()
+            .delete_ocr(media_sha256)
+            .map_err(|e| AppError::new(e.code, e.message))?;
+        if deleted {
+            mark_dirty_all(&self.data_dir);
+        }
+        Ok(deleted)
+    }
+
+    pub fn load_ocr_for_media_ref(
+        &self,
+        media_ref: &str,
+    ) -> Result<Option<OcrSidecarV1>, AppError> {
+        let Some((_, sha)) = self.resolve_image_ref_with_sha256(media_ref)? else {
+            return Ok(None);
+        };
+        self.load_ocr_sidecar(&sha)
+    }
+
+    pub fn resolve_image_ref_with_sha256(
+        &self,
+        media_ref: &str,
+    ) -> Result<Option<(PathBuf, String)>, AppError> {
+        let trimmed = media_ref.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("..")
+            || trimmed.contains('\\')
+            || trimmed.contains('\0')
+        {
+            return Ok(None);
+        }
+        let check_normalized = |cand: &str| -> Option<PathBuf> {
+            let norm = cand.trim_start_matches('/');
+            if !(norm.starts_with("images/") || norm.starts_with("attachments/")) {
+                return None;
+            }
+            if norm.starts_with("attachments/ocr/")
+                || norm.starts_with("attachments/annotations/")
+                || norm.starts_with("attachments/originals/")
+            {
+                return None;
+            }
+            let lower = norm.to_ascii_lowercase();
+            if lower.ends_with(".json")
+                || lower.ends_with(".m4a")
+                || lower.ends_with(".mp3")
+                || lower.ends_with(".wav")
+                || lower.ends_with(".ogg")
+                || lower.ends_with(".webm")
+                || lower.ends_with(".aac")
+                || lower.ends_with(".flac")
+            {
+                return None;
+            }
+            self.resolve_existing_media_path(norm)
+        };
+        let abs = check_normalized(trimmed).or_else(|| {
+            percent_decode_utf8(trimmed).and_then(|decoded| check_normalized(&decoded))
+        });
+        let Some(abs) = abs else {
+            return Ok(None);
+        };
+        let (sha, _) = sha256_file_cached(&abs)?;
+        Ok(Some((abs, sha)))
+    }
+
+    pub fn load_ocr_by_ref_or_sha256(&self, key: &str) -> Result<Option<OcrSidecarV1>, AppError> {
+        let trimmed = key.trim();
+        if crate::data::sidecars::is_valid_sha256_hex(trimmed) {
+            return self.load_ocr_sidecar(trimmed);
+        }
+        self.load_ocr_for_media_ref(trimmed)
+    }
+
+    pub fn list_note_image_refs(
+        &self,
+        note_id: &str,
+    ) -> Result<Vec<(String, PathBuf, String)>, AppError> {
+        let metadata = self.ensure_storage_and_load_metadata()?;
+        let is_active = metadata
+            .notes
+            .iter()
+            .any(|n| n.id == note_id && n.deleted_at.is_none());
+        if !is_active {
+            return Err(AppError::note_not_found(note_id));
+        }
+        let note = self.read_note(note_id)?;
+        let mut refs = BTreeSet::new();
+        collect_referenced_media_into(&note.content, &mut refs);
+        let mut out = Vec::new();
+        let mut seen_sha = HashSet::new();
+        for rel in refs {
+            if let Ok(Some((abs, sha))) = self.resolve_image_ref_with_sha256(&rel) {
+                if seen_sha.insert(sha.clone()) {
+                    out.push((rel, abs, sha));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn list_pending_ocr_images(&self, limit: usize) -> Result<Vec<PendingOcrImage>, AppError> {
+        let metadata = self.ensure_storage_and_load_metadata()?;
+        let mut active_notes: Vec<&NoteMetadata> = metadata
+            .notes
+            .iter()
+            .filter(|n| n.deleted_at.is_none())
+            .collect();
+        active_notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+        let sidecars = self.sidecar_store();
+        let mut out: Vec<PendingOcrImage> = Vec::new();
+        let mut index_by_sha: HashMap<String, usize> = HashMap::new();
+        let mut skipped_shas: HashSet<String> = HashSet::new();
+
+        for note in active_notes {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut refs = BTreeSet::new();
+            collect_referenced_media_into(&content, &mut refs);
+            for rel in refs {
+                let Ok(Some((abs, sha))) = self.resolve_image_ref_with_sha256(&rel) else {
+                    continue;
+                };
+                if skipped_shas.contains(&sha) {
+                    continue;
+                }
+                if let Some(&idx) = index_by_sha.get(&sha) {
+                    if !out[idx].note_ids.contains(&note.id) {
+                        out[idx].note_ids.push(note.id.clone());
+                    }
+                    continue;
+                }
+                if matches!(sidecars.load_ocr(&sha), Ok(Some(_))) {
+                    skipped_shas.insert(sha);
+                    continue;
+                }
+                if limit > 0 && out.len() >= limit {
+                    continue;
+                }
+                let idx = out.len();
+                index_by_sha.insert(sha.clone(), idx);
+                out.push(PendingOcrImage {
+                    media_ref: rel,
+                    abs_path: abs.to_string_lossy().to_string(),
+                    media_sha256: sha,
+                    note_ids: vec![note.id.clone()],
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn ocr_library_summary(&self) -> Result<OcrLibrarySummary, AppError> {
+        let metadata = self.ensure_storage_and_load_metadata()?;
+        let sidecars = self.sidecar_store();
+        let mut unique_shas = HashSet::new();
+        let mut completed_images = 0usize;
+        let mut legacy_engine_images = 0usize;
+
+        for note in metadata.notes.iter().filter(|n| n.deleted_at.is_none()) {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut refs = BTreeSet::new();
+            collect_referenced_media_into(&content, &mut refs);
+            for rel in refs {
+                let Ok(Some((_, sha))) = self.resolve_image_ref_with_sha256(&rel) else {
+                    continue;
+                };
+                if unique_shas.insert(sha.clone()) {
+                    if let Ok(Some(sidecar)) = sidecars.load_ocr(&sha) {
+                        completed_images += 1;
+                        if sidecar.engine != crate::ocr_pipeline::RAPID_OCR_ENGINE_ID {
+                            legacy_engine_images += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let total_images = unique_shas.len();
+        Ok(OcrLibrarySummary {
+            total_images,
+            completed_images,
+            pending_images: total_images.saturating_sub(completed_images),
+            legacy_engine_images,
+        })
+    }
+
+    pub fn list_legacy_ocr_images(
+        &self,
+        target_engine: &str,
+        limit: usize,
+    ) -> Result<Vec<PendingOcrImage>, AppError> {
+        let metadata = self.ensure_storage_and_load_metadata()?;
+        let mut active_notes: Vec<&NoteMetadata> = metadata
+            .notes
+            .iter()
+            .filter(|n| n.deleted_at.is_none())
+            .collect();
+        active_notes.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+
+        let sidecars = self.sidecar_store();
+        let mut out: Vec<PendingOcrImage> = Vec::new();
+        let mut index_by_sha: HashMap<String, usize> = HashMap::new();
+        let mut skipped_shas: HashSet<String> = HashSet::new();
+
+        for note in active_notes {
+            let path = self.note_path_in_category(&note.file_name, &note.category);
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(content) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let mut refs = BTreeSet::new();
+            collect_referenced_media_into(&content, &mut refs);
+            for rel in refs {
+                let Ok(Some((abs, sha))) = self.resolve_image_ref_with_sha256(&rel) else {
+                    continue;
+                };
+                if skipped_shas.contains(&sha) {
+                    continue;
+                }
+                if let Some(&idx) = index_by_sha.get(&sha) {
+                    if !out[idx].note_ids.contains(&note.id) {
+                        out[idx].note_ids.push(note.id.clone());
+                    }
+                    continue;
+                }
+                let Ok(Some(existing)) = sidecars.load_ocr(&sha) else {
+                    skipped_shas.insert(sha);
+                    continue;
+                };
+                if existing.engine == target_engine {
+                    skipped_shas.insert(sha);
+                    continue;
+                }
+                if limit > 0 && out.len() >= limit {
+                    continue;
+                }
+                let idx = out.len();
+                index_by_sha.insert(sha.clone(), idx);
+                out.push(PendingOcrImage {
+                    media_ref: rel,
+                    abs_path: abs.to_string_lossy().to_string(),
+                    media_sha256: sha,
+                    note_ids: vec![note.id.clone()],
+                });
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn clean_orphan_ocr_sidecars(&self) -> Result<usize, AppError> {
+        let hashes = self.collect_referenced_image_hashes(&[])?;
+        let removed = self
+            .sidecar_store()
+            .clean_orphan_ocr_sidecars(&hashes)
+            .map_err(|e| AppError::new(e.code, e.message))?;
+        if removed > 0 {
+            mark_dirty_all(&self.data_dir);
+        }
+        Ok(removed)
+    }
+
+    pub fn create_note_snapshot(
+        &self,
+        id: &str,
+        source: &str,
+        actor: &str,
+    ) -> Result<NoteSnapshotMeta, AppError> {
+        let note = self.read_note(id)?;
+        self.snapshot_store().create_snapshot(&note, source, actor)
+    }
+
+    pub fn list_note_snapshots(&self, id: &str) -> Result<Vec<NoteSnapshotMeta>, AppError> {
+        self.snapshot_store().list_snapshots(id)
+    }
+
+    pub fn get_note_snapshot(&self, id: &str, snapshot_id: &str) -> Result<NoteSnapshot, AppError> {
+        self.snapshot_store().get_snapshot(id, snapshot_id)
+    }
+
+    /// 回滚至指定本地快照：先同步保存当前状态的 `"pre_restore"` 快照，再恢复标题/正文/分类/类型与标签；
+    /// 绝不降低笔记当前的 `privacy` 防护等级。返回 `(恢复后的笔记, 预备快照元数据)`。
+    pub fn restore_note_snapshot_with_backup(
+        &self,
+        id: &str,
+        snapshot_id: &str,
+        actor: &str,
+    ) -> Result<(Note, NoteSnapshotMeta), AppError> {
+        let current = self.read_note(id)?;
+        let snap = self.snapshot_store().get_snapshot(id, snapshot_id)?;
+        let backup = self
+            .snapshot_store()
+            .create_snapshot(&current, "pre_restore", actor)?;
+        self.update_note(
+            id,
+            SaveNoteRequest {
+                title: snap.title,
+                content: snap.content,
+                category: snap.category,
+                kind: snap.kind,
+            },
+        )?;
+        self.set_tags(id, snap.tags)?;
+        let restored = self.read_note(id)?;
+        Ok((restored, backup))
+    }
+
+    /// 回滚至指定本地快照：先同步保存当前状态的 `"pre_restore"` 快照，再恢复标题/正文/分类/类型与标签；
+    /// 绝不降低笔记当前的 `privacy` 防护等级。
+    pub fn restore_note_snapshot(
+        &self,
+        id: &str,
+        snapshot_id: &str,
+        actor: &str,
+    ) -> Result<Note, AppError> {
+        self.restore_note_snapshot_with_backup(id, snapshot_id, actor)
+            .map(|(note, _)| note)
+    }
+
+    /// 查找单篇笔记原始元数据（含软删、暗匣、防窥，供底层策略阀门精确裁决）。
+    pub fn find_note_metadata(&self, id: &str) -> Result<Option<NoteMetadata>, AppError> {
+        let metadata = self.ensure_storage_and_load_metadata()?;
+        Ok(metadata.notes.into_iter().find(|n| n.id == id))
+    }
+
+    /// 返回全部笔记原始元数据（含软删、暗匣、防窥，仅供底层策略层聚合过滤）。
+    pub fn list_all_metadata_raw(&self) -> Result<Vec<NoteMetadata>, AppError> {
+        let metadata = self.ensure_storage_and_load_metadata()?;
+        Ok(metadata.notes)
     }
 
     pub fn import_markdown_file(&self, path: &Path, category: &str) -> Result<Note, AppError> {
@@ -3238,6 +3602,7 @@ impl NoteStore {
             surface_height: None,
             toggle_visibility_shortcut: default_toggle_visibility_shortcut(),
             open_at_cursor: default_open_at_cursor(),
+            auto_ocr_enabled: default_true(),
             notes_dir: None,
             last_known_base_dir: None,
         }
@@ -3360,7 +3725,7 @@ impl NoteStore {
         self.ensure_storage_and_load_metadata().map(|_| ())
     }
 
-    fn ensure_storage_and_load_metadata(&self) -> Result<MetadataFile, AppError> {
+    pub(crate) fn ensure_storage_and_load_metadata(&self) -> Result<MetadataFile, AppError> {
         self.ensure_data_dir()?;
         let _config = self.load_config()?;
         let notes_dir = self.notes_dir();
@@ -3385,7 +3750,7 @@ impl NoteStore {
         self.data_dir.join("notes")
     }
 
-    fn note_path_in_category(&self, file_name: &str, category: &str) -> PathBuf {
+    pub(crate) fn note_path_in_category(&self, file_name: &str, category: &str) -> PathBuf {
         let notes_dir = self.notes_dir();
         if category.is_empty() {
             notes_dir.join(file_name)
@@ -3509,6 +3874,10 @@ impl NoteStore {
     }
 
     pub(crate) fn save_metadata(&self, metadata: &MetadataFile) -> Result<(), AppError> {
+        self.save_metadata_inner(metadata)
+    }
+
+    fn save_metadata_inner(&self, metadata: &MetadataFile) -> Result<(), AppError> {
         self.ensure_data_dir()?;
         let path = self.metadata_path();
         write_json_atomic(&path, metadata)?;
@@ -3518,6 +3887,7 @@ impl NoteStore {
         } else {
             invalidate_metadata_cache(&path);
         }
+        mark_dirty_all(&self.data_dir);
         Ok(())
     }
 
@@ -3805,7 +4175,7 @@ fn shortcuts_equal(left: &str, right: &str) -> bool {
     normalize(left) == normalize(right)
 }
 
-fn strip_utf8_bom(text: &str) -> &str {
+pub(crate) fn strip_utf8_bom(text: &str) -> &str {
     text.trim_start_matches('\u{feff}')
 }
 
@@ -3855,7 +4225,7 @@ fn preview(content: &str) -> String {
 /// 同步侧生成标题/摘要用的纯文本：剥离 HTML 标签与 Markdown 图片语法。
 /// 旧笔记正文常是 HTML 与 Markdown 混排，直接截取会把 `<p><br></p>`、
 /// `![](images/_shared/xxx.png)` 当成标题显示在列表里。
-fn sync_plain_text(content: &str) -> String {
+pub(crate) fn sync_plain_text(content: &str) -> String {
     let mut out = String::with_capacity(content.len());
     let mut chars = content.chars().peekable();
     let mut in_html_tag = false;
@@ -3927,7 +4297,7 @@ fn is_hex_color_like(tag: &str) -> bool {
     matches!(tag.len(), 3 | 4 | 6 | 8) && tag.chars().all(|c| c.is_ascii_hexdigit())
 }
 
-fn sanitize_single_tag(raw: &str) -> Option<String> {
+pub(crate) fn sanitize_single_tag(raw: &str) -> Option<String> {
     let trimmed = raw
         .trim()
         .trim_start_matches(['#', '＃'])
@@ -4264,7 +4634,7 @@ fn percent_decode_utf8(input: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-fn collect_referenced_media_into(content: &str, out: &mut BTreeSet<String>) {
+pub(crate) fn collect_referenced_media_into(content: &str, out: &mut BTreeSet<String>) {
     const PREFIXES: &[&str] = &["images/", "attachments/", "audio/"];
     if !PREFIXES.iter().any(|p| content.contains(p)) {
         return;
@@ -4707,58 +5077,6 @@ fn extract_has_audio(content: &str) -> bool {
     contains_ascii_ignore_case(bytes, b"<audio") || contains_ascii_ignore_case(bytes, b"audio/")
 }
 
-/// 统一规范化检索文本：转小写、全角空格转半角、去除零宽字符，避免中文/粘贴文本隐形字符阻断匹配。
-fn normalize_search_text(input: &str) -> String {
-    input
-        .chars()
-        .filter(|&c| !matches!(c, '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}'))
-        .map(|c| if c == '\u{3000}' { ' ' } else { c })
-        .collect::<String>()
-        .to_lowercase()
-}
-
-/// 从纯文本正文中截取围绕首个命中关键词的上下文片段（约 72 字），方便搜索结果一眼看到命中处。
-fn extract_search_snippet(plain_body: &str, terms: &[&str]) -> Option<String> {
-    if plain_body.is_empty() || terms.is_empty() {
-        return None;
-    }
-    let body_chars: Vec<char> = plain_body.chars().collect();
-    let lower_chars: Vec<char> = body_chars
-        .iter()
-        .map(|c| c.to_lowercase().next().unwrap_or(*c))
-        .collect();
-
-    let mut best_pos: Option<usize> = None;
-    for term in terms {
-        let term_chars: Vec<char> = term.chars().collect();
-        if term_chars.is_empty() || term_chars.len() > lower_chars.len() {
-            continue;
-        }
-        if let Some(pos) = lower_chars
-            .windows(term_chars.len())
-            .position(|window| window == term_chars.as_slice())
-        {
-            best_pos = Some(match best_pos {
-                Some(prev) => prev.min(pos),
-                None => pos,
-            });
-        }
-    }
-
-    let hit_pos = best_pos?;
-    let start = hit_pos.saturating_sub(22);
-    let end = (start + 74).min(body_chars.len());
-    let mut snippet = String::new();
-    if start > 0 {
-        snippet.push('…');
-    }
-    snippet.extend(body_chars[start..end].iter());
-    if end < body_chars.len() {
-        snippet.push('…');
-    }
-    Some(snippet)
-}
-
 fn id_from_file_name(file_name: &str) -> Option<String> {
     let stem = file_name.strip_suffix(".md")?;
     Some(
@@ -4934,6 +5252,29 @@ fn default_toggle_visibility_shortcut() -> String {
 
 fn default_open_at_cursor() -> bool {
     true
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingOcrImage {
+    pub media_ref: String,
+    pub abs_path: String,
+    pub media_sha256: String,
+    pub note_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrLibrarySummary {
+    pub total_images: usize,
+    pub completed_images: usize,
+    pub pending_images: usize,
+    #[serde(default)]
+    pub legacy_engine_images: usize,
 }
 
 fn default_locale() -> String {
@@ -5568,6 +5909,7 @@ mod tests {
             notes_dir: None,
             last_known_base_dir: None,
             open_at_cursor: true,
+            auto_ocr_enabled: true,
         };
 
         store.save_config(saved.clone()).expect("save config");
@@ -7485,5 +7827,366 @@ mod tests {
         assert!(saved.monet_tint_paper);
         let reloaded = store_light.load_config().expect("reload custom accent");
         assert_eq!(reloaded, saved);
+    }
+
+    #[test]
+    fn search_v2_supports_cjk_structured_filters_ocr_privacy_and_rebuild() {
+        let store = test_store("search-v2-full");
+
+        // 1. 公开笔记：含标题、正文、OCR 图片、待办与多级印签
+        let pub_note = store
+            .create_note(SaveNoteRequest {
+                title: "季度复盘".into(),
+                content: "今天定位了 bug-12.7.1 渲染问题\n- [ ] 补写回归用例\n![](images/placeholder/demo.png)"
+                    .into(),
+                category: "工作/前端".into(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let img_rel = store
+            .save_image(&pub_note.id, b"fake-png-bytes-for-ocr", "png")
+            .unwrap();
+        let pub_note = store
+            .update_note(
+                &pub_note.id,
+                SaveNoteRequest {
+                    title: "季度复盘".into(),
+                    content: format!(
+                        "今天定位了 bug-12.7.1 渲染问题\n- [ ] 补写回归用例\n![]({img_rel})"
+                    ),
+                    category: "工作/前端".into(),
+                    kind: "markdown".into(),
+                },
+            )
+            .unwrap();
+        store
+            .set_tags(&pub_note.id, vec!["交易/早盘".into(), "待办".into()])
+            .unwrap();
+
+        let img_abs = store.resolve_existing_media_path(&img_rel).unwrap();
+        let (img_sha, _) = sha256_file_cached(&img_abs).unwrap();
+        store
+            .save_ocr_sidecar(&OcrSidecarV1 {
+                schema_version: 1,
+                kind: "ocr".into(),
+                media_sha256: img_sha.clone(),
+                status: "ok".into(),
+                engine: "winrt-ocr".into(),
+                language: "zh-Hans".into(),
+                updated_at_ms: 1_765_540_000_000,
+                device_id: "dev-pc".into(),
+                text: "发票报销验证码 X9981".into(),
+                lines: vec![],
+            })
+            .unwrap();
+
+        // 同名不同前缀分类："工作室" 不应被 cat:工作 误命中
+        let other_cat = store
+            .create_note(SaveNoteRequest {
+                title: "渲染草稿".into(),
+                content: "渲染细节".into(),
+                category: "工作室".into(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+
+        // 2. 防窥笔记（masked）：仅标题/分类/印签可搜，正文与图片 OCR 绝不泄露也不落盘进索引缓存
+        let masked_note = store
+            .create_note(SaveNoteRequest {
+                title: "银行卡备忘".into(),
+                content: "防窥绝密口令 SECRET_ALPHA_999".into(),
+                category: "生活".into(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let masked_img = store
+            .save_image(&masked_note.id, b"masked-secret-image-bytes", "png")
+            .unwrap();
+        let masked_abs = store.resolve_existing_media_path(&masked_img).unwrap();
+        let (masked_sha, _) = sha256_file_cached(&masked_abs).unwrap();
+        store
+            .update_note(
+                &masked_note.id,
+                SaveNoteRequest {
+                    title: "银行卡备忘".into(),
+                    content: format!("防窥绝密口令 SECRET_ALPHA_999\n![]({masked_img})"),
+                    category: "生活".into(),
+                    kind: "markdown".into(),
+                },
+            )
+            .unwrap();
+        store
+            .save_ocr_sidecar(&OcrSidecarV1 {
+                schema_version: 1,
+                kind: "ocr".into(),
+                media_sha256: masked_sha.clone(),
+                status: "ok".into(),
+                engine: "winrt-ocr".into(),
+                language: "zh-Hans".into(),
+                updated_at_ms: 1_765_540_000_000,
+                device_id: "dev-pc".into(),
+                text: "MASKED_OCR_TOKEN_777".into(),
+                lines: vec![],
+            })
+            .unwrap();
+        store.set_privacy(&masked_note.id, "masked").unwrap();
+
+        // 3. 暗匣笔记（vault）：Public 彻底隐身，仅 VaultOnly 可搜
+        let vault_note = store
+            .create_note(SaveNoteRequest {
+                title: "暗匣密钥".into(),
+                content: "VAULT_SECRET_TOKEN_XYZ".into(),
+                category: "".into(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        store.set_privacy(&vault_note.id, "vault").unwrap();
+
+        // A. CJK 单字 / 双字 / 英文编号命中 & 标题权重优先
+        let hits_single = store
+            .search_notes_parsed("复", SearchScope::Public)
+            .unwrap();
+        assert_eq!(hits_single.len(), 1);
+        assert_eq!(hits_single[0].id, pub_note.id);
+        assert!(hits_single[0]
+            .matched_sources
+            .contains(&crate::search::MatchSource::Title));
+
+        let hits_bug = store
+            .search_notes_parsed("bug-12.7.1", SearchScope::Public)
+            .unwrap();
+        assert_eq!(hits_bug.len(), 1);
+
+        // B. 结构化筛选：父印签匹配、分类段级边界、has:ocr、has:todo
+        let hits_cat = store
+            .search_notes_parsed("渲染 cat:工作 has:todo #交易", SearchScope::Public)
+            .unwrap();
+        assert_eq!(hits_cat.len(), 1);
+        assert_eq!(hits_cat[0].id, pub_note.id);
+        assert_ne!(hits_cat[0].id, other_cat.id);
+
+        // C. OCR 文本合并检索（命中 MatchSource::Ocr 与图片路径）
+        let hits_ocr = store
+            .search_notes_parsed("X9981 has:ocr", SearchScope::Public)
+            .unwrap();
+        assert_eq!(hits_ocr.len(), 1);
+        assert_eq!(hits_ocr[0].id, pub_note.id);
+        assert!(hits_ocr[0]
+            .matched_sources
+            .contains(&crate::search::MatchSource::Ocr));
+        assert_eq!(
+            hits_ocr[0].matched_media_path.as_deref(),
+            Some(img_rel.as_str())
+        );
+
+        // D. 隐私隔离：Public 搜不到 vault，且搜不到 masked 正文与 masked OCR；
+        //    搜 masked 标题返回「私密内容已隐藏」，且磁盘索引文件绝不含防窥正文/OCR
+        assert!(store
+            .search_notes_parsed("VAULT_SECRET_TOKEN_XYZ", SearchScope::Public)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .search_notes_parsed("SECRET_ALPHA_999", SearchScope::Public)
+            .unwrap()
+            .is_empty());
+        assert!(store
+            .search_notes_parsed("MASKED_OCR_TOKEN_777", SearchScope::Public)
+            .unwrap()
+            .is_empty());
+
+        let masked_title_hits = store
+            .search_notes_parsed("银行卡", SearchScope::Public)
+            .unwrap();
+        assert_eq!(masked_title_hits.len(), 1);
+        assert_eq!(masked_title_hits[0].snippet, "私密内容已隐藏");
+
+        let vault_hits = store
+            .search_notes_parsed("VAULT_SECRET_TOKEN_XYZ", SearchScope::VaultOnly)
+            .unwrap();
+        assert_eq!(vault_hits.len(), 1);
+        assert_eq!(vault_hits[0].id, vault_note.id);
+
+        let cache_path = store.data_dir().join("cache").join("search_index_v1.json");
+        let cache_raw = fs::read_to_string(&cache_path).unwrap();
+        assert!(!cache_raw.contains("SECRET_ALPHA_999"));
+        assert!(!cache_raw.contains("MASKED_OCR_TOKEN_777"));
+
+        // E. 索引损坏自愈：破坏磁盘缓存 + 清除内存脏状态后应静默重建
+        fs::write(&cache_path, "{corrupt-json").unwrap();
+        crate::search::mark_dirty_all(store.data_dir());
+        assert_eq!(
+            store
+                .search_notes_parsed("X9981", SearchScope::Public)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // F. 同毫秒立即修改后再搜不陈旧
+        store
+            .update_note(
+                &pub_note.id,
+                SaveNoteRequest {
+                    title: "季度复盘".into(),
+                    content: format!("已更新为 INSTANT_FRESH_WORD\n![]({img_rel})"),
+                    category: "工作/前端".into(),
+                    kind: "markdown".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            store
+                .search_notes_parsed("INSTANT_FRESH_WORD", SearchScope::Public)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        // G. sync_list_media 绝不放行 attachments/ocr/
+        let synced_media = store.sync_list_media().unwrap();
+        assert!(synced_media.iter().all(|m| !m.path.contains("ocr/")));
+        assert!(store
+            .safe_media_path(&format!("attachments/ocr/{img_sha}.json"))
+            .is_err());
+
+        // H. 快照创建、pre_restore 二次保护、保留 vault 隐私 & 彻底删除连带清快照
+        let snap_meta = store
+            .create_note_snapshot(&vault_note.id, "mcp_append", "mcp:test")
+            .unwrap();
+        store
+            .update_note(
+                &vault_note.id,
+                SaveNoteRequest {
+                    title: "暗匣密钥".into(),
+                    content: "被误改后的内容".into(),
+                    category: "".into(),
+                    kind: "markdown".into(),
+                },
+            )
+            .unwrap();
+        let restored = store
+            .restore_note_snapshot(&vault_note.id, &snap_meta.snapshot_id, "user")
+            .unwrap();
+        assert_eq!(restored.content, "VAULT_SECRET_TOKEN_XYZ");
+        assert_eq!(restored.privacy, "vault", "恢复快照绝不可降级当前隐私级别");
+        assert_eq!(store.list_note_snapshots(&vault_note.id).unwrap().len(), 2);
+
+        store.delete_note(&vault_note.id).unwrap();
+        assert!(store
+            .list_note_snapshots(&vault_note.id)
+            .unwrap()
+            .is_empty());
+
+        // I. clean_all_unused_images 连带清理孤儿 OCR JSON 并保留活跃 OCR
+        let orphan_sha = sha256_hex(b"orphan-image-no-longer-referenced");
+        store
+            .save_ocr_sidecar(&OcrSidecarV1 {
+                schema_version: 1,
+                kind: "ocr".into(),
+                media_sha256: orphan_sha.clone(),
+                status: "ok".into(),
+                engine: "winrt-ocr".into(),
+                language: "zh-Hans".into(),
+                updated_at_ms: 1_765_540_000_000,
+                device_id: "dev-pc".into(),
+                text: "已删除图片的文字".into(),
+                lines: vec![],
+            })
+            .unwrap();
+        store.clean_all_unused_images().unwrap();
+        assert!(store.load_ocr_sidecar(&orphan_sha).unwrap().is_none());
+        assert!(store.load_ocr_sidecar(&img_sha).unwrap().is_some());
+
+        // J. AppConfig 向后兼容缺省 auto_ocr_enabled = true；待识字队列去重且跳过 ok/empty
+        let legacy_cfg: AppConfig = serde_json::from_str(
+            r#"{
+                "globalShortcut": "Ctrl+Space",
+                "closeToTray": true,
+                "autostart": false,
+                "defaultViewMode": "split"
+            }"#,
+        )
+        .unwrap();
+        assert!(legacy_cfg.auto_ocr_enabled);
+
+        let img_b_ref = store.save_attachment(b"png-bytes-b", "png").unwrap();
+        let img_c_ref = store.save_attachment(b"png-bytes-c", "png").unwrap();
+        let img_b_sha = sha256_hex(b"png-bytes-b");
+        let img_c_sha = sha256_hex(b"png-bytes-c");
+        let note_dup_a = store
+            .create_note(SaveNoteRequest {
+                title: "重复图A".into(),
+                content: format!("![]({img_b_ref})\n![]({img_c_ref})"),
+                category: "".into(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let note_dup_b = store
+            .create_note(SaveNoteRequest {
+                title: "重复图B".into(),
+                content: format!("![]({img_b_ref})"),
+                category: "".into(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        // 为 img_c 写入 status="empty" 哨兵，验证不会再次出现在 pending 队列
+        store
+            .save_ocr_sidecar(&OcrSidecarV1 {
+                schema_version: 1,
+                kind: "ocr".into(),
+                media_sha256: img_c_sha,
+                status: "empty".into(),
+                engine: "winrt-ocr".into(),
+                language: "zh-Hans".into(),
+                updated_at_ms: 1_765_540_000_001,
+                device_id: "dev-pc".into(),
+                text: String::new(),
+                lines: vec![],
+            })
+            .unwrap();
+
+        let pending = store.list_pending_ocr_images(10).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].media_sha256, img_b_sha);
+        assert!(pending[0].note_ids.contains(&note_dup_a.id));
+        assert!(pending[0].note_ids.contains(&note_dup_b.id));
+
+        let summary = store.ocr_library_summary().unwrap();
+        assert_eq!(summary.total_images, 4);
+        assert_eq!(summary.completed_images, 3);
+        assert_eq!(summary.pending_images, 1);
+        assert_eq!(summary.legacy_engine_images, 3);
+
+        let legacy = store
+            .list_legacy_ocr_images(crate::ocr_pipeline::RAPID_OCR_ENGINE_ID, 10)
+            .unwrap();
+        assert_eq!(legacy.len(), 3);
+
+        // 限制 limit=1 仅返回 1 项且保持有序
+        assert_eq!(store.list_pending_ocr_images(1).unwrap().len(), 1);
+
+        // SearchNotesV2Request 端到端校验 + masked 笔记绝不命中 MatchSource::Ocr
+        let v2_req = crate::search::SearchNotesV2Request {
+            query: "X9981".into(),
+            has_ocr: Some(true),
+            limit: Some(5),
+            ..Default::default()
+        };
+        let v2_hits = store.search_notes_v2(&v2_req.into_search_query()).unwrap();
+        assert_eq!(v2_hits.len(), 1);
+        assert_eq!(v2_hits[0].id, pub_note.id);
+        assert!(v2_hits[0]
+            .matched_sources
+            .contains(&crate::search::MatchSource::Ocr));
+        assert!(store
+            .search_notes_v2(
+                &crate::search::SearchNotesV2Request {
+                    query: "MASKED_OCR_TOKEN_777".into(),
+                    ..Default::default()
+                }
+                .into_search_query()
+            )
+            .unwrap()
+            .is_empty());
     }
 }

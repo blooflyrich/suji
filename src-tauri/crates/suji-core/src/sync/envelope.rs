@@ -6,6 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::data::model::{AttachmentMeta, NoteSyncMeta, SyncState};
+use crate::data::sidecars::SidecarSyncMeta;
 use crate::sync::error::SyncError;
 
 /// 单帧最大 32MB（容纳较大图片附件；超过则拒绝，避免内存攻击）。
@@ -46,9 +47,9 @@ pub struct NotePayload {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Envelope {
-    /// 握手：声明本机设备 ID、人类可读设备名称与附件能力。
+    /// 握手：声明本机设备 ID、人类可读设备名称、附件与 Sidecar 能力。
     ///
-    /// `attachments` / `device_name` 均带 `#[serde(default)]`：旧端没有这些字段时
+    /// `attachments` / `device_name` / `sidecars` 均带 `#[serde(default)]`：旧端没有这些字段时
     /// 静默回退默认值，新旧版本混用握手完全兼容。
     Hello {
         device_id: String,
@@ -56,6 +57,10 @@ pub enum Envelope {
         attachments: bool,
         #[serde(default)]
         device_name: String,
+        /// v5.0 能力位：声明支持 OCR 等 Sidecar 的 LWW 同步。
+        /// 带 `#[serde(default)]`：v4.0.x 旧端缺此字段时自动解析为 `false`，零中断降级。
+        #[serde(default)]
+        sidecars: bool,
     },
     /// 交换状态表（不透明 JSON 字符串，由数据层解释）。
     StateExchange { state_json: String },
@@ -71,10 +76,28 @@ pub enum Envelope {
     AttachmentRequest { paths: Vec<String> },
     /// 附件字节帧。`remaining` 表示本帧之后还有几帧，0 表示这个方向传输结束；
     /// 即使一个文件都不需要，也必须发一个空帧保持双端收发顺序确定。
-    AttachmentData { items: Vec<AttachmentWire>, remaining: u32 },
+    AttachmentData {
+        items: Vec<AttachmentWire>,
+        remaining: u32,
+    },
+    /// v5.0 Sidecar 清单交换：双端各发一次，列出本机活跃/回收站引用图片对应的 OCR Sidecar 元数据。
+    /// 仅当双端 `Hello.sidecars == true` 时在 `AttachmentData` 之后、`Verify` 之前发送；
+    /// 不入 `SyncState`，绝不影响 `state_fingerprint()`。
+    SidecarCatalog { items: Vec<SidecarSyncMeta> },
+    /// 请求对端发送本机缺失或远端四元组 LWW 胜出的 Sidecar（按 `rel_path` 如 `ocr/<sha256>.json`）。
+    SidecarRequest { paths: Vec<String> },
+    /// Sidecar 字节帧。`remaining` 表示本帧之后还有几帧，0 表示本方向结束；
+    /// 即使无需传输，也必须发一个空帧维持双端收发顺序确定。单文件上限 512 KB。
+    SidecarData {
+        items: Vec<SidecarWire>,
+        remaining: u32,
+    },
     /// 写保护二次确认：附本轮开始时的对端状态指纹。
     /// 对端若发现自身状态指纹已变，必须回 Abort。
-    Verify { round_id: String, expected_remote_fingerprint: u64 },
+    Verify {
+        round_id: String,
+        expected_remote_fingerprint: u64,
+    },
     /// 写保护确认通过，附对端此刻的状态指纹与状态表，供发起方二次复核。
     VerifyAck {
         round_id: String,
@@ -106,6 +129,35 @@ impl AttachmentWire {
             hash: self.hash.clone(),
             size: self.size,
             ext: self.ext.clone(),
+        }
+    }
+}
+
+/// 单个 Sidecar 在线上的形态：LWW 元数据 + base64 JSON 字节。
+/// 接收端用 `file_hash` / `size`、路径白名单及四元组 LWW 校验后才允许落盘。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SidecarWire {
+    pub rel_path: String,
+    pub file_hash: String,
+    pub size: u64,
+    pub status: String,
+    pub schema_version: u32,
+    pub updated_at_ms: i64,
+    pub device_id: String,
+    pub bytes_b64: String,
+}
+
+impl SidecarWire {
+    pub fn meta(&self) -> SidecarSyncMeta {
+        SidecarSyncMeta {
+            rel_path: self.rel_path.clone(),
+            file_hash: self.file_hash.clone(),
+            size: self.size,
+            status: self.status.clone(),
+            schema_version: self.schema_version,
+            updated_at_ms: self.updated_at_ms,
+            device_id: self.device_id.clone(),
         }
     }
 }
@@ -145,7 +197,10 @@ pub fn decode(frame: &[u8]) -> Result<Envelope, SyncError> {
     }
     let len = u32::from_be_bytes([frame[0], frame[1], frame[2], frame[3]]) as usize;
     if len > MAX_FRAME_BYTES {
-        return Err(SyncError::new("frame_too_large", "帧声明长度超过 32MB 上限"));
+        return Err(SyncError::new(
+            "frame_too_large",
+            "帧声明长度超过 32MB 上限",
+        ));
     }
     if frame.len() != 4 + len {
         return Err(SyncError::new("frame", "帧长度与实际载荷不符"));
@@ -225,11 +280,81 @@ mod tests {
             },
             base_content: Some("旧正文".into()),
         };
-        let env = Envelope::Notes { notes: vec![payload.clone()] };
+        let env = Envelope::Notes {
+            notes: vec![payload.clone()],
+        };
         let decoded = decode(&encode(&env).unwrap()).unwrap();
         match decoded {
             Envelope::Notes { notes } => assert_eq!(notes[0], payload),
             other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn old_v4_hello_without_sidecars_defaults_to_false() {
+        let json =
+            r#"{"kind":"hello","device_id":"dev-v4","attachments":true,"device_name":"OldPC"}"#;
+        let env: Envelope = serde_json::from_str(json).unwrap();
+        match env {
+            Envelope::Hello {
+                device_id,
+                attachments,
+                device_name,
+                sidecars,
+            } => {
+                assert_eq!(device_id, "dev-v4");
+                assert!(attachments);
+                assert_eq!(device_name, "OldPC");
+                assert!(!sidecars, "v4.0.x 旧端缺 sidecars 字段时必须解析为 false");
+            }
+            other => panic!("解析出了错误的信封: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sidecar_envelopes_encode_decode_round_trip() {
+        let meta = SidecarSyncMeta {
+            rel_path: "ocr/0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef.json"
+                .into(),
+            file_hash: "f".repeat(64),
+            size: 42,
+            status: "ok".into(),
+            schema_version: 1,
+            updated_at_ms: 1_765_540_000_000,
+            device_id: "dev-pc".into(),
+        };
+        let wire = SidecarWire {
+            rel_path: meta.rel_path.clone(),
+            file_hash: meta.file_hash.clone(),
+            size: meta.size,
+            status: meta.status.clone(),
+            schema_version: meta.schema_version,
+            updated_at_ms: meta.updated_at_ms,
+            device_id: meta.device_id.clone(),
+            bytes_b64: "e30=".into(),
+        };
+        assert_eq!(wire.meta(), meta);
+
+        for env in [
+            Envelope::Hello {
+                device_id: "dev-a".into(),
+                attachments: true,
+                device_name: "PC".into(),
+                sidecars: true,
+            },
+            Envelope::SidecarCatalog {
+                items: vec![meta.clone()],
+            },
+            Envelope::SidecarRequest {
+                paths: vec![meta.rel_path.clone()],
+            },
+            Envelope::SidecarData {
+                items: vec![wire],
+                remaining: 0,
+            },
+        ] {
+            let decoded = decode(&encode(&env).unwrap()).unwrap();
+            assert_eq!(decoded, env);
         }
     }
 }

@@ -5,7 +5,11 @@ import type {
   NoteMetadata,
   NotePrivacy,
   NoteSearchHit,
+  NoteSearchHitV2,
+  OcrBackfillStatus,
+  OcrSidecarV1,
   SaveNoteRequest,
+  SearchNotesV2Request,
   TagMutationResult,
 } from "./types";
 
@@ -22,11 +26,21 @@ const LOCALIZED_ERROR_CODES = new Set([
   "categoryNameEmpty",
   "categoryNameInvalidChars",
   "categoryNotFound",
+  "corruptSnapshot",
   "desktopConfig",
   "duplicateShortcut",
+  "invalidMcpCategory",
+  "invalidMcpPort",
+  "mcpBindFailed",
+  "mcpNotInitialized",
+  "missingMcpToken",
   "noPool",
   "noteNotFound",
+  "ocrLanguagePackMissing",
+  "ocrModelMissing",
+  "snapshotNotFound",
   "unsupportedFile",
+  "unsupportedPlatform",
   "unsupportedShortcut",
 ]);
 
@@ -77,6 +91,30 @@ export function restoreNotesBatch(ids: string[]): Promise<number> {
 
 export function searchNotes(query: string): Promise<NoteSearchHit[]> {
   return invoke("notes_search", { query });
+}
+
+export function searchNotesV2(request: SearchNotesV2Request): Promise<NoteSearchHitV2[]> {
+  return invoke("notes_search_v2", { request });
+}
+
+export function ocrGetForImage(mediaRef: string): Promise<OcrSidecarV1 | null> {
+  return invoke("ocr_get_for_image", { mediaRef });
+}
+
+export function ocrRunForImage(mediaRef: string, force = false): Promise<OcrSidecarV1> {
+  return invoke("ocr_run_for_image", { mediaRef, force });
+}
+
+export function ocrRunForNote(noteId: string, force = false): Promise<OcrSidecarV1[]> {
+  return invoke("ocr_run_for_note", { noteId, force });
+}
+
+export function ocrBackfillStatus(): Promise<OcrBackfillStatus> {
+  return invoke("ocr_backfill_status");
+}
+
+export function ocrReprocessLegacy(): Promise<OcrBackfillStatus> {
+  return invoke("ocr_reprocess_legacy");
 }
 
 export function moveNoteCategory(id: string, category: string): Promise<NoteMetadata> {
@@ -230,6 +268,46 @@ function getLocalizedAppErrorMessage(
       });
     case "noteNotFound":
       return translate("errors.noteNotFound", { defaultValue: "找不到该笔记" });
+    case "ocrLanguagePackMissing":
+      return translate("errors.ocrLanguagePackMissing", {
+        defaultValue: "系统未安装简体中文 OCR 语言包",
+      });
+    case "ocrModelMissing":
+      return translate("errors.ocrModelMissing", {
+        defaultValue: "未找到本地 RapidOCR PP-OCRv5 模型文件",
+      });
+    case "invalidMcpPort":
+      return translate("errors.invalidMcpPort", {
+        defaultValue: "MCP 监听端口须为 1024–65535 之间的整数",
+      });
+    case "invalidMcpCategory":
+      return translate("errors.invalidMcpCategory", {
+        defaultValue: "默认写入分类路径格式无效",
+      });
+    case "missingMcpToken":
+      return translate("errors.missingMcpToken", {
+        defaultValue: "开启本地 MCP 服务前需要先生成访问令牌",
+      });
+    case "mcpBindFailed":
+      return translate("errors.mcpBindFailed", {
+        defaultValue: "无法在 127.0.0.1 绑定本地 MCP 端口，请更换端口后重试",
+      });
+    case "mcpNotInitialized":
+      return translate("errors.mcpNotInitialized", {
+        defaultValue: "本地 MCP 服务尚未就绪",
+      });
+    case "snapshotNotFound":
+      return translate("errors.snapshotNotFound", {
+        defaultValue: "找不到该历史快照",
+      });
+    case "corruptSnapshot":
+      return translate("errors.corruptSnapshot", {
+        defaultValue: "快照文件已损坏，无法读取",
+      });
+    case "unsupportedPlatform":
+      return translate("errors.unsupportedPlatform", {
+        defaultValue: "当前平台不支持此功能",
+      });
     case "duplicateShortcut":
       return translate("errors.duplicateShortcut", {
         defaultValue: "显示/隐藏窗口快捷键不能与呼出小窗快捷键重复",

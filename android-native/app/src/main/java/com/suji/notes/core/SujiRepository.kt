@@ -276,6 +276,61 @@ class SujiRepository(private val appContext: Context) {
         decodeEnvelope(SujiBridge.nativeNotesSearch(query), ListSerializer(NoteSearchHit.serializer()))
     }
 
+    suspend fun searchNotesV2(
+        query: String,
+        scope: String = "public"
+    ): Result<List<NoteSearchHitV2>> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val reqJson = json.encodeToString(
+            SearchNotesV2Request.serializer(),
+            SearchNotesV2Request(query = query, scope = scope)
+        )
+        decodeEnvelope(
+            SujiBridge.nativeSearchNotesV2(reqJson),
+            ListSerializer(NoteSearchHitV2.serializer())
+        )
+    }
+
+    suspend fun loadOcrSidecar(mediaSha256OrRef: String): Result<OcrSidecarV1?> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val raw = SujiBridge.nativeOcrLoad(mediaSha256OrRef)
+        if (raw.isNullOrBlank()) {
+            Result.success(null)
+        } else {
+            runCatching { json.decodeFromString(OcrSidecarV1.serializer(), raw) }
+        }
+    }
+
+    suspend fun saveOcrSidecar(sidecar: OcrSidecarV1): Result<Boolean> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val payload = json.encodeToString(OcrSidecarV1.serializer(), sidecar)
+        decodeEnvelope(SujiBridge.nativeOcrSave(payload), Boolean.serializer())
+    }
+
+    suspend fun listPendingOcrImages(limit: Int = 32): Result<List<PendingOcrImage>> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(
+            SujiBridge.nativeOcrListPendingImages(limit),
+            ListSerializer(PendingOcrImage.serializer())
+        )
+    }
+
+    suspend fun ocrLibrarySummary(): Result<OcrLibrarySummary> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(SujiBridge.nativeOcrLibrarySummary(), OcrLibrarySummary.serializer())
+    }
+
+    suspend fun listLegacyOcrImages(
+        targetEngine: String = "rapidocr-ppocrv5",
+        limit: Int = 32
+    ): Result<List<PendingOcrImage>> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(
+            SujiBridge.nativeOcrListLegacyImages(targetEngine, limit),
+            ListSerializer(PendingOcrImage.serializer())
+        )
+    }
+
     suspend fun moveNoteCategory(id: String, category: String): Result<NoteMetadata> = withContext(Dispatchers.IO) {
         ensureInitialized()
         decodeEnvelope(SujiBridge.nativeNotesMoveCategory(id, category), NoteMetadata.serializer())
@@ -341,6 +396,30 @@ class SujiRepository(private val appContext: Context) {
     suspend fun exportMarkdown(id: String, destPath: String): Result<Boolean> = withContext(Dispatchers.IO) {
         ensureInitialized()
         decodeEnvelope(SujiBridge.nativeNotesExportMarkdown(id, destPath), Boolean.serializer())
+    }
+
+    suspend fun listSnapshots(noteId: String): Result<List<NoteSnapshotMeta>> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(SujiBridge.nativeSnapshotsList(noteId), ListSerializer(NoteSnapshotMeta.serializer()))
+    }
+
+    suspend fun getSnapshot(noteId: String, snapshotId: String): Result<NoteSnapshot> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        decodeEnvelope(SujiBridge.nativeSnapshotsGet(noteId, snapshotId), NoteSnapshot.serializer())
+    }
+
+    suspend fun restoreSnapshot(
+        noteId: String,
+        snapshotId: String,
+        suppressBroadcast: Boolean = true
+    ): Result<Note> = withContext(Dispatchers.IO) {
+        ensureInitialized()
+        val raw = if (suppressBroadcast) {
+            SujiBridge.withLocalNotesChangedSuppressed { SujiBridge.nativeSnapshotsRestore(noteId, snapshotId) }
+        } else {
+            SujiBridge.nativeSnapshotsRestore(noteId, snapshotId)
+        }
+        decodeEnvelope(raw, Note.serializer())
     }
 
     suspend fun listCategories(): Result<List<String>> = withContext(Dispatchers.IO) {

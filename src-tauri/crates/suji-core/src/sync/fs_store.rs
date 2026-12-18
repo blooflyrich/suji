@@ -11,7 +11,7 @@
 //! 全部是本地文件 IO，无任何网络依赖。
 
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -20,7 +20,11 @@ use std::{
 use async_trait::async_trait;
 use chrono::Utc;
 
+use crate::data::hash::sha256_hex;
 use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState, SyncState};
+use crate::data::sidecars::{
+    safe_sidecar_rel_path, OcrSidecarV1, SidecarSyncMeta, MAX_SIDECAR_BYTES, OCR_SIDECARS_SUBDIR,
+};
 use crate::data::state::{apply_local_change, SyncStateStore};
 use crate::services::notes::{MetadataFile, NoteStore};
 use crate::sync::error::SyncError;
@@ -385,6 +389,116 @@ impl SyncDataStore for FsSyncStore {
                 .map_err(|e| SyncError::new("data", e.message))
         })
         .await
+    }
+
+    async fn list_sidecars(&self) -> Result<Vec<SidecarSyncMeta>, SyncError> {
+        let note_store = self.note_store.clone();
+        run_blocking(move || {
+            note_store
+                .sidecar_store()
+                .list_ocr_sync_metas()
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
+    }
+
+    async fn referenced_sidecar_image_hashes(
+        &self,
+        extra_contents: &[String],
+    ) -> Result<Option<HashSet<String>>, SyncError> {
+        let note_store = self.note_store.clone();
+        let extra_owned = extra_contents.to_vec();
+        run_blocking(move || {
+            note_store
+                .collect_referenced_image_hashes(&extra_owned)
+                .map(Some)
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
+    }
+
+    async fn read_sidecar(&self, rel_path: &str) -> Result<Vec<u8>, SyncError> {
+        let note_store = self.note_store.clone();
+        let rel_owned = rel_path.to_string();
+        run_blocking(move || {
+            note_store
+                .sidecar_store()
+                .read_raw_sidecar(&rel_owned)
+                .map_err(|e| SyncError::new("data", e.message))
+        })
+        .await
+    }
+
+    async fn write_sidecar(&self, meta: &SidecarSyncMeta, bytes: &[u8]) -> Result<bool, SyncError> {
+        let note_store = self.note_store.clone();
+        let meta_owned = meta.clone();
+        let bytes_owned = bytes.to_vec();
+        run_blocking(move || {
+            let (subdir, hex) = safe_sidecar_rel_path(&meta_owned.rel_path)
+                .map_err(|e| SyncError::new("sidecar", e.message))?;
+            if subdir != OCR_SIDECARS_SUBDIR {
+                return Err(SyncError::new(
+                    "sidecar",
+                    format!("暂不支持同步写入 {subdir}/ Sidecar"),
+                ));
+            }
+            if bytes_owned.len() > MAX_SIDECAR_BYTES {
+                return Err(SyncError::new("sidecar", "Sidecar 字节数超过 512 KB 上限"));
+            }
+            if bytes_owned.len() as u64 != meta_owned.size
+                || sha256_hex(&bytes_owned) != meta_owned.file_hash
+            {
+                return Err(SyncError::new("sidecar", "Sidecar 字节数或哈希校验失败"));
+            }
+            let parsed: OcrSidecarV1 = serde_json::from_slice(&bytes_owned)
+                .map_err(|e| SyncError::new("sidecar", format!("Sidecar JSON 解析失败: {e}")))?;
+            if parsed.status != meta_owned.status
+                || parsed.schema_version != meta_owned.schema_version
+                || parsed.updated_at_ms != meta_owned.updated_at_ms
+                || parsed.device_id != meta_owned.device_id
+            {
+                return Err(SyncError::new(
+                    "sidecar",
+                    "Sidecar 传输头元数据与 JSON 载荷不一致",
+                ));
+            }
+
+            let sidecar_store = note_store.sidecar_store();
+            // 落盘前再检查一次磁盘现状，防止后台 OCR 在同步中途产出更优结果被旧包回退。
+            if let Ok(Some(cur)) = sidecar_store.load_ocr(hex) {
+                let path = sidecar_store
+                    .ocr_file_path(hex)
+                    .map_err(|e| SyncError::new("sidecar", e.message))?;
+                if let Ok((cur_hash, cur_size)) = crate::data::hash::sha256_file_cached(&path) {
+                    let cur_meta = SidecarSyncMeta {
+                        rel_path: meta_owned.rel_path.clone(),
+                        file_hash: cur_hash,
+                        size: cur_size,
+                        status: cur.status,
+                        schema_version: cur.schema_version,
+                        updated_at_ms: cur.updated_at_ms,
+                        device_id: cur.device_id,
+                    };
+                    if !crate::sync::engine::should_pull_sidecar(Some(&cur_meta), &meta_owned) {
+                        return Ok(false);
+                    }
+                }
+            }
+
+            let wrote = sidecar_store
+                .write_raw_sidecar(&meta_owned.rel_path, &bytes_owned)
+                .map_err(|e| SyncError::new("sidecar", e.message))?;
+            if wrote {
+                crate::search::mark_dirty_all(note_store.data_dir());
+            }
+            Ok(wrote)
+        })
+        .await
+    }
+
+    async fn notify_sidecars_updated(&self) {
+        crate::search::mark_dirty_all(self.note_store.data_dir());
+        self.notify_ui();
     }
 
     async fn note_kind(&self, doc_id: &str) -> String {
@@ -782,5 +896,178 @@ mod tests {
 
         let _ = fs::remove_dir_all(dir_a);
         let _ = fs::remove_dir_all(dir_b);
+    }
+
+    #[tokio::test]
+    async fn sidecar_sync_round_trip_validates_guards_lww_and_marks_search_dirty() {
+        use crate::data::sidecars::{OcrLineBox, OCR_SIDECAR_SCHEMA_VERSION};
+        use crate::services::notes::SaveNoteRequest;
+        use crate::sync::guard::state_fingerprint;
+
+        let dir = temp_dir("sidecar-sync");
+        let store = FsSyncStore::new(dir.clone(), dir.clone());
+        let note_store = NoteStore::new(dir.clone(), dir.clone());
+
+        let img_bytes = b"fake-invoice-image";
+        let note = note_store
+            .create_note(SaveNoteRequest {
+                title: "报销单".into(),
+                content: String::new(),
+                category: String::new(),
+                kind: "markdown".into(),
+            })
+            .unwrap();
+        let rel_img = note_store.save_image(&note.id, img_bytes, "png").unwrap();
+        let img_sha = sha256_hex(img_bytes);
+        note_store
+            .update_note(
+                &note.id,
+                SaveNoteRequest {
+                    title: "报销单".into(),
+                    content: format!("![图]({rel_img})"),
+                    category: String::new(),
+                    kind: "markdown".into(),
+                },
+            )
+            .unwrap();
+
+        // 先预热索引（此时尚无 OCR Sidecar，命中为 0）。
+        assert!(note_store.search_notes("发票金额").unwrap().is_empty());
+        let fp_before = state_fingerprint(&store.load_state().await.unwrap());
+
+        let ok_sidecar = OcrSidecarV1 {
+            schema_version: OCR_SIDECAR_SCHEMA_VERSION,
+            kind: OCR_SIDECARS_SUBDIR.into(),
+            media_sha256: img_sha.clone(),
+            status: "ok".into(),
+            engine: "winrt-ocr".into(),
+            language: "zh-Hans".into(),
+            updated_at_ms: 2_000,
+            device_id: "dev-a".into(),
+            text: "发票金额 668 元".into(),
+            lines: vec![OcrLineBox {
+                text: "发票金额 668 元".into(),
+                bbox: None,
+            }],
+        };
+        let ok_bytes = serde_json::to_vec_pretty(&ok_sidecar).unwrap();
+        let ok_meta = SidecarSyncMeta {
+            rel_path: format!("ocr/{img_sha}.json"),
+            file_hash: sha256_hex(&ok_bytes),
+            size: ok_bytes.len() as u64,
+            status: "ok".into(),
+            schema_version: 1,
+            updated_at_ms: 2_000,
+            device_id: "dev-a".into(),
+        };
+
+        // 首次写入成功、二次同内容幂等跳过。
+        assert!(store.write_sidecar(&ok_meta, &ok_bytes).await.unwrap());
+        assert!(!store.write_sidecar(&ok_meta, &ok_bytes).await.unwrap());
+
+        // 写盘后立即触发 mark_dirty_all：检索立即可命中 OCR 文本，且状态指纹保持不变。
+        assert_eq!(note_store.search_notes("发票金额").unwrap().len(), 1);
+        assert_eq!(
+            state_fingerprint(&store.load_state().await.unwrap()),
+            fp_before,
+            "Sidecar 写入绝不能改变 state_fingerprint"
+        );
+
+        // 更旧时间戳或更晚 empty 不能覆盖既有 ok Sidecar。
+        let older_sidecar = OcrSidecarV1 {
+            updated_at_ms: 1_000,
+            text: "旧文本".into(),
+            ..ok_sidecar.clone()
+        };
+        let older_bytes = serde_json::to_vec(&older_sidecar).unwrap();
+        let older_meta = SidecarSyncMeta {
+            file_hash: sha256_hex(&older_bytes),
+            size: older_bytes.len() as u64,
+            updated_at_ms: 1_000,
+            ..ok_meta.clone()
+        };
+        assert!(!store
+            .write_sidecar(&older_meta, &older_bytes)
+            .await
+            .unwrap());
+
+        let newer_empty = OcrSidecarV1 {
+            status: "empty".into(),
+            updated_at_ms: 9_999,
+            text: String::new(),
+            lines: Vec::new(),
+            ..ok_sidecar.clone()
+        };
+        let empty_bytes = serde_json::to_vec(&newer_empty).unwrap();
+        let empty_meta = SidecarSyncMeta {
+            file_hash: sha256_hex(&empty_bytes),
+            size: empty_bytes.len() as u64,
+            status: "empty".into(),
+            updated_at_ms: 9_999,
+            ..ok_meta.clone()
+        };
+        assert!(!store
+            .write_sidecar(&empty_meta, &empty_bytes)
+            .await
+            .unwrap());
+        assert_eq!(
+            note_store.load_ocr_sidecar(&img_sha).unwrap().unwrap().text,
+            "发票金额 668 元"
+        );
+
+        // 坏哈希 / 错字节数 / 头体不一致 / 路径穿越均必须被拒绝。
+        let bad_hash = SidecarSyncMeta {
+            file_hash: "0".repeat(64),
+            ..ok_meta.clone()
+        };
+        assert!(store.write_sidecar(&bad_hash, &ok_bytes).await.is_err());
+
+        let bad_size = SidecarSyncMeta {
+            size: ok_meta.size + 1,
+            ..ok_meta.clone()
+        };
+        assert!(store.write_sidecar(&bad_size, &ok_bytes).await.is_err());
+
+        let spoofed_header = SidecarSyncMeta {
+            updated_at_ms: 99_999,
+            ..ok_meta.clone()
+        };
+        assert!(store
+            .write_sidecar(&spoofed_header, &ok_bytes)
+            .await
+            .is_err());
+
+        for bad_rel in [
+            format!("ocr/../{img_sha}.json"),
+            format!("transcripts/{img_sha}.json"),
+            format!("annotations/{img_sha}.json"),
+        ] {
+            let bad_path_meta = SidecarSyncMeta {
+                rel_path: bad_rel,
+                ..ok_meta.clone()
+            };
+            assert!(store
+                .write_sidecar(&bad_path_meta, &ok_bytes)
+                .await
+                .is_err());
+        }
+
+        // 旧媒体同步通道绝不放行 attachments/ocr/。
+        assert!(note_store
+            .safe_media_path(&format!("attachments/ocr/{img_sha}.json"))
+            .is_err());
+        assert!(store
+            .list_attachments()
+            .await
+            .unwrap()
+            .iter()
+            .all(|m| !m.path.contains("ocr/")));
+        assert!(note_store
+            .sync_list_media()
+            .unwrap()
+            .iter()
+            .all(|m| !m.path.contains("ocr/")));
+
+        let _ = fs::remove_dir_all(dir);
     }
 }
