@@ -1,6 +1,6 @@
 [package]
 name = "suji-mcp"
-version = "5.0.0"
+version = "5.0.1"
 description = "Standalone pure-console stdio MCP bridge & offline executor for Suji"
 authors = ["Suji Contributors"]
 edition = "2021"

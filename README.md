@@ -108,10 +108,10 @@
 
 | 平台                       | 产物文件                               | 说明                                                                                                                                                           |
 | -------------------------- | -------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Windows x64（推荐）**    | `suji-desktop-v5.0.0-x64-setup.exe`    | NSIS 安装程序（`41.36 MB`），安装时同目录自动部署 `suji-mcp.exe`、**`PP-OCRv5` 高精度离线识字模型**并放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则 |
-| **Windows x64 便携压缩包** | `suji-desktop-v5.0.0-x64-portable.zip` | 绿色便携包（`44.98 MB`），内含 `suji.exe`、独立控制台 `suji-mcp.exe` 与 **`PP-OCRv5` 离线识字模型**（本地接入 AI 客户端推荐使用此压缩包）                      |
-| **Windows x64 单文件便携** | `suji-desktop-v5.0.0-x64-portable.exe` | 单文件绿色版（`37.28 MB`），免安装双击即用（如需完整开箱即用 PP-OCRv5 与 MCP 支持，推荐安装版或便携压缩包）                                                    |
-| **Android arm64**          | `suji-mobile-v5.0.0-arm64.apk`         | 纯原生 Jetpack Compose + Rust JNI + `onnxruntime-android`（`com.suji.notes`，`25.94 MB`，支持模型按需下载与从 `v3.x / v4.0.x` 原地覆盖无损升级）               |
+| **Windows x64（推荐）**    | `suji-desktop-v5.0.1-x64-setup.exe`    | NSIS 安装程序（`41.46 MB`），安装时同目录自动部署 `suji-mcp.exe`、**`PP-OCRv5` 高精度离线识字模型**并放行局域网同步端口（UDP `17320` / TCP `17321`）防火墙规则 |
+| **Windows x64 便携压缩包** | `suji-desktop-v5.0.1-x64-portable.zip` | 绿色便携包（`45.10 MB`），内含 `suji.exe`、独立控制台 `suji-mcp.exe` 与 **`PP-OCRv5` 离线识字模型**（本地接入 AI 客户端推荐使用此压缩包）                      |
+| **Windows x64 单文件便携** | `suji-desktop-v5.0.1-x64-portable.exe` | 单文件绿色版（`37.51 MB`），免安装双击即用（如需完整开箱即用 PP-OCRv5 与 MCP 支持，推荐安装版或便携压缩包）                                                    |
+| **Android arm64**          | `suji-mobile-v5.0.1-arm64.apk`         | 纯原生 Jetpack Compose + Rust JNI + `onnxruntime-android`（`com.suji.notes`，`26.00 MB`，支持模型按需下载与从 `v3.x / v4.0.x / v5.0.0` 原地覆盖无损升级）      |
 
 ### 从旧版「花笺」零丢失迁移至「素记 v3.0.0」（3 步完成）
 

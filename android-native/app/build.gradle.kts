@@ -45,8 +45,8 @@ android {
         applicationId = "com.suji.notes"
         minSdk = 24
         targetSdk = 36
-        versionCode = 5000000
-        versionName = "5.0.0"
+        versionCode = 5000001
+        versionName = "5.0.1"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
