@@ -227,16 +227,16 @@ fn save_peer_hints(path: &Path, ips: &[Ipv4Addr]) {
 /// 在 Windows 多网卡 / TUN 环境下，绑定具体局域网 IP 后再发广播可强制数据包从该物理网卡发出，
 /// 不会被默认路由（Mihomo / Clash TUN）吞掉。
 #[cfg(target_os = "windows")]
-fn send_via_interface(local_ip: Ipv4Addr, bcast_ip: Ipv4Addr, payload: &[u8]) {
+fn send_via_interface(local_ip: Ipv4Addr, bcast_ip: Ipv4Addr, discovery_port: u16, payload: &[u8]) {
     if let Ok(sock) = UdpSocket::bind((local_ip, 0)) {
         let _ = sock.set_broadcast(true);
         let _ = sock.send_to(
             payload,
-            SocketAddr::new(IpAddr::V4(bcast_ip), DISCOVERY_PORT),
+            SocketAddr::new(IpAddr::V4(bcast_ip), discovery_port),
         );
         let _ = sock.send_to(
             payload,
-            SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), DISCOVERY_PORT),
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), discovery_port),
         );
     }
 }
@@ -245,6 +245,7 @@ fn send_via_interface(local_ip: Ipv4Addr, bcast_ip: Ipv4Addr, payload: &[u8]) {
 pub struct UdpDiscovery {
     device_id: String,
     tcp_port: u16,
+    discovery_port: u16,
     peers: Arc<Mutex<BTreeMap<String, (Peer, u128)>>>,
     /// 最近发现过的对端 IP（用于单播探测穿透广播受限网络或 VPN）。
     peer_hints: Arc<Mutex<Vec<Ipv4Addr>>>,
@@ -281,11 +282,12 @@ async fn send_discovery_probe(
     tx_sock: &tokio::net::UdpSocket,
     device_id: &str,
     tcp_port: u16,
+    discovery_port: u16,
     peer_hints: &Arc<Mutex<Vec<Ipv4Addr>>>,
     iface_cache: &CachedInterfaces,
     force_refresh_ifaces: bool,
 ) {
-    let limited_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), DISCOVERY_PORT);
+    let limited_target = SocketAddr::new(IpAddr::V4(Ipv4Addr::BROADCAST), discovery_port);
     let msg = encode_discovery(device_id, tcp_port);
     let payload = msg.as_bytes();
 
@@ -297,7 +299,7 @@ async fn send_discovery_probe(
     let mut sent_bcasts = BTreeSet::new();
     for (_local_ip, bcast_ip) in &interfaces {
         if sent_bcasts.insert(*bcast_ip) {
-            let subnet_target = SocketAddr::new(IpAddr::V4(*bcast_ip), DISCOVERY_PORT);
+            let subnet_target = SocketAddr::new(IpAddr::V4(*bcast_ip), discovery_port);
             let _ = tx_sock.send_to(payload, subnet_target).await;
         }
     }
@@ -309,7 +311,7 @@ async fn send_discovery_probe(
         let ifaces_owned = interfaces;
         let _ = tokio::task::spawn_blocking(move || {
             for (local_ip, bcast_ip) in ifaces_owned {
-                send_via_interface(local_ip, bcast_ip, &payload_owned);
+                send_via_interface(local_ip, bcast_ip, discovery_port, &payload_owned);
             }
         })
         .await;
@@ -318,7 +320,7 @@ async fn send_discovery_probe(
     // 3. 向历史已发现的对端 IP 发单播探测，穿透广播过滤或省电休眠
     let hints: Vec<Ipv4Addr> = peer_hints.lock().map(|g| g.clone()).unwrap_or_default();
     for hint_ip in hints {
-        let target = SocketAddr::new(IpAddr::V4(hint_ip), DISCOVERY_PORT);
+        let target = SocketAddr::new(IpAddr::V4(hint_ip), discovery_port);
         let _ = tx_sock.send_to(payload, target).await;
     }
 }
@@ -328,6 +330,7 @@ impl UdpDiscovery {
         Self {
             device_id: device_id.into(),
             tcp_port,
+            discovery_port: DISCOVERY_PORT,
             peers: Arc::new(Mutex::new(BTreeMap::new())),
             peer_hints: Arc::new(Mutex::new(Vec::new())),
             peer_hints_path: None,
@@ -336,6 +339,17 @@ impl UdpDiscovery {
             tasks: Mutex::new(Vec::new()),
             running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
+    }
+
+    /// 覆盖监听与广播的目标 UDP 端口（供单元测试绑定临时端口，避免与 17320 冲突）。
+    pub fn with_discovery_port(mut self, port: u16) -> Self {
+        self.discovery_port = port;
+        self
+    }
+
+    /// 当前 UDP 发现循环是否已成功绑定端口并处于运行状态。
+    pub fn is_running(&self) -> bool {
+        self.running.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     /// 绑定已知对端 IP 缓存文件，重启后即使广播受阻也能单播探测快速发现对端。
@@ -355,29 +369,36 @@ impl UdpDiscovery {
             return Ok(()); // 已启动
         }
 
-        // 绑定 0.0.0.0:DISCOVERY_PORT，开启广播
-        let std_sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, DISCOVERY_PORT))
-            .map_err(|e| TransportError::new("bind", format!("UDP 绑定失败: {e}")))?;
-        std_sock.set_broadcast(true).ok();
-        // 先从 std socket 克隆出接收端，再各自转为 tokio socket（共享同一底层句柄）。
-        let std_rx = std_sock
-            .try_clone()
-            .map_err(|e| TransportError::new("io", e.to_string()))?;
-        let rx_sock = tokio::net::UdpSocket::from_std(std_rx)
-            .map_err(|e| TransportError::new("bind", e.to_string()))?;
-        let tx_sock = Arc::new(
-            tokio::net::UdpSocket::from_std(std_sock)
-                .map_err(|e| TransportError::new("bind", e.to_string()))?,
-        );
+        let discovery_port = self.discovery_port;
+        // 绑定 0.0.0.0:discovery_port，开启广播并设为非阻塞；任一步失败必须回滚 `running` 状态，
+        // 否则端口暂时占用后会导致后续重试直接空返回、发现永久失效。
+        let bind_res: Result<Arc<tokio::net::UdpSocket>, TransportError> = (|| {
+            let std_sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, discovery_port))
+                .map_err(|e| TransportError::new("bind", format!("UDP 绑定失败: {e}")))?;
+            std_sock.set_broadcast(true).ok();
+            std_sock
+                .set_nonblocking(true)
+                .map_err(|e| TransportError::new("bind", format!("设置 UDP 非阻塞失败: {e}")))?;
+            let tokio_sock = tokio::net::UdpSocket::from_std(std_sock)
+                .map_err(|e| TransportError::new("bind", e.to_string()))?;
+            Ok(Arc::new(tokio_sock))
+        })();
+        let sock = match bind_res {
+            Ok(s) => s,
+            Err(e) => {
+                running.store(false, std::sync::atomic::Ordering::SeqCst);
+                return Err(e);
+            }
+        };
         if let Ok(mut slot) = self.tx_sock.lock() {
-            *slot = Some(tx_sock.clone());
+            *slot = Some(sock.clone());
         }
 
         let device_id = self.device_id.clone();
         let tcp_port = self.tcp_port;
         let peers = self.peers.clone();
         let running_rx = running.clone();
-        let rx_reply_sock = tx_sock.clone();
+        let rx_sock = sock.clone();
         let rx_hints = self.peer_hints.clone();
         let rx_hints_path = self.peer_hints_path.clone();
 
@@ -440,8 +461,8 @@ impl UdpDiscovery {
                     if should_reply {
                         last_reply_ms.insert(peer_id, now);
                         let reply = encode_discovery(&device_id, tcp_port);
-                        let reply_addr = SocketAddr::new(IpAddr::V4(ipv4), DISCOVERY_PORT);
-                        let _ = rx_reply_sock.send_to(reply.as_bytes(), reply_addr).await;
+                        let reply_addr = SocketAddr::new(IpAddr::V4(ipv4), discovery_port);
+                        let _ = rx_sock.send_to(reply.as_bytes(), reply_addr).await;
                     }
                 }
             }
@@ -451,10 +472,19 @@ impl UdpDiscovery {
         let running_tx = running.clone();
         let tx_hints = self.peer_hints.clone();
         let tx_ifaces = self.cached_ifaces.clone();
+        let tx_sock = sock;
         let tx_task = tokio::spawn(async move {
             while running_tx.load(std::sync::atomic::Ordering::SeqCst) {
-                send_discovery_probe(&tx_sock, &tx_device, tcp_port, &tx_hints, &tx_ifaces, false)
-                    .await;
+                send_discovery_probe(
+                    &tx_sock,
+                    &tx_device,
+                    tcp_port,
+                    discovery_port,
+                    &tx_hints,
+                    &tx_ifaces,
+                    false,
+                )
+                .await;
                 tokio::time::sleep(BROADCAST_INTERVAL).await;
             }
         });
@@ -476,6 +506,7 @@ impl UdpDiscovery {
                 &sock,
                 &self.device_id,
                 self.tcp_port,
+                self.discovery_port,
                 &self.peer_hints,
                 &self.cached_ifaces,
                 true,
@@ -593,6 +624,45 @@ mod tests {
                 Ipv4Addr::new(255, 255, 0, 0)
             ),
             None
+        );
+    }
+
+    #[tokio::test]
+    async fn start_loops_resets_running_on_bind_conflict_and_recovers() {
+        let blocker = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = blocker.local_addr().unwrap().port();
+        let disc = UdpDiscovery::new("dev-retry", 17321).with_discovery_port(port);
+
+        let err = disc.start_loops().unwrap_err();
+        assert_eq!(err.code, "bind");
+        assert!(!disc.is_running());
+
+        drop(blocker);
+        disc.start_loops().unwrap();
+        assert!(disc.is_running());
+
+        disc.stop_loops().await;
+        assert!(!disc.is_running());
+    }
+
+    #[tokio::test]
+    async fn stop_loops_releases_udp_port_immediately() {
+        let probe = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let disc = UdpDiscovery::new("dev-stop", 17321).with_discovery_port(port);
+        disc.start_loops().unwrap();
+        assert!(disc.is_running());
+
+        disc.stop_loops().await;
+        assert!(!disc.is_running());
+
+        let rebound = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port));
+        assert!(
+            rebound.is_ok(),
+            "stop_loops 返回后 UDP 端口应立即释放: {:?}",
+            rebound.err()
         );
     }
 }

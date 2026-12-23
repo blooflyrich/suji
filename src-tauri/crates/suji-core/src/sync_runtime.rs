@@ -50,6 +50,18 @@ const RETRY_BACKOFF_SECS: [u64; 2] = [3, 10];
 /// 可选低频兜底轮询下/上限（秒）：0 表示关闭（纯事件驱动），非 0 时夹紧至 1 分钟 ~ 1 小时。
 const FALLBACK_POLL_MIN_SECS: u64 = 60;
 const FALLBACK_POLL_MAX_SECS: u64 = 3600;
+/// UDP 17320 / TCP 17321 端口绑定失败时的重绑退避阶梯（毫秒），之后每 15 秒持续尝试直到绑定成功或同步关闭。
+const BIND_RETRY_BACKOFF_MS: [u64; 8] = [200, 500, 1000, 1000, 2000, 2000, 3000, 5000];
+const BIND_RETRY_STEADY_MS: u64 = 15_000;
+
+fn bind_retry_delay(attempt: usize) -> Duration {
+    Duration::from_millis(
+        BIND_RETRY_BACKOFF_MS
+            .get(attempt)
+            .copied()
+            .unwrap_or(BIND_RETRY_STEADY_MS),
+    )
+}
 
 /// 跨端事件回调接口：Tauri 端转成 `app.emit(...)`，Android JNI 端直接回调 Kotlin `SharedFlow`。
 pub trait SyncEventSink: Send + Sync + 'static {
@@ -101,6 +113,14 @@ fn abort_slot(slot: &Arc<Mutex<Option<JoinHandle<()>>>>) {
         if let Some(handle) = guard.take() {
             handle.abort();
         }
+    }
+}
+
+async fn abort_and_await_slot(slot: &Arc<Mutex<Option<JoinHandle<()>>>>) {
+    let handle = slot.lock().ok().and_then(|mut guard| guard.take());
+    if let Some(handle) = handle {
+        handle.abort();
+        let _ = handle.await;
     }
 }
 
@@ -196,6 +216,7 @@ pub struct SyncRuntime {
     sync_dir: std::path::PathBuf,
     custom_device_name: Arc<RwLock<Option<String>>>,
     accept_task: Arc<Mutex<Option<JoinHandle<()>>>>,
+    discovery_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     startup_task: Arc<Mutex<Option<JoinHandle<()>>>>,
     last_change: Arc<Mutex<Option<Instant>>>,
     debounce_task: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -284,6 +305,7 @@ impl SyncRuntime {
             sync_dir,
             custom_device_name,
             accept_task: Arc::new(Mutex::new(None)),
+            discovery_task: Arc::new(Mutex::new(None)),
             startup_task: Arc::new(Mutex::new(None)),
             last_change: Arc::new(Mutex::new(None)),
             debounce_task: Arc::new(Mutex::new(None)),
@@ -306,6 +328,7 @@ impl SyncRuntime {
 
     fn start_runtime(&self) {
         abort_slot(&self.startup_task);
+        abort_slot(&self.discovery_task);
         abort_slot(&self.debounce_task);
         abort_slot(&self.retry_task);
         abort_slot(&self.fallback_task);
@@ -318,18 +341,51 @@ impl SyncRuntime {
 
         let transport = self.transport.clone();
         let diag = self.diag.clone();
+        let discovery_ctx = self.silent_ctx();
         let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
-        self.rt.spawn(async move {
-            if let Err(e) = transport.start() {
-                diag.log(SyncPhase::Connect, "error", format!("启动发现失败: {e}"));
-            }
+        let discovery_handle = self.rt.spawn(async move {
+            let first_err = transport.start().err();
             let _ = ready_tx.send(());
+            if let Some(e) = first_err {
+                diag.log(
+                    SyncPhase::Connect,
+                    "error",
+                    format!("启动发现失败: {e}（将在后台自动重试绑定端口）"),
+                );
+                let mut attempt = 0usize;
+                loop {
+                    tokio::time::sleep(bind_retry_delay(attempt)).await;
+                    attempt = attempt.saturating_add(1);
+                    let enabled = discovery_ctx
+                        .settings
+                        .read()
+                        .map(|s| s.enabled)
+                        .unwrap_or(false);
+                    if !enabled || transport.is_running() {
+                        break;
+                    }
+                    if transport.start().is_ok() {
+                        diag.log(SyncPhase::Connect, "info", "UDP 发现端口重绑恢复成功");
+                        transport.probe_once().await;
+                        tokio::time::sleep(Duration::from_millis(NETWORK_PROBE_WARMUP_MS)).await;
+                        if discovery_ctx.is_active_and_paired() {
+                            discovery_ctx.touch_auto_sync();
+                            run_silent_round_with_backoff(&discovery_ctx).await;
+                        }
+                        break;
+                    }
+                }
+            }
         });
+        if let Ok(mut slot) = self.discovery_task.lock() {
+            *slot = Some(discovery_handle);
+        }
 
         let engine = self.engine.clone();
         let accept_transport = self.transport.clone();
         let pairings = self.pairings.clone();
         let diag = self.diag.clone();
+        let accept_settings = self.settings.clone();
         let accept_task = self.accept_task.clone();
         let pending_pair = self.pending_pair.clone();
         let accept_sink = self.sink.clone();
@@ -347,6 +403,7 @@ impl SyncRuntime {
                 engine,
                 accept_transport,
                 pairings,
+                accept_settings,
                 pending_pair,
                 diag,
                 accept_sink,
@@ -385,6 +442,27 @@ impl SyncRuntime {
         abort_slot(&self.retry_task);
         if let Ok(mut guard) = self.last_auto_sync_at.lock() {
             *guard = Some(Instant::now());
+        }
+        let enabled = self.settings.read().map(|s| s.enabled).unwrap_or(false);
+        if enabled && !self.transport.is_running() {
+            match self.transport.start() {
+                Ok(()) => {
+                    self.diag.log(
+                        SyncPhase::Connect,
+                        "info",
+                        "手动同步前自动重绑 UDP 发现成功",
+                    );
+                    self.transport.probe_once().await;
+                    tokio::time::sleep(Duration::from_millis(FOREGROUND_PROBE_WARMUP_MS)).await;
+                }
+                Err(e) => {
+                    self.diag.log(
+                        SyncPhase::Connect,
+                        "warn",
+                        format!("手动同步前重绑 UDP 发现失败: {e}"),
+                    );
+                }
+            }
         }
         self.sink.emit("sync-started", "");
         let result = self.engine.run_round().await;
@@ -454,6 +532,7 @@ impl SyncRuntime {
 
         abort_slot(&self.retry_task);
         let transport = self.transport.clone();
+        let diag = self.diag.clone();
         let ctx = self.silent_ctx();
         let warmup_ms = if is_network {
             NETWORK_PROBE_WARMUP_MS
@@ -461,6 +540,13 @@ impl SyncRuntime {
             FOREGROUND_PROBE_WARMUP_MS
         };
         let handle = self.rt.spawn(async move {
+            if !transport.is_running() && transport.start().is_ok() {
+                diag.log(
+                    SyncPhase::Connect,
+                    "info",
+                    "前台/网络恢复时自动重绑 UDP 发现成功",
+                );
+            }
             transport.probe_once().await;
             tokio::time::sleep(Duration::from_millis(warmup_ms)).await;
             if ctx.is_active_and_paired() {
@@ -474,8 +560,25 @@ impl SyncRuntime {
         true
     }
 
+    /// 停止所有后台同步任务并关闭 UDP 发现（非阻塞触发）。
+    pub fn stop(&self) {
+        self.stop_loops();
+    }
+
+    /// 确定性关闭同步运行时：中止并等待所有后台任务退出、释放 UDP 17320 与 TCP 17321 端口。
+    pub async fn shutdown(&self) {
+        abort_and_await_slot(&self.startup_task).await;
+        abort_and_await_slot(&self.discovery_task).await;
+        abort_and_await_slot(&self.debounce_task).await;
+        abort_and_await_slot(&self.retry_task).await;
+        abort_and_await_slot(&self.fallback_task).await;
+        abort_and_await_slot(&self.accept_task).await;
+        self.transport.stop().await;
+    }
+
     fn stop_loops(&self) {
         abort_slot(&self.startup_task);
+        abort_slot(&self.discovery_task);
         abort_slot(&self.debounce_task);
         abort_slot(&self.retry_task);
         abort_slot(&self.fallback_task);
@@ -493,7 +596,11 @@ impl SyncRuntime {
             s.enabled = enabled;
             prev
         };
-        save_settings(&self.settings_path, &self.settings, &self.custom_device_name)?;
+        save_settings(
+            &self.settings_path,
+            &self.settings,
+            &self.custom_device_name,
+        )?;
         if enabled && !was_enabled {
             self.start_runtime();
         } else if !enabled && was_enabled {
@@ -501,8 +608,11 @@ impl SyncRuntime {
             if let Ok(mut guard) = self.last_reported_kind.lock() {
                 *guard = Some(SilentStatusKind::Disabled);
             }
-            self.diag
-                .log(SyncPhase::Idle, "info", "同步总开关已关闭，停止所有局域网收发");
+            self.diag.log(
+                SyncPhase::Idle,
+                "info",
+                "同步总开关已关闭，停止所有局域网收发",
+            );
         }
         Ok(())
     }
@@ -516,7 +626,11 @@ impl SyncRuntime {
             let mut s = self.settings.write().map_err(|e| e.to_string())?;
             s.debounce_ms = ms;
         }
-        save_settings(&self.settings_path, &self.settings, &self.custom_device_name)
+        save_settings(
+            &self.settings_path,
+            &self.settings,
+            &self.custom_device_name,
+        )
     }
 
     /// 设置低频兜底轮询间隔（秒）：`0` 关闭（默认纯事件驱动），非 `0` 夹紧到 `60..=3600` 秒（推荐 `300` = 5 分钟）。
@@ -527,7 +641,11 @@ impl SyncRuntime {
             s.fallback_poll_secs = normalized;
             s.enabled
         };
-        save_settings(&self.settings_path, &self.settings, &self.custom_device_name)?;
+        save_settings(
+            &self.settings_path,
+            &self.settings,
+            &self.custom_device_name,
+        )?;
         if enabled {
             spawn_fallback_sync(self.silent_ctx(), self.fallback_task.clone(), &self.rt);
         } else {
@@ -618,7 +736,10 @@ impl SyncRuntime {
                             self.diag.log(
                                 SyncPhase::Connect,
                                 "info",
-                                format!("配对成功：已永久信任设备 {}，并完成首轮同步", peer.device_id),
+                                format!(
+                                    "配对成功：已永久信任设备 {}，并完成首轮同步",
+                                    peer.device_id
+                                ),
                             );
                             self.sink.emit("sync-peers-changed", "");
                             self.sink.emit(
@@ -701,7 +822,11 @@ impl SyncRuntime {
             *guard = next_custom;
         }
         self.engine.set_local_device_name(resolved.clone());
-        save_settings(&self.settings_path, &self.settings, &self.custom_device_name)?;
+        save_settings(
+            &self.settings_path,
+            &self.settings,
+            &self.custom_device_name,
+        )?;
         self.sink.emit("sync-peers-changed", "");
         Ok(resolved)
     }
@@ -790,7 +915,12 @@ fn spawn_fallback_sync(
             let (enabled, cur_secs) = ctx
                 .settings
                 .read()
-                .map(|s| (s.enabled, normalize_fallback_poll_secs(s.fallback_poll_secs)))
+                .map(|s| {
+                    (
+                        s.enabled,
+                        normalize_fallback_poll_secs(s.fallback_poll_secs),
+                    )
+                })
                 .unwrap_or((false, 0));
             if !enabled || cur_secs != interval_secs {
                 break;
@@ -811,6 +941,7 @@ fn spawn_accept_loop(
     engine: Arc<Engine>,
     transport: Arc<LanTransport>,
     pairings: PairingStore,
+    settings: Arc<RwLock<SyncSettings>>,
     pending_pair: Arc<Mutex<Option<(String, Instant)>>>,
     diag: DiagLog,
     sink: Arc<dyn SyncEventSink>,
@@ -822,11 +953,30 @@ fn spawn_accept_loop(
     abort_slot(&accept_task);
     let handle = rt.spawn(async move {
         let local_id = engine.settings_local_id_blocking().unwrap_or_default();
-        let acceptor = match TcpAcceptor::bind(17321).await {
-            Ok(a) => a,
-            Err(e) => {
-                diag.log(SyncPhase::Connect, "error", format!("TCP 监听失败: {e}"));
+        let mut attempt = 0usize;
+        let acceptor = loop {
+            let enabled = settings.read().map(|s| s.enabled).unwrap_or(false);
+            if !enabled {
                 return;
+            }
+            match TcpAcceptor::bind(17321).await {
+                Ok(a) => {
+                    if attempt > 0 {
+                        diag.log(SyncPhase::Connect, "info", "TCP 17321 监听重绑恢复成功");
+                    }
+                    break a;
+                }
+                Err(e) => {
+                    if attempt == 0 {
+                        diag.log(
+                            SyncPhase::Connect,
+                            "error",
+                            format!("TCP 监听失败: {e}（将在后台自动重试绑定端口）"),
+                        );
+                    }
+                    tokio::time::sleep(bind_retry_delay(attempt)).await;
+                    attempt = attempt.saturating_add(1);
+                }
             }
         };
         loop {
@@ -885,11 +1035,8 @@ fn spawn_accept_loop(
             }
 
             let paired_slot = Arc::new(Mutex::new(None));
-            let mut secure = MultiKeySecureChannel::wrap_tagged(
-                channel,
-                tagged_keys,
-                Some(paired_slot.clone()),
-            );
+            let mut secure =
+                MultiKeySecureChannel::wrap_tagged(channel, tagged_keys, Some(paired_slot.clone()));
             let result = engine
                 .serve_incoming_checked(&mut secure, &expected_peer, Some(paired_slot.clone()))
                 .await;
@@ -1024,13 +1171,25 @@ mod tests {
         };
 
         // 首次 NoPeer 上报一次，后续连续 NoPeer 彻底静默
-        assert!(should_emit_silent_progress(&SyncResult::NoPeer, false, &mut last));
-        assert!(!should_emit_silent_progress(&SyncResult::NoPeer, false, &mut last));
+        assert!(should_emit_silent_progress(
+            &SyncResult::NoPeer,
+            false,
+            &mut last
+        ));
+        assert!(!should_emit_silent_progress(
+            &SyncResult::NoPeer,
+            false,
+            &mut last
+        ));
 
         // 恢复在线并一致时上报一次，后续连续零变更一致彻底静默
         assert!(should_emit_silent_progress(&noop, false, &mut last));
         assert!(!should_emit_silent_progress(&noop, false, &mut last));
-        assert!(!should_emit_silent_progress(&SyncResult::UpToDate, false, &mut last));
+        assert!(!should_emit_silent_progress(
+            &SyncResult::UpToDate,
+            false,
+            &mut last
+        ));
 
         // 只要发生实际数据同步，必推 UI 更新最近同步摘要
         assert!(should_emit_silent_progress(&pushed, false, &mut last));
@@ -1038,12 +1197,16 @@ mod tests {
 
         // Skipped / Aborted 退避中间态绝不骚扰 UI
         assert!(!should_emit_silent_progress(
-            &SyncResult::Skipped { reason: "busy".into() },
+            &SyncResult::Skipped {
+                reason: "busy".into()
+            },
             false,
             &mut last
         ));
         assert!(!should_emit_silent_progress(
-            &SyncResult::Aborted { reason: "guard".into() },
+            &SyncResult::Aborted {
+                reason: "guard".into()
+            },
             false,
             &mut last
         ));
@@ -1052,5 +1215,20 @@ mod tests {
         assert!(should_emit_silent_progress(&failed, false, &mut last));
         assert!(should_emit_silent_progress(&noop, false, &mut last));
         assert!(!should_emit_silent_progress(&noop, false, &mut last));
+    }
+
+    #[test]
+    fn bind_retry_delay_follows_backoff_and_caps_at_steady_interval() {
+        assert_eq!(bind_retry_delay(0), Duration::from_millis(200));
+        assert_eq!(bind_retry_delay(1), Duration::from_millis(500));
+        assert_eq!(bind_retry_delay(7), Duration::from_millis(5000));
+        assert_eq!(
+            bind_retry_delay(8),
+            Duration::from_millis(BIND_RETRY_STEADY_MS)
+        );
+        assert_eq!(
+            bind_retry_delay(99),
+            Duration::from_millis(BIND_RETRY_STEADY_MS)
+        );
     }
 }

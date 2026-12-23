@@ -1252,6 +1252,232 @@ async fn e2e_real_fs_syncs_pinned_tags_lww_and_respects_vault_scope_and_empty_cl
 }
 
 #[tokio::test]
+async fn e2e_real_fs_syncs_category_create_delete_and_recreate() {
+    let (dir, a_store, b_store) = fs_pair("category-crud");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_a = suji_lib::services::notes::NoteStore::new(dir.join("a"), dir.join("a"));
+    let note_store_b = suji_lib::services::notes::NoteStore::new(dir.join("b"), dir.join("b"));
+
+    // 1) A 端建空分类「灵感箱」及含笔记分类「待清理」→ 同步到 B
+    note_store_a.create_category("灵感箱").unwrap();
+    let note = note_store_a
+        .create_note(suji_lib::services::notes::SaveNoteRequest {
+            kind: "markdown".into(),
+            title: "将被移出分类".into(),
+            content: "测试正文".into(),
+            category: "待清理".into(),
+        })
+        .unwrap();
+
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra1, rb1) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra1, SyncResult::Completed { .. }), "{ra1:?}");
+    assert!(matches!(rb1, SyncResult::Completed { .. }), "{rb1:?}");
+    assert!(note_store_b
+        .list_categories()
+        .unwrap()
+        .contains(&"灵感箱".to_string()));
+    assert!(note_store_b
+        .list_categories()
+        .unwrap()
+        .contains(&"待清理".to_string()));
+
+    // 2) A 端删除含笔记的分类「待清理」→ 同步后 B 端笔记移至未分类且目录消失
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    note_store_a.delete_category("待清理").unwrap();
+    let (ra2, rb2) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra2, SyncResult::Completed { .. }), "{ra2:?}");
+    assert!(matches!(rb2, SyncResult::Completed { .. }), "{rb2:?}");
+    assert!(
+        !note_store_b
+            .list_categories()
+            .unwrap()
+            .contains(&"待清理".to_string()),
+        "删除含笔记分类后对端空目录必须一并清理"
+    );
+    let b_note = note_store_b.read_note(&note.id).unwrap();
+    assert_eq!(b_note.category, "", "被删分类下的笔记必须迁回未分类");
+
+    // 3) B 端删除空分类「灵感箱」→ 同步后 A 端也被删除
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    note_store_b.delete_category("灵感箱").unwrap();
+    let (ra3, rb3) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra3, SyncResult::Completed { .. }), "{ra3:?}");
+    assert!(matches!(rb3, SyncResult::Completed { .. }), "{rb3:?}");
+    assert!(
+        !note_store_a
+            .list_categories()
+            .unwrap()
+            .contains(&"灵感箱".to_string()),
+        "对端删除空分类后本端也必须同步移除"
+    );
+
+    // 4) A 端重建「灵感箱」→ 同步后 B 端恢复（验证墓碑不卡死）
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    note_store_a.create_category("灵感箱").unwrap();
+    let (ra4, rb4) = run_round_fs(a, b, &a_id, &hub).await;
+    assert!(matches!(ra4, SyncResult::Completed { .. }), "{ra4:?}");
+    assert!(matches!(rb4, SyncResult::Completed { .. }), "{rb4:?}");
+    assert!(
+        note_store_b
+            .list_categories()
+            .unwrap()
+            .contains(&"灵感箱".to_string()),
+        "重新创建同名分类必须能击败旧删除墓碑并同步恢复"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn e2e_real_fs_syncs_nested_category_delete_and_rename_without_ghost_dirs() {
+    let (dir, a_store, b_store) = fs_pair("category-nested");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_a = suji_lib::services::notes::NoteStore::new(dir.join("a"), dir.join("a"));
+    let note_store_b = suji_lib::services::notes::NoteStore::new(dir.join("b"), dir.join("b"));
+
+    note_store_a.create_category("交易/基础/第一课").unwrap();
+    let note = note_store_a
+        .create_note(suji_lib::services::notes::SaveNoteRequest {
+            kind: "markdown".into(),
+            title: "多级分类笔记".into(),
+            content: "多级测试".into(),
+            category: "交易/基础/第一课".into(),
+        })
+        .unwrap();
+
+    let (a, b, a_id) = make_fs_engine_pair(a_store.clone(), b_store.clone(), hub.clone()).await;
+    let (ra1, rb1) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra1, SyncResult::Completed { .. }), "{ra1:?}");
+    assert!(matches!(rb1, SyncResult::Completed { .. }), "{rb1:?}");
+    assert_eq!(
+        note_store_b.read_note(&note.id).unwrap().category,
+        "交易/基础/第一课"
+    );
+
+    // 1) 重命名顶级目录「交易」→「复盘」，旧「交易」幽灵目录须彻底消失
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    note_store_a.rename_category("交易", "复盘").unwrap();
+    let (ra2, rb2) = run_round_fs(a.clone(), b.clone(), &a_id, &hub).await;
+    assert!(matches!(ra2, SyncResult::Completed { .. }), "{ra2:?}");
+    assert!(matches!(rb2, SyncResult::Completed { .. }), "{rb2:?}");
+    let b_cats_after_rename = note_store_b.list_categories().unwrap();
+    assert_eq!(
+        note_store_b.read_note(&note.id).unwrap().category,
+        "复盘/基础/第一课"
+    );
+    assert!(b_cats_after_rename.contains(&"复盘".to_string()));
+    assert!(b_cats_after_rename.contains(&"复盘/基础/第一课".to_string()));
+    assert!(
+        !b_cats_after_rename
+            .iter()
+            .any(|c| c == "交易" || c.starts_with("交易/")),
+        "重命名后旧多级分类目录不应残留为幽灵目录: {b_cats_after_rename:?}"
+    );
+
+    // 2) 删除整个「复盘」树，对端全部子目录须被清理且笔记安全移至未分类
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    note_store_a.delete_category("复盘").unwrap();
+    let (ra3, rb3) = run_round_fs(a, b, &a_id, &hub).await;
+    assert!(matches!(ra3, SyncResult::Completed { .. }), "{ra3:?}");
+    assert!(matches!(rb3, SyncResult::Completed { .. }), "{rb3:?}");
+    let b_cats_after_del = note_store_b.list_categories().unwrap();
+    assert!(
+        !b_cats_after_del
+            .iter()
+            .any(|c| c == "复盘" || c.starts_with("复盘/")),
+        "删除顶级多级分类后对端全部子目录须清理: {b_cats_after_del:?}"
+    );
+    assert_eq!(note_store_b.read_note(&note.id).unwrap().category, "");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn e2e_real_fs_legacy_disk_category_deletion_wins_and_concurrent_note_is_preserved() {
+    use suji_lib::data::model::CategorySyncEntry;
+    use suji_lib::sync::guard::state_fingerprint;
+
+    let (dir, a_store, b_store) = fs_pair("category-legacy-and-concurrent");
+    let hub = Arc::new(LoopbackHub::new());
+    let note_store_a = suji_lib::services::notes::NoteStore::new(dir.join("a"), dir.join("a"));
+    let note_store_b = suji_lib::services::notes::NoteStore::new(dir.join("b"), dir.join("b"));
+
+    // 模拟升级前存量状态：直接在磁盘创建目录，不写 category_states
+    std::fs::create_dir_all(dir.join("a/notes/老分类")).unwrap();
+    std::fs::create_dir_all(dir.join("b/notes/老分类")).unwrap();
+    std::fs::create_dir_all(dir.join("a/notes/冲突组")).unwrap();
+    std::fs::create_dir_all(dir.join("b/notes/冲突组")).unwrap();
+
+    // 验证修改 categories 不影响 state_fingerprint（向后兼容旧端写保护）
+    let mut state_probe = a_store.load_state().await.unwrap();
+    let fp_before = state_fingerprint(&state_probe);
+    state_probe.categories.insert(
+        "测试".into(),
+        CategorySyncEntry {
+            deleted: true,
+            updated_at: 99999,
+            device_id: "dev-test".into(),
+        },
+    );
+    assert_eq!(
+        state_fingerprint(&state_probe),
+        fp_before,
+        "categories 不应纳入 state_fingerprint 以保证旧端兼容"
+    );
+
+    // A 端删除「老分类」与「冲突组」，同时 B 端在「冲突组」下新建笔记
+    note_store_a.delete_category("老分类").unwrap();
+    note_store_a.delete_category("冲突组").unwrap();
+    let concurrent_note = note_store_b
+        .create_note(suji_lib::services::notes::SaveNoteRequest {
+            kind: "markdown".into(),
+            title: "并发新建".into(),
+            content: "不可丢失".into(),
+            category: "冲突组".into(),
+        })
+        .unwrap();
+
+    let (a, b, a_id) = make_fs_engine_pair(a_store, b_store, hub.clone()).await;
+    let (ra, rb) = run_round_fs(a, b, &a_id, &hub).await;
+    assert!(matches!(ra, SyncResult::Completed { .. }), "{ra:?}");
+    assert!(matches!(rb, SyncResult::Completed { .. }), "{rb:?}");
+
+    assert!(
+        !note_store_b
+            .list_categories()
+            .unwrap()
+            .contains(&"老分类".to_string()),
+        "真实删除墓碑必须击败存量未记录目录（updated_at = 1 基线）"
+    );
+    assert_eq!(
+        note_store_a
+            .read_note(&concurrent_note.id)
+            .unwrap()
+            .category,
+        "冲突组",
+        "并发新建笔记及所属分类必须受保护不被误删"
+    );
+    assert_eq!(
+        note_store_b
+            .read_note(&concurrent_note.id)
+            .unwrap()
+            .category,
+        "冲突组"
+    );
+    assert!(note_store_b
+        .list_categories()
+        .unwrap()
+        .contains(&"冲突组".to_string()));
+    assert!(note_store_a
+        .list_categories()
+        .unwrap()
+        .contains(&"冲突组".to_string()));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn e2e_real_fs_filters_unreferenced_images_and_prevents_resurrection() {
     let (dir, a_store, b_store) = fs_pair("unreferenced-filter");
     let hub = Arc::new(LoopbackHub::new());

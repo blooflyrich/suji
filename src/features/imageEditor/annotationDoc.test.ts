@@ -174,8 +174,39 @@ describe("annotationDoc & zoom math", () => {
     });
     expect(restored).toHaveLength(1);
     expect(restored[0].textBg).toBe(false);
+    expect(restored[0].width).toBeUndefined();
+    expect(restored[0].height).toBeUndefined();
     expect(restored[0].x).toBeLessThan(500);
     expect(restored[0].y).toBeLessThan(400);
+
+    // 同一中心锚点下，带底色与无底色反序列化出的左上角坐标必须完全一致
+    const androidBgJson = JSON.stringify({
+      version: 1,
+      rotationSteps: 2,
+      objects: [
+        {
+          id: "t-android-bg",
+          kind: "text",
+          color: "#2563eb",
+          widthFraction: 0.01,
+          points: [{ x: 0.5, y: 0.5 }],
+          text: "Android",
+          textBg: true,
+          scale: 1,
+          anchor: "center",
+        },
+      ],
+    });
+    const restoredBg = deserializeDocToEditorObjects(parseAnnotationDoc(androidBgJson)!, {
+      left: 0,
+      top: 0,
+      width: 1000,
+      height: 800,
+    });
+    expect(restoredBg[0].width).toBeUndefined();
+    expect(restoredBg[0].height).toBeUndefined();
+    expect(restoredBg[0].x).toBeCloseTo(restored[0].x!, 6);
+    expect(restoredBg[0].y).toBeCloseTo(restored[0].y!, 6);
 
     expect(parseAnnotationDoc("{bad json")).toBeNull();
     expect(parseAnnotationDoc('{"version":2,"objects":[]}')).toBeNull();

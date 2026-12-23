@@ -18,16 +18,25 @@ import {
   Circle,
   Group,
   Image as KImage,
-  Label,
   Layer,
   Line,
   Rect,
   Ellipse,
+  Shape,
   Stage,
-  Tag,
   Text,
   Transformer,
 } from "react-konva";
+import {
+  computeEditorTextFontSize,
+  computeEditorTextLayout,
+  EDITOR_TEXT_FONT_WEIGHT,
+  EDITOR_TEXT_LINE_HEIGHT,
+  isLightColorHex,
+  normalizeTextEditorObject,
+  resolveEditorTextFontFamily,
+  type EditorTextLayout,
+} from "./textLayout";
 import {
   computeMosaicBlockSize,
   computeNextZoom,
@@ -419,14 +428,34 @@ export function ImageEditor({
   const hydratedDocRef = useRef<AnnotationDocV1 | null>(null);
   const lastRestoreRevisionRef = useRef(restoreRevision);
 
-  /** 文字输入浮层：新建时 id 为空，双击已有文字时带上对象 id。 */
+  /** 文字输入浮层：新建时 id 为空，双击已有文字时带上对象 id 与其样式。 */
   const [textEdit, setTextEdit] = useState<{
     x: number;
     y: number;
     value: string;
     textBg: boolean;
+    stroke: string;
+    strokeWidth: number;
     id?: string;
   } | null>(null);
+  const [fontReadyTick, setFontReadyTick] = useState(0);
+  useEffect(() => {
+    if (typeof document === "undefined" || !document.fonts) return;
+    let active = true;
+    const bump = () => {
+      if (active) setFontReadyTick((v) => v + 1);
+    };
+    void document.fonts.ready.then(bump);
+    document.fonts.addEventListener?.("loadingdone", bump);
+    return () => {
+      active = false;
+      document.fonts.removeEventListener?.("loadingdone", bump);
+    };
+  }, []);
+  const editorTextFontFamily = useMemo(
+    () => (fontReadyTick >= 0 ? resolveEditorTextFontFamily() : resolveEditorTextFontFamily()),
+    [fontReadyTick],
+  );
   const textInputRef = useRef<HTMLTextAreaElement>(null);
   const editorRootRef = useRef<HTMLDivElement>(null);
   const viewportRef = useRef<HTMLDivElement>(null);
@@ -449,8 +478,24 @@ export function ImageEditor({
   const [drawSize, setDrawSize] = useState({ width: 720, height: 520 });
   const [stageSize, setStageSize] = useState({ width: 720, height: 520 });
 
-  const openTextEdit = (x: number, y: number, value = "", id?: string, textBg = true) => {
-    setTextEdit({ x, y, value, textBg, id });
+  const openTextEdit = (
+    x: number,
+    y: number,
+    value = "",
+    id?: string,
+    textBg = true,
+    targetStroke = stroke,
+    targetStrokeWidth = strokeWidth,
+  ) => {
+    setTextEdit({
+      x,
+      y,
+      value,
+      textBg,
+      stroke: targetStroke,
+      strokeWidth: targetStrokeWidth,
+      id,
+    });
   };
 
   const textEditOpen = textEdit !== null;
@@ -476,7 +521,9 @@ export function ImageEditor({
         if (value) {
           commitObjects(
             objects.map((o) =>
-              o.id === textEdit.id ? { ...o, text: value, textBg: textEdit.textBg } : o,
+              o.id === textEdit.id
+                ? normalizeTextEditorObject({ ...o, text: value, textBg: textEdit.textBg })
+                : o,
             ),
           );
           setSelected(new Set([textEdit.id]));
@@ -489,18 +536,16 @@ export function ImageEditor({
         return;
       }
       if (value) {
-        const obj: EditorObject = {
+        const obj = normalizeTextEditorObject<EditorObject>({
           id: nextId(),
           kind: "text",
           x: textEdit.x,
           y: textEdit.y,
-          width: 220,
-          height: 28,
           text: value,
           textBg: textEdit.textBg,
-          stroke,
-          strokeWidth,
-        };
+          stroke: textEdit.stroke,
+          strokeWidth: textEdit.strokeWidth,
+        });
         commitObjects([...objects, obj]);
         recordToolUsage("text");
         // 默认放完文字立刻切回「选择」指针并选中该文字（方便直接拖移/缩放），
@@ -516,7 +561,7 @@ export function ImageEditor({
       }
       setTextEdit(null);
     },
-    [textEdit, tool, keepToolLocked, objects, stroke, strokeWidth, commitObjects, recordToolUsage],
+    [textEdit, tool, keepToolLocked, objects, commitObjects, recordToolUsage],
   );
 
   // 加载底图
@@ -608,7 +653,7 @@ export function ImageEditor({
 
   useEffect(() => {
     layerRef.current?.batchDraw();
-  }, [objects, drawing, tool, zoom]);
+  }, [objects, drawing, tool, zoom, fontReadyTick]);
 
   // 原地「恢复原图」触发：清空矢量层、裁剪与旋转状态，留在编辑器内继续标注或点保存
   useEffect(() => {
@@ -686,8 +731,28 @@ export function ImageEditor({
       .find((node: Konva.Node) => typeof node.id() === "string" && selected.has(node.id()))
       .filter((node) => node.getClassName() !== "Transformer");
     trRef.current.nodes(nodes);
+    trRef.current.forceUpdate();
     trRef.current.getLayer()?.batchDraw();
-  }, [selected, objects, crop, tool]);
+  }, [selected, objects, crop, tool, fontReadyTick]);
+
+  // 为每个文字对象预计算统一光学居中排版（带底色与无底色共享完全一致的盒体与字重）
+  const textLayouts = useMemo(() => {
+    const map = new Map<string, EditorTextLayout>();
+    if (fontReadyTick < 0) return map;
+    for (const o of objects) {
+      if (o.kind !== "text") continue;
+      map.set(
+        o.id,
+        computeEditorTextLayout({
+          text: o.text ?? "",
+          strokeWidth: o.strokeWidth,
+          textBg: o.textBg !== false,
+          fontFamily: editorTextFontFamily,
+        }),
+      );
+    }
+    return map;
+  }, [objects, editorTextFontFamily, fontReadyTick]);
 
   // 为每个马赛克对象生成像素块离屏画布
   const mosaicCanvases = useMemo(() => {
@@ -752,6 +817,18 @@ export function ImageEditor({
             },
           };
         }
+        if (o.kind === "text") {
+          const tl = textLayouts.get(o.id);
+          return {
+            id: o.id,
+            box: {
+              x: o.x ?? 0,
+              y: o.y ?? 0,
+              width: (tl?.boxWidth ?? 48) * Math.abs(o.scaleX ?? 1),
+              height: (tl?.boxHeight ?? 28) * Math.abs(o.scaleY ?? 1),
+            },
+          };
+        }
         return {
           id: o.id,
           box: {
@@ -762,7 +839,7 @@ export function ImageEditor({
           },
         };
       }),
-    [objects],
+    [objects, textLayouts],
   );
 
   const handleColorChange = (nextHex: string) => {
@@ -1503,61 +1580,90 @@ export function ImageEditor({
                     </Group>
                   );
                 }
-                // text
+                // text：带底色与无底色统一使用 <Group> + 同尺寸盒体 + 纯填充光学居中绘制（零文字描边）
                 const useBg = o.textBg !== false;
-                const isWhiteText = o.stroke.toLowerCase() === "#ffffff";
+                const isLightText = isLightColorHex(o.stroke);
+                const textLayout =
+                  textLayouts.get(o.id) ??
+                  computeEditorTextLayout({
+                    text: o.text ?? "",
+                    strokeWidth: o.strokeWidth,
+                    textBg: useBg,
+                    fontFamily: editorTextFontFamily,
+                  });
+                const cardW = Math.max(1, textLayout.boxWidth - textLayout.cardBorderWidth);
+                const cardH = Math.max(1, textLayout.boxHeight - textLayout.cardBorderWidth);
                 const handleEditThisText = () => {
                   if (tool !== "select") return;
-                  openTextEdit(o.x ?? 0, o.y ?? 0, o.text ?? "", o.id, useBg);
-                };
-                if (useBg) {
-                  return (
-                    <Label
-                      key={o.id}
-                      id={o.id}
-                      x={o.x ?? 0}
-                      y={o.y ?? 0}
-                      rotation={o.rotation ?? 0}
-                      scaleX={o.scaleX ?? 1}
-                      scaleY={o.scaleY ?? 1}
-                      draggable={tool === "select"}
-                      onClick={common.onClick}
-                      onTap={common.onTap}
-                      onDblClick={handleEditThisText}
-                      onDblTap={handleEditThisText}
-                      onTransformEnd={commitTransform}
-                      onDragEnd={commitTransform}
-                    >
-                      <Tag
-                        fill={isWhiteText ? "rgba(26,28,26,0.78)" : "rgba(255,253,248,0.9)"}
-                        stroke={o.stroke}
-                        strokeWidth={1}
-                        cornerRadius={6}
-                        shadowColor="rgba(0,0,0,0.16)"
-                        shadowBlur={6}
-                      />
-                      <Text
-                        text={o.text ?? ""}
-                        fontSize={Math.max(16, 14 + o.strokeWidth * 1.5)}
-                        padding={6}
-                        fill={o.stroke}
-                      />
-                    </Label>
+                  openTextEdit(
+                    o.x ?? 0,
+                    o.y ?? 0,
+                    o.text ?? "",
+                    o.id,
+                    useBg,
+                    o.stroke,
+                    o.strokeWidth,
                   );
-                }
+                };
                 return (
-                  <Text
+                  <Group
                     key={o.id}
-                    {...common}
-                    x={o.x}
-                    y={o.y}
-                    width={o.width}
-                    text={o.text ?? ""}
-                    fontSize={Math.max(16, 14 + o.strokeWidth * 1.5)}
-                    fill={o.stroke}
+                    id={o.id}
+                    x={o.x ?? 0}
+                    y={o.y ?? 0}
+                    rotation={o.rotation ?? 0}
+                    scaleX={o.scaleX ?? 1}
+                    scaleY={o.scaleY ?? 1}
+                    draggable={tool === "select"}
+                    onClick={common.onClick}
+                    onTap={common.onTap}
                     onDblClick={handleEditThisText}
                     onDblTap={handleEditThisText}
-                  />
+                    onTransformEnd={commitTransform}
+                    onDragEnd={commitTransform}
+                  >
+                    {useBg ? (
+                      <Rect
+                        x={textLayout.cardInset}
+                        y={textLayout.cardInset}
+                        width={cardW}
+                        height={cardH}
+                        fill={isLightText ? "rgba(26,28,26,0.82)" : "rgba(255,253,248,0.92)"}
+                        stroke={o.stroke}
+                        strokeWidth={textLayout.cardBorderWidth}
+                        cornerRadius={safeCornerRadius(cardW, cardH, textLayout.cornerRadius)}
+                        shadowColor="rgba(0,0,0,0.16)"
+                        shadowBlur={6}
+                        shadowOffsetY={1}
+                      />
+                    ) : (
+                      <Rect
+                        x={0}
+                        y={0}
+                        width={textLayout.boxWidth}
+                        height={textLayout.boxHeight}
+                        fill="rgba(0,0,0,0)"
+                      />
+                    )}
+                    <Shape
+                      width={textLayout.boxWidth}
+                      height={textLayout.boxHeight}
+                      listening={false}
+                      sceneFunc={(ctx) => {
+                        ctx.setAttr("font", textLayout.canvasFont);
+                        ctx.setAttr("fillStyle", o.stroke);
+                        ctx.setAttr("textAlign", "left");
+                        ctx.setAttr("textBaseline", "alphabetic");
+                        for (let i = 0; i < textLayout.lines.length; i += 1) {
+                          ctx.fillText(
+                            textLayout.lines[i],
+                            textLayout.textX,
+                            textLayout.lineBaselinesY[i],
+                          );
+                        }
+                      }}
+                    />
+                  </Group>
                 );
               })}
 
@@ -1919,56 +2025,84 @@ export function ImageEditor({
         </div>
       </div>
 
-      {/* 文字输入浮层：portal 到 body 居中 */}
+      {/* 文字输入浮层：portal 到 body 居中，字重/字号/行高/颜色与提交后渲染态 1:1 对齐 */}
       {textEdit
         ? createPortal(
-            <div className="image-editor-text-overlay">
-              <textarea
-                ref={textInputRef}
-                className="image-editor-text-input"
-                value={textEdit.value}
-                placeholder="输入批注文字…"
-                spellCheck={false}
-                onChange={(e) =>
-                  setTextEdit((prev) => (prev ? { ...prev, value: e.target.value } : prev))
-                }
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    finishTextEdit(true);
-                  }
-                }}
-              />
-              <div className="image-editor-text-footer">
-                <label className="image-editor-text-toggle" onMouseDown={(e) => e.preventDefault()}>
-                  <input
-                    type="checkbox"
-                    checked={textEdit.textBg}
+            (() => {
+              const editFontSize = computeEditorTextFontSize(textEdit.strokeWidth);
+              const editIsLight = isLightColorHex(textEdit.stroke);
+              return (
+                <div className="image-editor-text-overlay">
+                  <textarea
+                    ref={textInputRef}
+                    className={`image-editor-text-input ${editIsLight ? "is-dark-surface" : ""}`}
+                    value={textEdit.value}
+                    placeholder="输入批注文字…"
+                    spellCheck={false}
+                    style={{
+                      fontFamily: editorTextFontFamily,
+                      fontWeight: EDITOR_TEXT_FONT_WEIGHT,
+                      fontSize: `${editFontSize}px`,
+                      lineHeight: EDITOR_TEXT_LINE_HEIGHT,
+                      color: textEdit.stroke,
+                      background: textEdit.textBg
+                        ? editIsLight
+                          ? "rgba(26,28,26,0.82)"
+                          : "rgba(255,253,248,0.92)"
+                        : editIsLight
+                          ? "rgba(26,28,26,0.68)"
+                          : "rgba(255,253,248,0.55)",
+                      borderColor: textEdit.textBg
+                        ? textEdit.stroke
+                        : "var(--color-paper-deep, #d8cfb8)",
+                    }}
                     onChange={(e) =>
-                      setTextEdit((prev) => (prev ? { ...prev, textBg: e.target.checked } : prev))
+                      setTextEdit((prev) => (prev ? { ...prev, value: e.target.value } : prev))
                     }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && !e.shiftKey) {
+                        e.preventDefault();
+                        finishTextEdit(true);
+                      }
+                    }}
                   />
-                  <span>底色卡片</span>
-                </label>
-                <div className="image-editor-text-actions">
-                  <button
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => finishTextEdit(false)}
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    className="primary"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => finishTextEdit(true)}
-                  >
-                    确定
-                  </button>
+                  <div className="image-editor-text-footer">
+                    <label
+                      className="image-editor-text-toggle"
+                      onMouseDown={(e) => e.preventDefault()}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={textEdit.textBg}
+                        onChange={(e) =>
+                          setTextEdit((prev) =>
+                            prev ? { ...prev, textBg: e.target.checked } : prev,
+                          )
+                        }
+                      />
+                      <span>底色卡片</span>
+                    </label>
+                    <div className="image-editor-text-actions">
+                      <button
+                        type="button"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => finishTextEdit(false)}
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        className="primary"
+                        onMouseDown={(e) => e.preventDefault()}
+                        onClick={() => finishTextEdit(true)}
+                      >
+                        确定
+                      </button>
+                    </div>
+                  </div>
                 </div>
-              </div>
-            </div>,
+              );
+            })(),
             document.body,
           )
         : null}

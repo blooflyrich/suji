@@ -150,6 +150,8 @@
     <string name="tr_main_category_rename">Rename</string>
     <string name="tr_main_category_uncategorized">Uncategorized</string>
     <string name="tr_main_confirm_unsaved_external_file">\"%1$s\" has unsaved changes. Save to the original file?</string>
+    <string name="tr_main_editor_back_to_top">Top</string>
+    <string name="tr_main_editor_back_to_top_title">Back to top</string>
     <string name="tr_main_editor_confirm_delete">Confirm delete?</string>
     <string name="tr_main_editor_content_placeholder">Start writing…</string>
     <string name="tr_main_editor_empty_hint">Select or create a note</string>

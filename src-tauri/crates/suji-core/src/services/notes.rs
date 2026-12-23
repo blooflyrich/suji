@@ -1,6 +1,6 @@
 use crate::data::attachments::AttachmentStore;
 use crate::data::hash::{invalidate_file_hash, sha256_file_cached, sha256_hex};
-use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState};
+use crate::data::model::{AttachmentMeta, CategorySyncEntry, NoteSyncMeta, PinnedTagsState};
 use crate::data::sidecars::{OcrSidecarV1, SidecarStore};
 use crate::data::state::SyncStateStore;
 use crate::json_io::write_json_atomic;
@@ -414,6 +414,8 @@ pub(crate) struct MetadataFile {
     pinned_tags_state: PinnedTagsState,
     #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
     vault_pinned_tags_state: PinnedTagsState,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    category_states: BTreeMap<String, CategorySyncEntry>,
 }
 
 /// 单遍同步磁盘对账条目（避免把全部正文同时驻留内存及 4 次重复解析 metadata.json）。
@@ -428,6 +430,7 @@ pub(crate) struct SyncStateInputs {
     pub entries: Vec<SyncDiskEntry>,
     pub public_pinned_tags: PinnedTagsState,
     pub vault_pinned_tags: PinnedTagsState,
+    pub categories: BTreeMap<String, CategorySyncEntry>,
 }
 
 #[derive(Debug, Clone)]
@@ -844,6 +847,140 @@ fn collect_category_dirs(root: &Path, prefix: &str, out: &mut Vec<String>) -> st
         collect_category_dirs(&entry.path(), &path, out)?;
     }
     Ok(())
+}
+
+/// 返回分类路径的逐级祖先（含自身），例如 `"A/B/C"` → `["A", "A/B", "A/B/C"]`。
+fn category_ancestors_inclusive(name: &str) -> Vec<String> {
+    if !is_valid_category_path(name) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut acc = String::new();
+    for seg in name.split('/') {
+        if !acc.is_empty() {
+            acc.push('/');
+        }
+        acc.push_str(seg);
+        out.push(acc.clone());
+    }
+    out
+}
+
+/// 记录分类（及其全部祖先）为活跃态，推进单调 LWW 时钟以击败历史删除墓碑。
+fn record_category_active_in_memory(
+    metadata_file: &mut MetadataFile,
+    name: &str,
+    now_ms: i64,
+    device_id: &str,
+) -> bool {
+    let ancestors = category_ancestors_inclusive(name);
+    if ancestors.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    for cat in ancestors {
+        let prev_ms = metadata_file
+            .category_states
+            .get(&cat)
+            .map(|e| e.updated_at)
+            .unwrap_or(0);
+        let next = CategorySyncEntry {
+            deleted: false,
+            updated_at: now_ms.max(prev_ms.saturating_add(1)),
+            device_id: device_id.to_string(),
+        };
+        let entry = metadata_file.category_states.entry(cat).or_default();
+        if *entry != next {
+            *entry = next;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// 记录分类及其全部已知子分类为删除墓碑（推进单调 LWW 时钟）。
+fn record_category_deleted_in_memory(
+    metadata_file: &mut MetadataFile,
+    name: &str,
+    extra_subpaths: &[String],
+    now_ms: i64,
+    device_id: &str,
+) -> bool {
+    if !is_valid_category_path(name) {
+        return false;
+    }
+    let child_prefix = format!("{name}/");
+    let mut targets: BTreeSet<String> = BTreeSet::new();
+    targets.insert(name.to_string());
+    for sub in extra_subpaths {
+        if is_valid_category_path(sub) && (sub == name || sub.starts_with(&child_prefix)) {
+            targets.insert(sub.clone());
+        }
+    }
+    for existing in metadata_file.category_states.keys() {
+        if existing == name || existing.starts_with(&child_prefix) {
+            targets.insert(existing.clone());
+        }
+    }
+    let mut changed = false;
+    for cat in targets {
+        let prev_ms = metadata_file
+            .category_states
+            .get(&cat)
+            .map(|e| e.updated_at)
+            .unwrap_or(0);
+        let next = CategorySyncEntry {
+            deleted: true,
+            updated_at: now_ms.max(prev_ms.saturating_add(1)),
+            device_id: device_id.to_string(),
+        };
+        let entry = metadata_file.category_states.entry(cat).or_default();
+        if *entry != next {
+            *entry = next;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// 递归核验某个被墓碑标记删除的分类目录是否可以安全移除（绝对零误删文件、符号链接、受保护笔记目录或更新的活跃子分类）。
+fn dir_is_safe_to_remove_for_sync(
+    dir: &Path,
+    cat_rel: &str,
+    delete_entry: &CategorySyncEntry,
+    states: &BTreeMap<String, CategorySyncEntry>,
+    protected: &BTreeSet<String>,
+) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else {
+            return false;
+        };
+        let path = entry.path();
+        let Ok(ft) = entry.file_type() else {
+            return false;
+        };
+        // 严禁跟随符号链接或删除任何非目录文件（含隐藏文件）。
+        if ft.is_symlink() || !ft.is_dir() {
+            return false;
+        }
+        let child_name = entry.file_name().to_string_lossy().to_string();
+        let child_rel = format!("{cat_rel}/{child_name}");
+        if protected.contains(&child_rel) {
+            return false;
+        }
+        if let Some(child_state) = states.get(&child_rel) {
+            if !child_state.deleted && !CategorySyncEntry::a_wins(delete_entry, child_state) {
+                return false;
+            }
+        }
+        if !dir_is_safe_to_remove_for_sync(&path, &child_rel, delete_entry, states, protected) {
+            return false;
+        }
+    }
+    true
 }
 
 fn paths_refer_to_same_entry(first: &Path, second: &Path) -> bool {
@@ -1466,6 +1603,149 @@ impl NoteStore {
         Ok(changed)
     }
 
+    /// v5.0.x：在调用方持有的 `MetadataFile` 上合并分类增删改 LWW 状态并安全同步磁盘目录。
+    /// 返回 `(metadata_dirty, ui_visible_changed)`。
+    pub(crate) fn sync_apply_categories_in_memory(
+        &self,
+        metadata_file: &mut MetadataFile,
+        incoming: &BTreeMap<String, CategorySyncEntry>,
+    ) -> Result<(bool, bool), AppError> {
+        let mut meta_dirty = false;
+        let mut ui_changed = false;
+
+        // 1) 构造受保护分类集合（覆盖公开、防窥、暗匣与回收站全部笔记及其逐级祖先）。
+        let mut protected: BTreeSet<String> = BTreeSet::new();
+        for note in &metadata_file.notes {
+            for anc in category_ancestors_inclusive(&note.category) {
+                protected.insert(anc);
+            }
+        }
+
+        // 2) 按确定性 LWW 合并对端合法分类状态。
+        for (cat, remote_entry) in incoming {
+            if !is_valid_category_path(cat) {
+                continue;
+            }
+            match metadata_file.category_states.get(cat) {
+                Some(local_entry) => {
+                    let winner = CategorySyncEntry::pick_winner(local_entry, remote_entry);
+                    if winner != *local_entry {
+                        metadata_file.category_states.insert(cat.clone(), winner);
+                        meta_dirty = true;
+                    }
+                }
+                None => {
+                    metadata_file
+                        .category_states
+                        .insert(cat.clone(), remote_entry.clone());
+                    meta_dirty = true;
+                }
+            }
+        }
+
+        // 3) 祖先删除向下传播（仅影响非受保护且被更新祖先墓碑击败的子分类）。
+        let snapshot: BTreeMap<String, CategorySyncEntry> = metadata_file.category_states.clone();
+        for (cat, entry) in &snapshot {
+            if entry.deleted || protected.contains(cat) {
+                continue;
+            }
+            let ancestors = category_ancestors_inclusive(cat);
+            let mut propagated: Option<CategorySyncEntry> = None;
+            for anc in ancestors.iter().take(ancestors.len().saturating_sub(1)) {
+                if let Some(anc_entry) = snapshot.get(anc) {
+                    if anc_entry.deleted && CategorySyncEntry::a_wins(anc_entry, entry) {
+                        propagated = match propagated {
+                            Some(cur) => Some(CategorySyncEntry::pick_winner(&cur, anc_entry)),
+                            None => Some(anc_entry.clone()),
+                        };
+                    }
+                }
+            }
+            if let Some(winner) = propagated {
+                if metadata_file.category_states.get(cat) != Some(&winner) {
+                    metadata_file.category_states.insert(cat.clone(), winner);
+                    meta_dirty = true;
+                }
+            }
+        }
+
+        let notes_dir = self.notes_dir();
+        fs::create_dir_all(&notes_dir)?;
+        let canon_notes = fs::canonicalize(&notes_dir).unwrap_or_else(|_| notes_dir.clone());
+
+        // 4) 创建阶段：按路径长度升序补齐全部活跃或受笔记保护的分类目录。
+        let mut to_create: Vec<String> = metadata_file
+            .category_states
+            .iter()
+            .filter(|(cat, entry)| {
+                is_valid_category_path(cat) && (!entry.deleted || protected.contains(*cat))
+            })
+            .map(|(cat, _)| cat.clone())
+            .collect();
+        to_create.sort_by_key(|c| (c.len(), c.clone()));
+        for cat in to_create {
+            let path = notes_dir.join(&cat);
+            if !path.exists() {
+                fs::create_dir_all(&path)?;
+                ui_changed = true;
+            }
+        }
+
+        // 5) 删除阶段：按深度与路径长度降序移除已标删且完全为空的安全目录。
+        let states_final = metadata_file.category_states.clone();
+        let mut to_delete: Vec<(String, CategorySyncEntry)> = states_final
+            .iter()
+            .filter(|(cat, entry)| {
+                is_valid_category_path(cat) && entry.deleted && !protected.contains(*cat)
+            })
+            .map(|(cat, entry)| (cat.clone(), entry.clone()))
+            .collect();
+        to_delete.sort_by(|(a, _), (b, _)| {
+            let da = a.split('/').count();
+            let db = b.split('/').count();
+            db.cmp(&da)
+                .then_with(|| b.len().cmp(&a.len()))
+                .then_with(|| a.cmp(b))
+        });
+        for (cat, delete_entry) in to_delete {
+            let path = notes_dir.join(&cat);
+            if !path.exists() || !path.is_dir() {
+                continue;
+            }
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            let canon_cat = fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
+            if !canon_cat.starts_with(&canon_notes) || canon_cat == canon_notes {
+                continue;
+            }
+            if dir_is_safe_to_remove_for_sync(&path, &cat, &delete_entry, &states_final, &protected)
+            {
+                fs::remove_dir_all(&path)?;
+                ui_changed = true;
+            }
+        }
+
+        Ok((meta_dirty, ui_changed))
+    }
+
+    /// 供 `FsSyncStore` 落盘收敛后的分类目录状态（返回 UI 列表是否发生可见变更）。
+    pub fn sync_apply_categories(
+        &self,
+        incoming: &BTreeMap<String, CategorySyncEntry>,
+    ) -> Result<bool, AppError> {
+        let mut metadata_file = self.load_metadata()?;
+        let (meta_dirty, ui_changed) =
+            self.sync_apply_categories_in_memory(&mut metadata_file, incoming)?;
+        if meta_dirty {
+            self.save_metadata(&metadata_file)?;
+        }
+        Ok(ui_changed)
+    }
+
     /// v3.1.0 设置笔记隐私级别（"" 普通 / "masked" 防窥遮罩 / "vault" 私密暗匣）：
     /// 推进元数据 LWW 时钟，确保两端同步自动隐入暗匣或套上防窥遮罩。
     pub fn set_privacy(&self, id: &str, privacy: &str) -> Result<NoteMetadata, AppError> {
@@ -1622,6 +1902,15 @@ impl NoteStore {
         fs::write(&note_path, &request.content)?;
         invalidate_file_hash(&note_path);
         metadata_file.notes.push(metadata.clone());
+        if !category.is_empty() {
+            let device_id = self.local_device_id();
+            record_category_active_in_memory(
+                &mut metadata_file,
+                &category,
+                now.timestamp_millis(),
+                &device_id,
+            );
+        }
         self.save_metadata(&metadata_file)?;
 
         Ok(Note {
@@ -1914,10 +2203,29 @@ impl NoteStore {
                 meta_category_hash: crate::data::model::category_fingerprint(&note.category),
             });
         }
+        let mut categories = metadata.category_states;
+        let notes_dir = self.notes_dir();
+        if notes_dir.exists() {
+            let mut disk_dirs = Vec::new();
+            if collect_category_dirs(&notes_dir, "", &mut disk_dirs).is_ok() {
+                for dir in disk_dirs {
+                    if is_valid_category_path(&dir) {
+                        // 存量未记录过的磁盘目录统一使用静态基线 updated_at = 1，
+                        // 绝不使用 Utc::now()，避免旧端目录在同步时击败对端的真实删除墓碑。
+                        categories.entry(dir).or_insert(CategorySyncEntry {
+                            deleted: false,
+                            updated_at: 1,
+                            device_id: String::new(),
+                        });
+                    }
+                }
+            }
+        }
         Ok(SyncStateInputs {
             entries,
             public_pinned_tags: metadata.pinned_tags_state,
             vault_pinned_tags: metadata.vault_pinned_tags_state,
+            categories,
         })
     }
 
@@ -3400,6 +3708,12 @@ impl NoteStore {
         let notes_dir = self.notes_dir();
         let path = notes_dir.join(name);
         fs::create_dir_all(&path)?;
+        let mut metadata_file = self.load_metadata()?;
+        let now_ms = Utc::now().timestamp_millis();
+        let device_id = self.local_device_id();
+        if record_category_active_in_memory(&mut metadata_file, name, now_ms, &device_id) {
+            self.save_metadata(&metadata_file)?;
+        }
         Ok(())
     }
 
@@ -3423,11 +3737,14 @@ impl NoteStore {
         if new_path.exists() {
             return Err(AppError::category_already_exists(new_name));
         }
+        let mut old_subpaths = Vec::new();
+        let _ = collect_category_dirs(&old_path, old_name, &mut old_subpaths);
         fs::rename(&old_path, &new_path)?;
 
         let mut metadata_file = self.load_metadata()?;
         let now = Utc::now();
         let now_ms = now.timestamp_millis();
+        let device_id = self.local_device_id();
         let child_prefix = format!("{old_name}/");
         for note in &mut metadata_file.notes {
             let next_cat = if note.category == old_name {
@@ -3445,16 +3762,39 @@ impl NoteStore {
                 note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
             }
         }
+        record_category_deleted_in_memory(
+            &mut metadata_file,
+            old_name,
+            &old_subpaths,
+            now_ms,
+            &device_id,
+        );
+        record_category_active_in_memory(&mut metadata_file, new_name, now_ms, &device_id);
+        for sub in &old_subpaths {
+            if let Some(tail) = sub.strip_prefix(&child_prefix) {
+                let mapped = format!("{new_name}/{tail}");
+                record_category_active_in_memory(&mut metadata_file, &mapped, now_ms, &device_id);
+            }
+        }
         self.save_metadata(&metadata_file)?;
         Ok(())
     }
 
     pub fn delete_category(&self, name: &str) -> Result<(), AppError> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(AppError::category_name_empty());
+        }
+        if !is_valid_category_path(name) {
+            return Err(AppError::category_name_invalid_chars());
+        }
         let notes_dir = self.notes_dir();
         let category_path = notes_dir.join(name);
         let dir_exists = category_path.exists();
         let now = Utc::now();
         let now_ms = now.timestamp_millis();
+        let device_id = self.local_device_id();
+        let mut old_subpaths = Vec::new();
 
         if dir_exists {
             // Safety: ensure the category path is actually inside notes_dir
@@ -3470,6 +3810,7 @@ impl NoteStore {
                     ),
                 ));
             }
+            let _ = collect_category_dirs(&category_path, name, &mut old_subpaths);
 
             // Move all notes in this category to uncategorized (root)
             let mut metadata_file = self.load_metadata()?;
@@ -3489,27 +3830,37 @@ impl NoteStore {
                     note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
                 }
             }
+            record_category_deleted_in_memory(
+                &mut metadata_file,
+                name,
+                &old_subpaths,
+                now_ms,
+                &device_id,
+            );
             self.save_metadata(&metadata_file)?;
 
             // Move to recycle bin instead of permanent deletion.
             recycle_path(&category_path)?;
         } else {
             // Directory already gone (manually deleted outside the app);
-            // clean up any stale metadata references.
+            // clean up any stale metadata references and persist deletion tombstone.
             let mut metadata_file = self.load_metadata()?;
-            let mut changed = false;
             let child_prefix = format!("{name}/");
             for note in &mut metadata_file.notes {
                 if note.category == name || note.category.starts_with(&child_prefix) {
                     note.category = String::new();
                     let next_ms = now_ms.max(note.updated_at.timestamp_millis() + 1);
                     note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
-                    changed = true;
                 }
             }
-            if changed {
-                self.save_metadata(&metadata_file)?;
-            }
+            record_category_deleted_in_memory(
+                &mut metadata_file,
+                name,
+                &old_subpaths,
+                now_ms,
+                &device_id,
+            );
+            self.save_metadata(&metadata_file)?;
         }
         Ok(())
     }
@@ -3549,6 +3900,10 @@ impl NoteStore {
             .max(note.updated_at.timestamp_millis() + 1);
         note.updated_at = Self::ms_to_datetime(next_ms).unwrap_or(now);
         let result = note.clone();
+        if !new_category.is_empty() {
+            let device_id = self.local_device_id();
+            record_category_active_in_memory(&mut metadata_file, new_category, next_ms, &device_id);
+        }
         self.save_metadata(&metadata_file)?;
         Ok(result)
     }

@@ -332,9 +332,15 @@
   border-radius: 8px;
   background: var(--color-cloud, #ffffff);
   color: var(--color-ink, #1a1a18);
+  font-family: var(--font-body);
+  font-weight: 600;
   font-size: 15px;
-  line-height: 1.5;
+  line-height: 1.24;
   resize: both;
+}
+
+.image-editor-text-input.is-dark-surface::placeholder {
+  color: rgba(255, 255, 255, 0.52);
 }
 
 .image-editor-text-input:focus {

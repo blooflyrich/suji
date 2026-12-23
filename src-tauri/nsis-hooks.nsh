@@ -47,10 +47,18 @@
   !else
     !warning "PP-OCRv5 det model not found; run scripts/prepare-pc-ocr-assets.ps1 before bundling NSIS."
   !endif
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Suji LAN Sync UDP 17320" dir=in action=allow protocol=UDP localport=17320 profile=any'
+  nsExec::ExecToLog 'netsh advfirewall firewall show rule name="Suji LAN Sync UDP 17320"'
   Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Suji LAN Sync TCP 17321" dir=in action=allow protocol=TCP localport=17321 profile=any'
+  ${If} $0 <> 0
+    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Suji LAN Sync UDP 17320" dir=in action=allow protocol=UDP localport=17320 profile=any'
+    Pop $0
+  ${EndIf}
+  nsExec::ExecToLog 'netsh advfirewall firewall show rule name="Suji LAN Sync TCP 17321"'
   Pop $0
+  ${If} $0 <> 0
+    nsExec::ExecToLog 'netsh advfirewall firewall add rule name="Suji LAN Sync TCP 17321" dir=in action=allow protocol=TCP localport=17321 profile=any'
+    Pop $0
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -64,8 +72,10 @@
 !macroend
 
 !macro NSIS_HOOK_POSTUNINSTALL
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Suji LAN Sync UDP 17320"'
-  Pop $0
-  nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Suji LAN Sync TCP 17321"'
-  Pop $0
+  ${If} $UpdateMode <> 1
+    nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Suji LAN Sync UDP 17320"'
+    Pop $0
+    nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="Suji LAN Sync TCP 17321"'
+    Pop $0
+  ${EndIf}
 !macroend

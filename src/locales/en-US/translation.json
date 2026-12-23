@@ -112,7 +112,9 @@
       "undo": "Undo (Ctrl+Z)",
       "undoLabel": "Undo",
       "redo": "Redo (Ctrl+Y)",
-      "redoLabel": "Redo"
+      "redoLabel": "Redo",
+      "backToTop": "Top",
+      "backToTopTitle": "Back to top"
     },
     "externalFile": {
       "label": "External File · {{path}}"

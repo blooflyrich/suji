@@ -292,11 +292,10 @@ object AnnotatorSpec {
                 val maxUnits = lines.maxOf { line ->
                     line.fold(0f) { acc, ch -> acc + if (ch.code > 127) 1f else 0.6f }
                 }.coerceAtLeast(1f)
-                val strokeHalf = if (obj.textBg) max(1.2f, fontSizePx * 0.07f) * 0.5f else 0f
-                val padX = if (obj.textBg) fontSizePx * 0.56f + strokeHalf else fontSizePx * 0.24f
-                val padY = if (obj.textBg) fontSizePx * 0.34f + strokeHalf else fontSizePx * 0.18f
+                val padX = fontSizePx * TEXT_PAD_X_RATIO
+                val padY = fontSizePx * TEXT_PAD_Y_RATIO
                 val halfW = (maxUnits * fontSizePx * 0.5f + padX) / safeW
-                val halfH = (lines.size * fontSizePx * 1.24f * 0.5f + padY) / safeH
+                val halfH = (lines.size * fontSizePx * TEXT_LINE_HEIGHT_RATIO * 0.5f + padY) / safeH
                 NormalizedRect(c.x - halfW, c.y - halfH, c.x + halfW, c.y + halfH)
             }
             else -> {

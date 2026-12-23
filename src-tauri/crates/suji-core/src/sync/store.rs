@@ -3,11 +3,13 @@
 //! 这是三层架构中"编排层 → 数据层"的接缝：真实实现由 NoteStore + SyncStateStore
 //! 组合而成；单测注入内存 mock。编排层只认这个 trait，不认具体文件布局。
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use async_trait::async_trait;
 
-use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState, SyncState};
+use crate::data::model::{
+    AttachmentMeta, CategorySyncEntry, NoteSyncMeta, PinnedTagsState, SyncState,
+};
 use crate::data::sidecars::SidecarSyncMeta;
 use crate::sync::error::SyncError;
 
@@ -102,6 +104,14 @@ pub trait SyncDataStore: Send + Sync {
         &self,
         _public_state: Option<&PinnedTagsState>,
         _vault_state: Option<&PinnedTagsState>,
+    ) -> Result<bool, SyncError> {
+        Ok(false)
+    }
+
+    /// v5.0.x：将收敛后的分类目录增删状态落盘（创建新分类、删除空分类目录，默认空操作兼容内存 mock）。
+    async fn save_categories_sync(
+        &self,
+        _categories: &BTreeMap<String, CategorySyncEntry>,
     ) -> Result<bool, SyncError> {
         Ok(false)
     }

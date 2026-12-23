@@ -270,11 +270,19 @@ pub async fn update_install(
         return Err(error);
     }
     state.clear_install_prepare(&request_id);
+    let sync_rt_state = app.try_state::<crate::sync_app::SyncRuntime>();
+    let sync_was_enabled = sync_rt_state
+        .as_ref()
+        .is_some_and(|rt| rt.get_settings().enabled);
+    if let Some(sync_rt) = sync_rt_state.as_ref() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), sync_rt.shutdown()).await;
+    }
+
     let paths = state.paths().clone();
     let result_paths = paths.clone();
     let current_version = state.current_version().to_string();
 
-    let result = async_runtime::spawn_blocking(move || {
+    let join_result = async_runtime::spawn_blocking(move || {
         let _task = task;
         let current_state = super::state::load_with_current_version(&paths, &current_version)?;
         let service = UpdateInstallService::from_env();
@@ -286,7 +294,19 @@ pub async fn update_install(
             "updateInstallTaskJoinFailed",
             format!("安装任务执行失败：{error}"),
         )
-    })?;
+    });
+
+    let result = match join_result {
+        Ok(res) => res,
+        Err(error) => {
+            if sync_was_enabled {
+                if let Some(sync_rt) = sync_rt_state.as_ref() {
+                    sync_rt.start();
+                }
+            }
+            return Err(error);
+        }
+    };
 
     match result {
         Ok(install_result) => {
@@ -304,12 +324,24 @@ pub async fn update_install(
                 }
             }
             if should_terminate {
+                if let Some(mcp_rt) = app.try_state::<crate::mcp_http::McpHttpRuntime>() {
+                    mcp_rt.stop();
+                }
                 desktop::mark_app_exiting(&app);
                 schedule_force_terminate_self();
+            } else if sync_was_enabled {
+                if let Some(sync_rt) = sync_rt_state.as_ref() {
+                    sync_rt.start();
+                }
             }
             Ok(install_result)
         }
         Err(error) => {
+            if sync_was_enabled {
+                if let Some(sync_rt) = sync_rt_state.as_ref() {
+                    sync_rt.start();
+                }
+            }
             let error_payload = load_saved_error_payload(
                 &result_paths,
                 &error,

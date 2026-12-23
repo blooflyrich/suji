@@ -114,6 +114,11 @@ import {
   type AndroidShortcutAction,
 } from "../features/platform/floatingBubble";
 import { useMobileRubberBand } from "../features/platform/useMobileRubberBand";
+import {
+  BackToTopButton,
+  readScrollViewportMetrics,
+  resolveCombinedBackToTopVisible,
+} from "./BackToTopButton";
 import { RecordingPill } from "./RecordingPill";
 import { SujiLogo } from "./SujiLogo";
 import {
@@ -840,6 +845,10 @@ export function MainWindow({
   const markdownHistoryRef = useRef<RichHistoryState>(createRichHistory(""));
   const windowLabelRef = useRef("main");
   const previewScrollRef = useRef<HTMLDivElement>(null);
+  const plainScrollRef = useRef<HTMLDivElement>(null);
+  const [showBackToTop, setShowBackToTop] = useState(false);
+  const backToTopRafRef = useRef<number>(0);
+  const scrollSyncSuppressUntilRef = useRef<number>(0);
   const scrollMaps = useRef<{
     editorToPreview: ScrollSyncMap;
     previewToEditor: ScrollSyncMap;
@@ -5649,14 +5658,92 @@ export function MainWindow({
     };
   }, [isLoading]);
 
+  const scheduleBackToTopEvaluation = useCallback(() => {
+    if (backToTopRafRef.current) return;
+    backToTopRafRef.current = requestAnimationFrame(() => {
+      backToTopRafRef.current = 0;
+      const viewports = isPlainNote
+        ? [readScrollViewportMetrics(plainScrollRef.current)]
+        : renderMode === "preview"
+          ? [readScrollViewportMetrics(previewScrollRef.current)]
+          : renderMode === "edit"
+            ? [readScrollViewportMetrics(contentRef.current)]
+            : [
+                readScrollViewportMetrics(previewScrollRef.current),
+                readScrollViewportMetrics(contentRef.current),
+              ];
+
+      if (
+        scrollSyncSuppressUntilRef.current > 0 &&
+        viewports.every((vp) => !vp || vp.scrollTop <= 2)
+      ) {
+        scrollSyncSuppressUntilRef.current = 0;
+      }
+
+      setShowBackToTop((prev) => {
+        const next = resolveCombinedBackToTopVisible(viewports, prev);
+        return prev === next ? prev : next;
+      });
+    });
+  }, [isPlainNote, renderMode]);
+
+  const handlePlainScroll = useCallback(() => {
+    scheduleBackToTopEvaluation();
+  }, [scheduleBackToTopEvaluation]);
+
   // Reset preview scroll & mobile floating capsule on note/mode switch
   useEffect(() => {
     if (previewScrollRef.current) {
       previewScrollRef.current.scrollTop = 0;
     }
     lastPreviewScrollTopRef.current = 0;
+    scrollSyncSuppressUntilRef.current = 0;
     setMobilePreviewCapsuleHidden(false);
-  }, [selectedId, mobilePane, renderMode]);
+    setShowBackToTop(false);
+    scheduleBackToTopEvaluation();
+  }, [selectedId, mobilePane, renderMode, scheduleBackToTopEvaluation]);
+
+  useEffect(() => {
+    if (!selectedId || isLoading) {
+      setShowBackToTop(false);
+    }
+    const onResize = () => scheduleBackToTopEvaluation();
+    window.addEventListener("resize", onResize);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      cancelAnimationFrame(backToTopRafRef.current);
+      backToTopRafRef.current = 0;
+    };
+  }, [selectedId, isLoading, scheduleBackToTopEvaluation]);
+
+  const handleScrollToTop = useCallback(() => {
+    const candidates: (HTMLElement | null)[] = isPlainNote
+      ? [plainScrollRef.current]
+      : renderMode === "preview"
+        ? [previewScrollRef.current]
+        : renderMode === "edit"
+          ? [contentRef.current]
+          : [previewScrollRef.current, contentRef.current];
+
+    const targets = candidates.filter((el): el is HTMLElement => el !== null && el.scrollTop > 0);
+    if (targets.length === 0) {
+      setShowBackToTop(false);
+      return;
+    }
+
+    if (targets.length > 1) {
+      cancelScheduledScrollSync();
+      scrollSyncSuppressUntilRef.current = performance.now() + 700;
+    }
+
+    for (const el of targets) {
+      if (typeof el.scrollTo === "function") {
+        el.scrollTo({ top: 0, behavior: "smooth" });
+      } else {
+        el.scrollTop = 0;
+      }
+    }
+  }, [cancelScheduledScrollSync, isPlainNote, renderMode]);
 
   const releaseScrollSourceAfterPaint = useCallback((source: "editor" | "preview") => {
     cancelAnimationFrame(scrollReleaseRafRef.current);
@@ -5690,6 +5777,8 @@ export function MainWindow({
   );
 
   const handleEditorScroll = useCallback(() => {
+    scheduleBackToTopEvaluation();
+    if (performance.now() < scrollSyncSuppressUntilRef.current) return;
     if (viewMode !== "split" || !scrollSyncEnabled || !scrollMaps.current) return;
     if (scrollSource.current === "preview") return;
 
@@ -5697,9 +5786,10 @@ export function MainWindow({
     cancelAnimationFrame(scrollReleaseRafRef.current);
     scrollReleaseRafRef.current = 0;
     scheduleSyncedScroll("editor");
-  }, [scheduleSyncedScroll, scrollSyncEnabled, viewMode]);
+  }, [scheduleBackToTopEvaluation, scheduleSyncedScroll, scrollSyncEnabled, viewMode]);
 
   const handlePreviewScroll = useCallback(() => {
+    scheduleBackToTopEvaluation();
     if (isMobile && renderMode === "preview" && previewScrollRef.current) {
       const top = previewScrollRef.current.scrollTop;
       const delta = top - lastPreviewScrollTopRef.current;
@@ -5713,6 +5803,7 @@ export function MainWindow({
       lastPreviewScrollTopRef.current = top;
     }
 
+    if (performance.now() < scrollSyncSuppressUntilRef.current) return;
     if (viewMode !== "split" || !scrollSyncEnabled || !scrollMaps.current) return;
     if (scrollSource.current === "editor") return;
 
@@ -5720,7 +5811,14 @@ export function MainWindow({
     cancelAnimationFrame(scrollReleaseRafRef.current);
     scrollReleaseRafRef.current = 0;
     scheduleSyncedScroll("preview");
-  }, [isMobile, renderMode, scheduleSyncedScroll, scrollSyncEnabled, viewMode]);
+  }, [
+    isMobile,
+    renderMode,
+    scheduleBackToTopEvaluation,
+    scheduleSyncedScroll,
+    scrollSyncEnabled,
+    viewMode,
+  ]);
 
   useEffect(() => cancelScheduledScrollSync, [cancelScheduledScrollSync]);
 
@@ -8328,7 +8426,7 @@ export function MainWindow({
                 <div
                   key={renderMode}
                   ref={splitContainerRef}
-                  className="flex-1 flex min-h-0 animate-view-fade"
+                  className="relative flex-1 flex min-h-0 animate-view-fade"
                 >
                   {!selectedId && !isLoading ? (
                     <div className="flex-1 flex items-center justify-center text-[13px] text-ink-ghost">
@@ -8527,6 +8625,8 @@ export function MainWindow({
                           <div className="relative flex-1 min-h-0">
                             <div
                               key={selectedId ?? "empty"}
+                              ref={plainScrollRef}
+                              onScroll={isPlainNote ? handlePlainScroll : undefined}
                               className={`w-full h-full ${
                                 isPlainNote
                                   ? `${isMobile ? "px-5 pt-2 pb-6" : "px-6 pb-4"} overflow-y-auto overscroll-contain`
@@ -8772,6 +8872,25 @@ export function MainWindow({
                           </div>
                         </div>
                       )}
+                      <BackToTopButton
+                        visible={
+                          showBackToTop &&
+                          !isLoading &&
+                          Boolean(selectedId) &&
+                          !recorder.isRecording
+                        }
+                        label={t("main.editor.backToTop", { defaultValue: "顶部" })}
+                        title={t("main.editor.backToTopTitle", { defaultValue: "回到顶部" })}
+                        isMobile={isMobile}
+                        liftForBottomCapsule={
+                          isMobile &&
+                          !isPlainNote &&
+                          renderMode === "preview" &&
+                          !mobilePreviewCapsuleHidden &&
+                          !recorder.isRecording
+                        }
+                        onClick={handleScrollToTop}
+                      />
                     </>
                   )}
                 </div>

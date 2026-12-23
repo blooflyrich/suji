@@ -225,8 +225,6 @@ object AnnotatorBitmapIo {
     ) {
         val m = measureTextLayout(obj, minSide, paint, scratch) ?: return
         val textSize = m.textSize
-        val lineH = m.lineHeight
-        val totalH = m.totalHeight
         val isLightInk = AnnotatorSpec.isLightColor(obj.colorArgb)
 
         if (obj.textBg) {
@@ -243,24 +241,19 @@ object AnnotatorBitmapIo {
             paint.color = if (isLightInk) 0xD21A1C1A.toInt() else 0xEBFFFDF8.toInt()
             canvas.drawRoundRect(rect, corner, corner, paint)
             paint.style = Paint.Style.STROKE
-            paint.strokeWidth = m.strokeWidth
+            paint.strokeWidth = m.borderStrokeWidth
             paint.color = obj.colorArgb
             canvas.drawRoundRect(rect, corner, corner, paint)
         }
 
-        val fm = paint.fontMetrics
-        val firstCenterY = ty - totalH * 0.5f + lineH * 0.5f
+        // 带底色与无底色均以纯填充 + 光学居中基线绘制（零额外文字描边，确保字重完全一致）
+        paint.style = Paint.Style.FILL
+        paint.strokeWidth = 0f
+        paint.color = obj.colorArgb
+        paint.textAlign = Paint.Align.CENTER
+        val drawX = m.lineDrawX(tx)
         m.lines.forEachIndexed { idx, line ->
-            val baseY = firstCenterY + idx * lineH - (fm.ascent + fm.descent) * 0.5f
-            if (!obj.textBg) {
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = textSize * 0.16f
-                paint.color = if (isLightInk) 0xCC161614.toInt() else 0xE6FFFFFF.toInt()
-                canvas.drawText(line, tx, baseY, paint)
-            }
-            paint.style = Paint.Style.FILL
-            paint.color = obj.colorArgb
-            canvas.drawText(line, tx, baseY, paint)
+            canvas.drawText(line, drawX, m.baselineY(ty, idx), paint)
         }
     }
 

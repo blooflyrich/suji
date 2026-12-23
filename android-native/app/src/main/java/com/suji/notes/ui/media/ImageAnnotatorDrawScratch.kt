@@ -32,6 +32,7 @@ class AnnotatorDrawScratch {
     val shadowRectF = RectF()
     val srcRect = Rect()
     val dstRect = Rect()
+    val textBoundsRect = Rect()
     val filterPaint = Paint(Paint.FILTER_BITMAP_FLAG)
     val blockyPaint = Paint().apply { isFilterBitmap = false; isAntiAlias = false }
     val mosaicFallbackPaint = Paint().apply { style = Paint.Style.FILL; color = 0xD8CFCAC0.toInt() }
@@ -209,6 +210,23 @@ internal fun computeCommittedLayerSize(fitW: Float, fitH: Float, maxEdge: Int = 
     return (safeW * ratio).roundToInt().coerceAtLeast(1) to (safeH * ratio).roundToInt().coerceAtLeast(1)
 }
 
+internal const val TEXT_LINE_HEIGHT_RATIO = 1.24f
+internal const val TEXT_PAD_X_RATIO = 0.52f
+internal const val TEXT_PAD_Y_RATIO = 0.34f
+internal const val TEXT_CARD_BORDER_RATIO = 0.06f
+internal const val TEXT_CARD_MIN_BORDER_PX = 1.2f
+internal const val TEXT_REFERENCE_SAMPLE = "国Hg"
+
+internal data class TextLineMeasurement(
+    val advanceWidth: Float,
+    val inkTop: Float,
+    val inkBottom: Float,
+    val inkWidth: Float = advanceWidth,
+    val inkLeft: Float = 0f,
+    val inkRight: Float = advanceWidth,
+    val hasInkBounds: Boolean = true
+)
+
 internal data class TextLayoutMetrics(
     val lines: List<String>,
     val textSize: Float,
@@ -217,12 +235,72 @@ internal data class TextLayoutMetrics(
     val totalHeight: Float,
     val padX: Float,
     val padY: Float,
-    val strokeWidth: Float
+    val borderStrokeWidth: Float,
+    val firstBaselineOffsetY: Float,
+    val firstInkTop: Float,
+    val lastInkBottom: Float,
+    val singleLineOffsetX: Float = 0f
 ) {
-    val cardHalfW: Float get() = maxLineWidth * 0.5f + padX
-    val cardHalfH: Float get() = totalHeight * 0.5f + padY
-    val outerHalfW: Float get() = cardHalfW + strokeWidth * 0.5f
-    val outerHalfH: Float get() = cardHalfH + strokeWidth * 0.5f
+    /** 带底色与无底色共享完全一致的外接半宽/半高（画布绘制、选框、命中、缩放与导出同源）。 */
+    val outerHalfW: Float get() = maxLineWidth * 0.5f + padX
+    val outerHalfH: Float get() = totalHeight * 0.5f + padY
+    /** 卡片描边向内半宽偏移，确保外缘严格贴齐 `outerHalfW / outerHalfH` 零漂移。 */
+    val cardHalfW: Float get() = (outerHalfW - borderStrokeWidth * 0.5f).coerceAtLeast(1f)
+    val cardHalfH: Float get() = (outerHalfH - borderStrokeWidth * 0.5f).coerceAtLeast(1f)
+
+    fun baselineY(centerY: Float, lineIndex: Int): Float =
+        centerY + firstBaselineOffsetY + lineIndex * lineHeight
+
+    fun lineDrawX(centerX: Float): Float =
+        centerX + if (lines.size == 1) singleLineOffsetX else 0f
+
+    fun inkBlockTopY(centerY: Float): Float = baselineY(centerY, 0) + firstInkTop
+    fun inkBlockBottomY(centerY: Float): Float = baselineY(centerY, lines.lastIndex) + lastInkBottom
+}
+
+/** 纯 Kotlin 文字几何与光学居中计算核心（零 Android `Paint` 依赖，供 JVM 单测直接覆盖）。 */
+internal fun computeTextLayoutMetrics(
+    obj: AnnotatorObject,
+    minSide: Float,
+    measureLine: (line: String, textSize: Float) -> TextLineMeasurement
+): TextLayoutMetrics? {
+    val lines = obj.text.trimEnd().split('\n').ifEmpty { return null }
+    if (lines.all { it.isBlank() }) return null
+    val textSize = AnnotatorSpec.computeTextSizePx(obj.widthFraction, obj.scale, minSide)
+    val lineH = textSize * TEXT_LINE_HEIGHT_RATIO
+    val measured = lines.map { measureLine(it, textSize) }
+    var cachedRef: TextLineMeasurement? = null
+    fun ref(): TextLineMeasurement = cachedRef ?: measureLine(TEXT_REFERENCE_SAMPLE, textSize).also { cachedRef = it }
+
+    val maxLineW = measured.maxOf { max(it.advanceWidth, it.inkWidth) }.coerceAtLeast(textSize)
+    val firstM = measured.first()
+    val lastM = measured.last()
+    val firstInkTop = if (lines.first().isNotBlank() && firstM.hasInkBounds) firstM.inkTop else ref().inkTop
+    val lastInkBottom = if (lines.last().isNotBlank() && lastM.hasInkBounds) lastM.inkBottom else ref().inkBottom
+    val inkBlockH = ((lines.size - 1) * lineH + (lastInkBottom - firstInkTop)).coerceAtLeast(0f)
+    val totalH = max(lines.size * lineH, inkBlockH)
+    val firstBaselineOffsetY = -((lines.size - 1) * lineH + firstInkTop + lastInkBottom) * 0.5f
+    val singleLineOffsetX = if (lines.size == 1 && firstM.hasInkBounds && firstM.inkRight > firstM.inkLeft) {
+        firstM.advanceWidth * 0.5f - (firstM.inkLeft + firstM.inkRight) * 0.5f
+    } else 0f
+
+    val padX = textSize * TEXT_PAD_X_RATIO
+    val padY = textSize * TEXT_PAD_Y_RATIO
+    val borderStrokeW = if (obj.textBg) max(TEXT_CARD_MIN_BORDER_PX, textSize * TEXT_CARD_BORDER_RATIO) else 0f
+    return TextLayoutMetrics(
+        lines = lines,
+        textSize = textSize,
+        lineHeight = lineH,
+        maxLineWidth = maxLineW,
+        totalHeight = totalH,
+        padX = padX,
+        padY = padY,
+        borderStrokeWidth = borderStrokeW,
+        firstBaselineOffsetY = firstBaselineOffsetY,
+        firstInkTop = firstInkTop,
+        lastInkBottom = lastInkBottom,
+        singleLineOffsetX = singleLineOffsetX
+    )
 }
 
 internal fun measureTextLayout(
@@ -231,19 +309,44 @@ internal fun measureTextLayout(
     paint: Paint,
     scratch: AnnotatorDrawScratch? = null
 ): TextLayoutMetrics? {
-    val lines = obj.text.trimEnd().split('\n').ifEmpty { return null }
-    if (lines.all { it.isBlank() }) return null
-    val textSize = AnnotatorSpec.computeTextSizePx(obj.widthFraction, obj.scale, minSide)
-    paint.typeface = scratch?.boldTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-    paint.textSize = textSize
+    val bounds = scratch?.textBoundsRect ?: Rect()
+    val metrics = computeTextLayoutMetrics(obj, minSide) { line, textSize ->
+        paint.isAntiAlias = true
+        paint.typeface = scratch?.boldTypeface ?: Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        paint.textSize = textSize
+        paint.style = Paint.Style.FILL
+        paint.strokeWidth = 0f
+        paint.textAlign = Paint.Align.LEFT
+        val advW = paint.measureText(line)
+        val hasInk = if (line.isNotBlank()) {
+            paint.getTextBounds(line, 0, line.length, bounds)
+            bounds.bottom > bounds.top
+        } else false
+        if (hasInk) {
+            TextLineMeasurement(
+                advanceWidth = advW,
+                inkTop = bounds.top.toFloat(),
+                inkBottom = bounds.bottom.toFloat(),
+                inkWidth = (bounds.right - bounds.left).toFloat().coerceAtLeast(0f),
+                inkLeft = bounds.left.toFloat(),
+                inkRight = bounds.right.toFloat(),
+                hasInkBounds = true
+            )
+        } else {
+            val fm = paint.fontMetrics
+            TextLineMeasurement(
+                advanceWidth = advW,
+                inkTop = fm.ascent,
+                inkBottom = fm.descent,
+                inkWidth = advW,
+                inkLeft = 0f,
+                inkRight = advW,
+                hasInkBounds = false
+            )
+        }
+    } ?: return null
     paint.textAlign = Paint.Align.CENTER
-    val lineH = textSize * 1.24f
-    val maxLineW = lines.maxOf { paint.measureText(it) }.coerceAtLeast(textSize)
-    val totalH = lines.size * lineH
-    val padX = if (obj.textBg) textSize * 0.56f else textSize * 0.24f
-    val padY = if (obj.textBg) textSize * 0.34f else textSize * 0.18f
-    val strokeW = if (obj.textBg) max(1.2f, textSize * 0.07f) else 0f
-    return TextLayoutMetrics(lines, textSize, lineH, maxLineW, totalH, padX, padY, strokeW)
+    return metrics
 }
 
 internal fun measureAnnotatorObjectBounds(

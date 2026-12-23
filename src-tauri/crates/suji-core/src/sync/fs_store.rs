@@ -11,7 +11,7 @@
 //! 全部是本地文件 IO，无任何网络依赖。
 
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeMap, BTreeSet, HashSet},
     fs,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -21,7 +21,9 @@ use async_trait::async_trait;
 use chrono::Utc;
 
 use crate::data::hash::sha256_hex;
-use crate::data::model::{AttachmentMeta, NoteSyncMeta, PinnedTagsState, SyncState};
+use crate::data::model::{
+    AttachmentMeta, CategorySyncEntry, NoteSyncMeta, PinnedTagsState, SyncState,
+};
 use crate::data::sidecars::{
     safe_sidecar_rel_path, OcrSidecarV1, SidecarSyncMeta, MAX_SIDECAR_BYTES, OCR_SIDECARS_SUBDIR,
 };
@@ -162,6 +164,10 @@ impl SyncDataStore for FsSyncStore {
             }
             if state.vault_pinned_tags != inputs.vault_pinned_tags {
                 state.vault_pinned_tags = inputs.vault_pinned_tags;
+                changed = true;
+            }
+            if state.categories != inputs.categories {
+                state.categories = inputs.categories;
                 changed = true;
             }
             if changed {
@@ -603,6 +609,36 @@ impl SyncDataStore for FsSyncStore {
             self.notify_ui();
         }
         Ok(changed)
+    }
+
+    async fn save_categories_sync(
+        &self,
+        categories: &BTreeMap<String, CategorySyncEntry>,
+    ) -> Result<bool, SyncError> {
+        let note_store = self.note_store.clone();
+        let cats_owned = categories.clone();
+        let pending_batch = self.pending_batch.clone();
+        let (ui_changed, should_notify) = run_blocking(move || {
+            let mut guard = pending_batch.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(batch) = guard.as_mut() {
+                let (meta_dirty, ui_changed) = note_store
+                    .sync_apply_categories_in_memory(&mut batch.metadata, &cats_owned)
+                    .map_err(|e| SyncError::new("data", e.message))?;
+                batch.meta_dirty |= meta_dirty;
+                batch.ui_changed |= ui_changed;
+                return Ok((ui_changed, false));
+            }
+            drop(guard);
+            let ui_changed = note_store
+                .sync_apply_categories(&cats_owned)
+                .map_err(|e| SyncError::new("data", e.message))?;
+            Ok((ui_changed, ui_changed))
+        })
+        .await?;
+        if should_notify {
+            self.notify_ui();
+        }
+        Ok(ui_changed)
     }
 
     async fn begin_commit_batch(&self) {

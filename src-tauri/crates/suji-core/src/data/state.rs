@@ -107,6 +107,10 @@ impl SyncStateStore {
                         &merged.vault_pinned_tags,
                         &on_disk.vault_pinned_tags,
                     );
+                    merged.categories = crate::data::model::merge_category_maps(
+                        &merged.categories,
+                        &on_disk.categories,
+                    );
                 }
             }
         }

@@ -418,15 +418,7 @@ fn execute_apply(
 
     persist_pending_verification_state(command, log)?;
     cleanup_after_install(command, log)?;
-    if let Err(code) = relaunch_target(&applied_update.launch_target, log) {
-        let failure_code = if let Some(rollback) = applied_update.rollback.as_ref() {
-            rollback_applied_update(rollback, log).err().unwrap_or(code)
-        } else {
-            code
-        };
-        persist_failed_state(command, failure_code, log)?;
-        return Err(failure_code);
-    }
+    // 先写 relaunch handoff 标记再拉起新版进程，避免新版先启动触发清理时导致 watchdog 误判失败、双开争抢端口。
     if let Err(error) = write_relaunch_marker(command, log) {
         let _ = write_log_line(
             log,
@@ -436,7 +428,24 @@ fn execute_apply(
             ),
         );
     }
-    cleanup_applied_update(&applied_update, log)?;
+    if let Err(code) = relaunch_target(&applied_update.launch_target, log) {
+        let _ = fs::remove_file(relaunch_marker_path(command));
+        let failure_code = if let Some(rollback) = applied_update.rollback.as_ref() {
+            rollback_applied_update(rollback, log).err().unwrap_or(code)
+        } else {
+            code
+        };
+        persist_failed_state(command, failure_code, log)?;
+        return Err(failure_code);
+    }
+    if let Err(error) = cleanup_applied_update(&applied_update, log) {
+        let _ = write_log_line(
+            log,
+            &format!(
+                "cleanup after relaunch encountered error ({error:?}); still writing completion marker"
+            ),
+        );
+    }
     write_completion_marker(command, log)
 }
 
@@ -892,7 +901,7 @@ fn install_windows_installer(
             "exe" => {
                 write_log_line(log, "launching Windows NSIS installer")?;
                 let exit_code =
-                    shell_execute_installer(&prepared_installer.installer_path, "/S", log)?;
+                    shell_execute_installer(&prepared_installer.installer_path, "/S /UPDATE", log)?;
                 if exit_code != 0 {
                     write_log_line(log, &format!("installer exited with code {exit_code}"))?;
                     return Err(map_installer_exit(
@@ -1699,6 +1708,23 @@ fn backup_windows_registry_state(
 }
 
 #[cfg(target_os = "windows")]
+fn run_reg_query_utf8(raw_query_args: &str) -> Option<String> {
+    // 切换 cmd 输出代码页为 UTF-8（chcp 65001），防止中文路径（如「素记」）在非 UTF-8
+    // 默认代码页下输出非 UTF-8 字节导致 String::from_utf8 丢弃注册表查询结果。
+    let raw = format!(
+        r#"/c chcp 65001 >nul & "{}" {raw_query_args}"#,
+        reg_exe_path().display()
+    );
+    Command::new("cmd")
+        .raw_arg(&raw)
+        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
+        .output()
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| String::from_utf8(output.stdout).ok())
+}
+
+#[cfg(target_os = "windows")]
 fn query_windows_install_record_from_registry(
     exe_name: &str,
     expected_target_path: Option<&Path>,
@@ -1711,20 +1737,14 @@ fn query_windows_install_record_from_registry(
     ];
 
     ROOTS.iter().find_map(|root| {
-        let key_path = Command::new(reg_exe_path())
-            .args(["query", root, "/s", "/f", exe_name])
-            .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-            .output()
-            .ok()
-            .filter(|output| output.status.success())
-            .and_then(|output| String::from_utf8(output.stdout).ok())
-            .and_then(|output| {
-                parse_windows_install_registry_key_from_search_output(
-                    &output,
-                    exe_name,
-                    expected_target_path,
-                )
-            })?;
+        let raw_args = format!(r#"query {} /s /f "{}""#, root, exe_name.replace('"', ""));
+        let key_path = run_reg_query_utf8(&raw_args).and_then(|output| {
+            parse_windows_install_registry_key_from_search_output(
+                &output,
+                exe_name,
+                expected_target_path,
+            )
+        })?;
         query_windows_install_registry_record(&key_path, exe_name, expected_target_path)
     })
 }
@@ -1744,16 +1764,10 @@ fn query_windows_install_registry_record(
     exe_name: &str,
     expected_target_path: Option<&Path>,
 ) -> Option<WindowsRegistryInstallRecord> {
-    Command::new(reg_exe_path())
-        .args(["query", key_path])
-        .creation_flags(windows_sys::Win32::System::Threading::CREATE_NO_WINDOW)
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .and_then(|output| String::from_utf8(output.stdout).ok())
-        .and_then(|output| {
-            parse_windows_install_registry_record_output(&output, exe_name, expected_target_path)
-        })
+    let raw_args = format!(r#"query "{}""#, key_path.replace('"', ""));
+    run_reg_query_utf8(&raw_args).and_then(|output| {
+        parse_windows_install_registry_record_output(&output, exe_name, expected_target_path)
+    })
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -2036,6 +2050,25 @@ fn build_silent_windows_uninstall_command(record: &WindowsRegistryInstallRecord)
         return Some(command.to_string());
     }
     Some(format!("{command} /S"))
+}
+
+/// 回滚前执行静默卸载时为 NSIS 卸载命令附加 `/UPDATE`，避免误删防火墙规则与快捷方式。
+#[cfg(any(target_os = "windows", test))]
+fn append_nsis_update_flag_if_needed(command: &str) -> String {
+    let trimmed = command.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.contains("msiexec") || contains_windows_command_flag(&lower, "/update") {
+        return trimmed.to_string();
+    }
+    if let Some(idx) = trimmed.find("_?=") {
+        let (before, after) = trimmed.split_at(idx);
+        let before_trimmed = before.trim_end();
+        if before_trimmed.is_empty() {
+            return format!("/UPDATE {after}");
+        }
+        return format!("{before_trimmed} /UPDATE {after}");
+    }
+    format!("{trimmed} /UPDATE")
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -2554,7 +2587,7 @@ fn best_effort_uninstall_windows_installation(
         )?;
         return Ok(());
     };
-    let Some(command_text) = build_silent_windows_uninstall_command(&record) else {
+    let Some(raw_command_text) = build_silent_windows_uninstall_command(&record) else {
         write_log_line(
             log,
             &format!(
@@ -2564,6 +2597,7 @@ fn best_effort_uninstall_windows_installation(
         )?;
         return Ok(());
     };
+    let command_text = append_nsis_update_flag_if_needed(&raw_command_text);
 
     write_log_line(
         log,
@@ -4009,5 +4043,62 @@ HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall\FloralNot
         let exit_code = run_cli(vec![OsString::from("--mode"), OsString::from("invalid")]);
 
         assert_eq!(exit_code, UpdateHelperExitCode::InvalidArguments);
+    }
+
+    #[test]
+    fn parses_chinese_windows_install_path_from_registry_output() {
+        let output = r#"
+HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall\素记
+    DisplayIcon    REG_SZ    e:\Program Files\素记\suji.exe,0
+    InstallLocation    REG_SZ    e:\Program Files\素记
+    UninstallString    REG_SZ    "e:\Program Files\素记\uninstall.exe"
+"#;
+        let expected = Path::new(r"e:\Program Files\素记\suji.exe");
+
+        let matched_key = parse_windows_install_registry_key_from_search_output(
+            output,
+            "suji.exe",
+            Some(expected),
+        );
+        assert_eq!(
+            matched_key.as_deref(),
+            Some(r"HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Uninstall\素记")
+        );
+
+        let record =
+            parse_windows_install_registry_record_output(output, "suji.exe", Some(expected))
+                .expect("parse Chinese registry record");
+        assert_eq!(
+            record.install_dir,
+            Some(PathBuf::from(r"e:\Program Files\素记"))
+        );
+        assert_eq!(
+            record.uninstall_command.as_deref(),
+            Some(r#""e:\Program Files\素记\uninstall.exe""#)
+        );
+    }
+
+    #[test]
+    fn append_nsis_update_flag_if_needed_handles_nsis_and_msi() {
+        assert_eq!(
+            append_nsis_update_flag_if_needed(r#""e:\Program Files\素记\uninstall.exe" /S"#),
+            r#""e:\Program Files\素记\uninstall.exe" /S /UPDATE"#
+        );
+        assert_eq!(
+            append_nsis_update_flag_if_needed(
+                r#""e:\Program Files\素记\uninstall.exe" /S _?=e:\Program Files\素记"#
+            ),
+            r#""e:\Program Files\素记\uninstall.exe" /S /UPDATE _?=e:\Program Files\素记"#
+        );
+        assert_eq!(
+            append_nsis_update_flag_if_needed(r#""C:\App\uninstall.exe" /S /UPDATE"#),
+            r#""C:\App\uninstall.exe" /S /UPDATE"#
+        );
+        assert_eq!(
+            append_nsis_update_flag_if_needed(
+                r#"msiexec.exe /x {ABCDEF12-3456-7890-ABCD-EF1234567890} /qn /norestart"#
+            ),
+            r#"msiexec.exe /x {ABCDEF12-3456-7890-ABCD-EF1234567890} /qn /norestart"#
+        );
     }
 }

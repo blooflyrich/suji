@@ -73,6 +73,9 @@ pub enum UpdateTaskKind {
 }
 
 const DOWNLOAD_RETENTION: Duration = Duration::from_secs(3 * 24 * 60 * 60);
+/// 保留 staging 目录中刚写入的标记/回滚目录至少 5 分钟，避免新版重启后立即清理仍在运行中的
+/// helper / watchdog 所依赖的 `.relaunching` / `.done` 交接标记。
+const STAGING_RETENTION: Duration = Duration::from_secs(5 * 60);
 const MAX_INSTALL_LOGS: usize = 20;
 
 impl UpdateTaskKind {
@@ -495,7 +498,7 @@ fn cleanup_update_artifacts(
 }
 
 fn cleanup_staging_entries(paths: &UpdatePaths) -> Result<(), AppError> {
-    prune_dir_entries(&paths.staging_dir(), Duration::ZERO, |_| true)
+    prune_dir_entries(&paths.staging_dir(), STAGING_RETENTION, |_| true)
 }
 
 fn cleanup_download_entries(
@@ -756,5 +759,24 @@ mod tests {
             state.poll_install_prepare(&request_id),
             InstallPrepareState::Ready
         );
+    }
+
+    #[test]
+    fn cleanup_staging_entries_preserves_fresh_handoff_markers() {
+        let paths = test_paths("updater-cleanup-staging-preserves-fresh");
+        let staging = paths.staging_dir();
+        fs::create_dir_all(&staging).expect("create staging dir");
+        let relaunching = staging.join("helper.relaunching");
+        let done = staging.join("helper.done");
+        fs::write(&relaunching, "relaunching\n").expect("write relaunch marker");
+        fs::write(&done, "completed\n").expect("write completion marker");
+
+        cleanup_staging_entries(&paths).expect("cleanup staging entries");
+
+        assert!(
+            relaunching.exists(),
+            "fresh relaunch marker should be preserved"
+        );
+        assert!(done.exists(), "fresh completion marker should be preserved");
     }
 }

@@ -150,6 +150,8 @@
     <string name="tr_main_category_rename">重新命名</string>
     <string name="tr_main_category_uncategorized">未分類</string>
     <string name="tr_main_confirm_unsaved_external_file">「%1$s」有未儲存的變更，是否儲存到原檔案？</string>
+    <string name="tr_main_editor_back_to_top">頂部</string>
+    <string name="tr_main_editor_back_to_top_title">回到頂部</string>
     <string name="tr_main_editor_confirm_delete">確認刪除？</string>
     <string name="tr_main_editor_content_placeholder">開始寫作……</string>
     <string name="tr_main_editor_empty_hint">選擇或新增一篇筆記</string>

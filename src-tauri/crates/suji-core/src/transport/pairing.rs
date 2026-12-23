@@ -212,13 +212,7 @@ impl PairingStore {
     }
 
     pub fn save(&self, record: &PairingRecord) -> Result<(), TransportError> {
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| TransportError::new("io", format!("创建配对目录失败: {e}")))?;
-        }
-        let bytes = serde_json::to_vec_pretty(record)
-            .map_err(|e| TransportError::new("io", format!("序列化配对信息失败: {e}")))?;
-        fs::write(&self.path, bytes)
+        crate::json_io::write_json_atomic(&self.path, record)
             .map_err(|e| TransportError::new("io", format!("写入配对信息失败: {e}")))?;
         let stamp = read_pairing_stamp(&self.path);
         if let Ok(mut guard) = self.cache.write() {

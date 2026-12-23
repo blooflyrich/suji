@@ -650,9 +650,7 @@ pub extern "system" fn Java_com_suji_notes_core_SujiBridge_nativeCategoriesCreat
 ) -> jstring {
     let res = get_string(&mut env, &name_j).and_then(|n| default_store()?.create_category(&n));
     if res.is_ok() {
-        if let Some(core) = CORE.get() {
-            core.sink.emit("notes-changed", "");
-        }
+        notify_changed();
     }
     app_result_json(&mut env, res.map(|_| true))
 }

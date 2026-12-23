@@ -20,7 +20,11 @@ pub struct LanTransport {
 }
 
 impl LanTransport {
-    pub fn new(local_device_id: impl Into<String>, tcp_port: u16, pairings: Option<PairingStore>) -> Self {
+    pub fn new(
+        local_device_id: impl Into<String>,
+        tcp_port: u16,
+        pairings: Option<PairingStore>,
+    ) -> Self {
         let id = local_device_id.into();
         Self {
             discovery: udp::UdpDiscovery::new(id.clone(), tcp_port),
@@ -43,6 +47,11 @@ impl LanTransport {
     /// 停止发现循环（关闭总开关时调用，确保无广播/连接）。
     pub async fn stop(&self) {
         self.discovery.stop_loops().await;
+    }
+
+    /// 发现循环当前是否已成功绑定端口并运行中。
+    pub fn is_running(&self) -> bool {
+        self.discovery.is_running()
     }
 
     /// 立即发送一轮局域网广播 + 历史对端单播探测（用于前台唤醒或 WiFi 恢复后加速发现）。

@@ -169,6 +169,59 @@ impl PinnedTagsState {
     }
 }
 
+/// v5.0.x：分类目录增删改 LWW 状态条目（支持跨设备局域网同步与删除墓碑传播）。
+///
+/// 采用 `(updated_at, device_id, deleted)` 确定性全序裁决：
+/// - 删除分类写入 `deleted = true` 墓碑，防止对端仍存在的旧目录在同步时复活；
+/// - 存量未记录过的磁盘目录在 `sync_state_inputs` 中以静态基线 `updated_at = 1` 参与比较，
+///   确保任意真实删除（真实毫秒时间戳 `>> 1`）都能击败升级前旧端的存量空目录；
+/// - 不纳入 `state_fingerprint()`，与 v4.0.x / v5.0.0 旧端完全向后兼容。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct CategorySyncEntry {
+    #[serde(default)]
+    pub deleted: bool,
+    #[serde(default, skip_serializing_if = "is_zero_i64")]
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub device_id: String,
+}
+
+impl CategorySyncEntry {
+    pub fn a_wins(a: &Self, b: &Self) -> bool {
+        (a.updated_at, a.device_id.as_str(), a.deleted)
+            > (b.updated_at, b.device_id.as_str(), b.deleted)
+    }
+
+    pub fn pick_winner(a: &Self, b: &Self) -> Self {
+        if Self::a_wins(a, b) {
+            a.clone()
+        } else if Self::a_wins(b, a) {
+            b.clone()
+        } else {
+            a.clone()
+        }
+    }
+}
+
+/// 确定性合并两端分类状态表（对称幂等：`merge(A, B) == merge(B, A)`）。
+pub fn merge_category_maps(
+    a: &BTreeMap<String, CategorySyncEntry>,
+    b: &BTreeMap<String, CategorySyncEntry>,
+) -> BTreeMap<String, CategorySyncEntry> {
+    let mut merged = BTreeMap::new();
+    for (k, v) in a {
+        merged.insert(k.clone(), v.clone());
+    }
+    for (k, v) in b {
+        merged
+            .entry(k.clone())
+            .and_modify(|cur| *cur = CategorySyncEntry::pick_winner(cur, v))
+            .or_insert_with(|| v.clone());
+    }
+    merged
+}
+
 /// 本机持久化的完整同步状态表（对应 sync-state.json）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -193,6 +246,9 @@ pub struct SyncState {
     /// v4.0.1：私密暗匣置顶印签有序列表及 LWW 时钟（与公开作用域物理隔离，不纳入写保护指纹）。
     #[serde(default, skip_serializing_if = "PinnedTagsState::is_empty_default")]
     pub vault_pinned_tags: PinnedTagsState,
+    /// v5.0.x：分类目录增删改 LWW 状态表（不纳入写保护指纹，兼容旧端）。
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub categories: BTreeMap<String, CategorySyncEntry>,
 }
 
 impl SyncState {
@@ -205,6 +261,7 @@ impl SyncState {
             merge_streak: BTreeMap::new(),
             pinned_tags: PinnedTagsState::default(),
             vault_pinned_tags: PinnedTagsState::default(),
+            categories: BTreeMap::new(),
         }
     }
 }
@@ -298,5 +355,49 @@ mod tests {
         let parsed: DocState = serde_json::from_str(json).unwrap();
         assert!(!parsed.deleted);
         assert_eq!(parsed.deleted_at, None);
+    }
+
+    #[test]
+    fn category_sync_entry_lww_and_merge_are_symmetric() {
+        let mut a = BTreeMap::new();
+        let mut b = BTreeMap::new();
+        a.insert(
+            "老分类".to_string(),
+            CategorySyncEntry {
+                deleted: true,
+                updated_at: 200,
+                device_id: "dev-a".into(),
+            },
+        );
+        b.insert(
+            "老分类".to_string(),
+            CategorySyncEntry {
+                deleted: false,
+                updated_at: 1,
+                device_id: String::new(),
+            },
+        );
+        b.insert(
+            "新分类".to_string(),
+            CategorySyncEntry {
+                deleted: false,
+                updated_at: 150,
+                device_id: "dev-b".into(),
+            },
+        );
+
+        let ab = merge_category_maps(&a, &b);
+        let ba = merge_category_maps(&b, &a);
+        assert_eq!(ab, ba);
+        assert!(ab["老分类"].deleted);
+        assert_eq!(ab["老分类"].updated_at, 200);
+        assert!(!ab["新分类"].deleted);
+
+        let json = serde_json::to_string(&CategorySyncEntry::default()).unwrap();
+        let decoded: CategorySyncEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(decoded, CategorySyncEntry::default());
+        let old_state_json = r#"{"version":1,"deviceId":"dev-x","docs":{}}"#;
+        let parsed_state: SyncState = serde_json::from_str(old_state_json).unwrap();
+        assert!(parsed_state.categories.is_empty());
     }
 }

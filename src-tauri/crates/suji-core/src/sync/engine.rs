@@ -828,7 +828,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
         );
         let pub_pins_changed = win_pub_pins != new_state.pinned_tags;
         let vault_pins_changed = win_vault_pins != new_state.vault_pinned_tags;
-        let use_batch = !ids.is_empty() || pub_pins_changed || vault_pins_changed;
+        let win_categories = crate::data::model::merge_category_maps(
+            &new_state.categories,
+            &remote_state.categories,
+        );
+        let categories_changed = win_categories != new_state.categories;
+        let use_batch =
+            !ids.is_empty() || pub_pins_changed || vault_pins_changed || categories_changed;
         if use_batch {
             self.data.begin_commit_batch().await;
         }
@@ -1085,6 +1091,13 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             new_state.pinned_tags = win_pub_pins;
             new_state.vault_pinned_tags = win_vault_pins;
         }
+        if categories_changed {
+            // 必须置于笔记合并循环之后执行：被删分类中的笔记已先随同步迁回未分类，目录变空后再安全移除。
+            if let Err(e) = self.data.save_categories_sync(&win_categories).await {
+                return Err(self.fail(SyncPhase::Commit, &e));
+            }
+            new_state.categories = win_categories;
+        }
         Ok(())
         }
         .await;
@@ -1137,6 +1150,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             || !purged.is_empty()
             || pub_pins_changed
             || vault_pins_changed
+            || categories_changed
             || streak_changed
             || has_tombstones
             || !had_local_wm;

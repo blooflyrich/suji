@@ -723,6 +723,7 @@ async fn categories_create(
 ) -> Result<(), AppError> {
     run_blocking(move || default_store()?.create_category(&name)).await?;
     emit_notes_changed(&app, Some(&window), None, None);
+    notify_sync_of_local_change(&app);
     Ok(())
 }
 
@@ -1962,6 +1963,9 @@ pub fn run() {
             if let tauri::RunEvent::Exit = event {
                 if let Some(mcp_rt) = app_handle.try_state::<mcp_http::McpHttpRuntime>() {
                     mcp_rt.stop();
+                }
+                if let Some(sync_rt) = app_handle.try_state::<sync_app::SyncRuntime>() {
+                    sync_rt.stop();
                 }
             }
             #[cfg(target_os = "macos")]

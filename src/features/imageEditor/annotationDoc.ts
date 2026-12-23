@@ -1,3 +1,5 @@
+import { computeEditorTextLayout, estimateFallbackTextLine } from "./textLayout";
+
 /**
  * 双端统一矢量标注 Sidecar（AnnotationDocV1）与缩放/矩形归一化纯函数模块。
  *
@@ -436,23 +438,23 @@ export function deserializeDocToEditorObjects(
       if (!textValue) continue;
       const p = fromNormalizedPoint(obj.points[0], imageBox);
       const fallbackScale = finiteOr(obj.scale, 1);
-      // 兼容 Android 端以文本中心保存的 anchor="center"
-      const fontSize = Math.max(16, 14 + strokeWidth * 1.5);
-      const estW = Math.min(260, Math.max(48, textValue.length * fontSize * 0.72));
-      const estH = fontSize * 1.5;
+      const textBg = obj.textBg !== false;
+      // 兼容 Android 端以文本中心保存的 anchor="center"，使用统一排版几何居中换算
+      const layout = computeEditorTextLayout(
+        { text: textValue, strokeWidth, textBg },
+        estimateFallbackTextLine,
+      );
       const sx = finiteOr(obj.scaleX, fallbackScale);
       const sy = finiteOr(obj.scaleY, fallbackScale);
-      const offsetX = obj.anchor === "center" ? -(estW * sx) / 2 : 0;
-      const offsetY = obj.anchor === "center" ? -(estH * sy) / 2 : 0;
+      const offsetX = obj.anchor === "center" ? -(layout.boxWidth * sx) / 2 : 0;
+      const offsetY = obj.anchor === "center" ? -(layout.boxHeight * sy) / 2 : 0;
       out.push({
         id: obj.id,
         kind: "text",
         x: p.x + offsetX,
         y: p.y + offsetY,
-        width: 220,
-        height: 28,
         text: textValue,
-        textBg: obj.textBg !== false,
+        textBg,
         stroke,
         strokeWidth,
         scaleX: sx,

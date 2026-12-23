@@ -19,10 +19,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -193,7 +195,11 @@ internal fun BoxScope.NoteEditorOverlaysHost(
     onRecordVoice: () -> Unit, onEnterEditAtEnd: () -> Unit, onPickImage: () -> Unit,
     onPasteImage: () -> Unit, onImeDone: () -> Unit, onOpenSettings: () -> Unit, onDeleteNote: () -> Unit
 ) {
-    val context = LocalContext.current
+    val density = LocalDensity.current
+    val imeInsets = WindowInsets.ime
+    val imeVisible by remember(imeInsets, density) { derivedStateOf { imeInsets.getBottom(density) > 0 } }
+    val mediaState by vm.media.state.collectAsState()
+    var previewCapsuleVisible by remember { mutableStateOf(false) }
 
     if (!controller.isLoading && !controller.noteNotFound && !controller.isPlain &&
         controller.markdownMode == MarkdownViewMode.PREVIEW
@@ -207,9 +213,25 @@ internal fun BoxScope.NoteEditorOverlaysHost(
             onTogglePin = controller::togglePin,
             onAppendVoice = onRecordVoice,
             onEnterEditAtEnd = onEnterEditAtEnd,
+            onVisibleChange = { previewCapsuleVisible = it },
             modifier = Modifier.align(Alignment.BottomCenter)
         )
     }
+
+    val hasModalOverlay = flags.moreMenu || flags.privacySheet || flags.moveCategory ||
+        flags.insertLink || flags.historySheet
+    val hideBackToTop = controller.isLoading || controller.noteNotFound ||
+        tagBarEditing || hasSelectedImage || imeVisible ||
+        isExiting || isSwipingBack || slashItems.isNotEmpty() ||
+        hasModalOverlay || mediaState.hasBlockingOverlay
+    EditorBackToTopButton(
+        scrollState = bodyScroll,
+        forceHidden = hideBackToTop,
+        liftAbovePreviewCapsule = previewCapsuleVisible && !controller.isPlain &&
+            controller.markdownMode == MarkdownViewMode.PREVIEW,
+        dockHaze = if (isExiting || isSwipingBack) null else dockHaze,
+        modifier = Modifier.align(Alignment.BottomEnd)
+    )
 
     if (slashItems.isNotEmpty() && !tagBarEditing) {
         SlashCommandPopup(
@@ -241,6 +263,41 @@ internal fun BoxScope.NoteEditorOverlaysHost(
             modifier = Modifier.align(Alignment.BottomCenter)
         )
     }
+
+    EditorModalOverlays(
+        controller = controller,
+        session = session,
+        derivedHome = derivedHome,
+        vm = vm,
+        dockHaze = dockHaze,
+        flags = flags,
+        onOpenMoveCategory = onOpenMoveCategory,
+        onOpenPoster = onOpenPoster,
+        onPickImage = onPickImage,
+        onPasteImage = onPasteImage,
+        onRecordVoice = onRecordVoice,
+        onOpenSettings = onOpenSettings,
+        onDeleteNote = onDeleteNote
+    )
+}
+
+@Composable
+private fun EditorModalOverlays(
+    controller: EditorSessionController,
+    session: AppSessionState,
+    derivedHome: HomeDerivedData,
+    vm: AppSessionViewModel,
+    dockHaze: HazeState,
+    flags: EditorOverlayFlags,
+    onOpenMoveCategory: () -> Unit,
+    onOpenPoster: () -> Unit,
+    onPickImage: () -> Unit,
+    onPasteImage: () -> Unit,
+    onRecordVoice: () -> Unit,
+    onOpenSettings: () -> Unit,
+    onDeleteNote: () -> Unit
+) {
+    val context = LocalContext.current
 
     EditorMoreMenuOverlay(
         visible = flags.moreMenu,
