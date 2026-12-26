@@ -349,4 +349,72 @@ class Stage3EditorEngineTests {
         assertFalse(flags.tagEditing)
         assertFalse(flags.moreMenu)
     }
+
+    @Test
+    fun markdownParserTrimsIsolatedBreaksAroundInlineMediaWhileKeepingTextBreaks() {
+        fun plainText(inlines: List<com.suji.notes.ui.editor.MdInline>): String =
+            inlines.filterIsInstance<com.suji.notes.ui.editor.MdInline.TextRun>().joinToString("") { it.text }
+
+        // 1. 图片后单换行紧接图注：无前导 \n
+        val afterImg = SujiMarkdownParser.parse("![](images/n1/a.png)\n图注文字", renderHtml = false)
+        assertEquals(2, afterImg.size)
+        assertTrue(afterImg[0] is com.suji.notes.ui.editor.MdBlock.ImageBlock)
+        assertEquals("图注文字", plainText((afterImg[1] as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+
+        // 2. 图片前后单换行被裁剪，正文内部单换行完整保留
+        val mixed = SujiMarkdownParser.parse("上文\n![](images/n1/a.png)\n第一行\n第二行", renderHtml = false)
+        assertEquals(3, mixed.size)
+        assertEquals("上文", plainText((mixed[0] as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+        assertTrue(mixed[1] is com.suji.notes.ui.editor.MdBlock.ImageBlock)
+        assertEquals("第一行\n第二行", plainText((mixed[2] as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+
+        // 3. HTML 缩放图片夹在段落中单换行无孤立 \n
+        val htmlImg = SujiMarkdownParser.parse(
+            "上文\n<img src=\"images/n1/a.png\" width=\"72%\" />\n下文",
+            renderHtml = true
+        )
+        assertEquals(3, htmlImg.size)
+        assertEquals("上文", plainText((htmlImg[0] as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+        assertEquals(72, (htmlImg[1] as com.suji.notes.ui.editor.MdBlock.ImageBlock).widthPercent)
+        assertEquals("下文", plainText((htmlImg[2] as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+
+        // 4. HTML <audio> 直接 src 与 <source> 两种写法均无孤立 \n
+        for (audioMd in listOf(
+            "上文\n<audio src=\"audio/n1/1.webm\" controls></audio>\n下文",
+            "上文\n<audio controls><source src=\"audio/n1/1.webm\" type=\"audio/webm\" /></audio>\n下文"
+        )) {
+            val parsedAudio = SujiMarkdownParser.parse(audioMd, renderHtml = true)
+            assertEquals(3, parsedAudio.size)
+            assertEquals("上文", plainText((parsedAudio[0] as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+            assertTrue(parsedAudio[1] is com.suji.notes.ui.editor.MdBlock.AudioBlock)
+            assertEquals("下文", plainText((parsedAudio[2] as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+        }
+
+        // 5. 连续两图单换行仅产出 2 个 ImageBlock
+        val twoImgs = SujiMarkdownParser.parse("![](images/n1/a.png)\n![](images/n1/b.png)", renderHtml = false)
+        assertEquals(2, twoImgs.size)
+        assertTrue(twoImgs.all { it is com.suji.notes.ui.editor.MdBlock.ImageBlock })
+
+        // 6. 紧随图片后的显式 <br /> 被保留（仅裁剪 1 个结构性 \n）
+        val explicitBr = SujiMarkdownParser.parse("![](images/n1/a.png)\n<br />\n留空下文", renderHtml = true)
+        assertEquals(2, explicitBr.size)
+        assertTrue(explicitBr[0] is com.suji.notes.ui.editor.MdBlock.ImageBlock)
+        val brTail = plainText((explicitBr[1] as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines)
+        assertTrue("expected leading newline from explicit <br />, got '$brTail'", brTail.startsWith("\n"))
+        assertTrue(brTail.endsWith("留空下文"))
+
+        // 7. 待办列表项带图：裁剪前后孤立 \n
+        val todoWithImg = SujiMarkdownParser.parse("- [ ] 待办任务\n  ![](images/n1/a.png)\n  补充说明", renderHtml = false)
+        val entry = todoWithImg.single() as com.suji.notes.ui.editor.MdBlock.ListEntry
+        assertEquals("待办任务", plainText(entry.inlines))
+        assertEquals(1, entry.mediaBlocks.size)
+        assertTrue(entry.mediaBlocks[0] is com.suji.notes.ui.editor.MdBlock.ImageBlock)
+        assertEquals("补充说明", plainText((entry.children.single() as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+
+        // 8. [!NOTE] 提示块行为保持不变
+        val noteAlert = SujiMarkdownParser.parse("> [!NOTE]\n> 提示1\n> 提示2", renderHtml = false)
+        val quote = noteAlert.single() as com.suji.notes.ui.editor.MdBlock.QuoteBlock
+        assertEquals("NOTE", quote.alertType)
+        assertEquals("提示1\n提示2", plainText((quote.children.single() as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
+    }
 }

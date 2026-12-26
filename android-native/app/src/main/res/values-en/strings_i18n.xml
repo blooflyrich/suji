@@ -121,6 +121,12 @@
     <string name="tr_image_editor_restored">Original restored</string>
     <string name="tr_image_editor_save_failed">Failed to save image</string>
     <string name="tr_image_editor_saved">Image saved</string>
+    <string name="tr_image_editor_toolbar_annotate">Markup</string>
+    <string name="tr_image_editor_toolbar_delete">Delete image</string>
+    <string name="tr_image_editor_toolbar_fit">Fit</string>
+    <string name="tr_image_editor_toolbar_preview">View</string>
+    <string name="tr_image_editor_toolbar_zoom_in" formatted="false">Zoom in 10%</string>
+    <string name="tr_image_editor_toolbar_zoom_out" formatted="false">Zoom out 10%</string>
     <string name="tr_lightbox_annotate">Markup</string>
     <string name="tr_lightbox_close">Close</string>
     <string name="tr_lightbox_local_only_annotate">Only local images can be annotated</string>

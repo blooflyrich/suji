@@ -121,6 +121,12 @@
     <string name="tr_image_editor_restored">已恢复原图</string>
     <string name="tr_image_editor_save_failed">保存图片失败</string>
     <string name="tr_image_editor_saved">图片已保存</string>
+    <string name="tr_image_editor_toolbar_annotate">标注</string>
+    <string name="tr_image_editor_toolbar_delete">删除图片</string>
+    <string name="tr_image_editor_toolbar_fit">适应</string>
+    <string name="tr_image_editor_toolbar_preview">大图</string>
+    <string name="tr_image_editor_toolbar_zoom_in" formatted="false">放大 10%</string>
+    <string name="tr_image_editor_toolbar_zoom_out" formatted="false">缩小 10%</string>
     <string name="tr_lightbox_annotate">标注</string>
     <string name="tr_lightbox_close">关闭</string>
     <string name="tr_lightbox_local_only_annotate">暂仅支持对本地图片进行涂鸦标注</string>

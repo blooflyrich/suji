@@ -46,6 +46,7 @@ internal interface QuickNoteQueueStore {
 
 internal interface QuickNoteRepositoryAdapter {
     suspend fun ensureInitialized(): Result<Boolean>
+    suspend fun getDefaultNoteKind(): String
     suspend fun getNote(id: String): Result<Note>
     suspend fun createNote(request: SaveNoteRequest): Result<Note>
     suspend fun updateNote(id: String, request: SaveNoteRequest): Result<Note>
@@ -71,6 +72,12 @@ internal class SujiQuickNoteRepositoryAdapter(
     private val repo: SujiRepository
 ) : QuickNoteRepositoryAdapter {
     override suspend fun ensureInitialized(): Result<Boolean> = repo.ensureInitialized()
+    override suspend fun getDefaultNoteKind(): String {
+        val fromConfig = runCatching { repo.loadConfig().getOrNull()?.defaultNoteKind }
+            .getOrNull()
+            ?.takeIf { it == "plain" || it == "markdown" }
+        return QuickNoteContentComposer.normalizeQuickKind(fromConfig ?: repo.getDefaultNoteKind())
+    }
     override suspend fun getNote(id: String): Result<Note> = repo.getNote(id)
     override suspend fun createNote(request: SaveNoteRequest): Result<Note> = repo.createNote(request)
     override suspend fun updateNote(id: String, request: SaveNoteRequest): Result<Note> =
@@ -91,6 +98,13 @@ internal class SujiQuickNoteRepositoryAdapter(
 }
 
 internal object QuickNoteContentComposer {
+
+    fun normalizeQuickKind(rawKind: String?): String =
+        if (rawKind?.trim() == "plain") "plain" else "markdown"
+
+    fun composeInitialNewContent(isPlain: Boolean, textRaw: String): String =
+        if (isPlain) quickTextToPlainHtml(textRaw)
+        else textRaw.replace("\r\n", "\n").replace("\r", "\n")
 
     /** 1:1 复刻 `floatingBubble.ts:406-417` `quickTextToPlainHtml`：严格 HTML 转义 + `<div>` 块级包裹，并无损还原占位媒体标签。 */
     fun quickTextToPlainHtml(
@@ -154,7 +168,8 @@ internal object QuickNoteContentComposer {
         val parts = mutableListOf<String>()
         for (img in images) {
             val safe = PlainHtmlCodec.escapeAttr(img)
-            parts.add(if (isPlain) """<div><img src="$safe" alt="" /></div>""" else "![]($img)")
+            val mdDest = if (img.any { it.isWhitespace() || it == '(' || it == ')' }) "<$img>" else img
+            parts.add(if (isPlain) """<div><img src="$safe" alt="" /></div>""" else "![]($mdDest)")
         }
         for (aud in audios) {
             val safe = PlainHtmlCodec.escapeAttr(aud)
@@ -181,11 +196,12 @@ internal object QuickNoteContentComposer {
                 if (isNotEmpty()) append("<div><br></div>")
             }
         }
+        val normalizedText = textRaw.replace("\r\n", "\n").replace("\r", "\n")
         return buildString {
             if (mediaSnippet.isNotBlank()) append(mediaSnippet)
-            if (textRaw.isNotBlank()) {
+            if (normalizedText.isNotBlank()) {
                 if (isNotEmpty()) append("\n\n")
-                append(textRaw)
+                append(normalizedText)
             }
         }
     }

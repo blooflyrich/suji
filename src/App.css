@@ -367,6 +367,20 @@ html.theme-transition .sliding-highlight {
   cursor: text;
 }
 
+/* 正文顶层段落克制段距（单换行紧贴 < 空一行分段），仅作用于顶层直系子元素，
+   不影响 li > p / blockquote > p / .markdown-alert > p 内部紧凑度。
+   display: flow-root 防止 <p><img class="my-2.5" /></p> 的图片外边距与相邻段距穿透折叠（不裁切选中态描边与阴影）。 */
+.markdown-selectable > p {
+  display: flow-root;
+}
+.markdown-selectable > p + p {
+  margin-top: 0.65em;
+}
+.markdown-selectable > p + img,
+.markdown-selectable > img + p {
+  margin-top: calc(0.625rem + 0.65em);
+}
+
 .markdown-selectable input[type="checkbox"] {
   cursor: default;
 }

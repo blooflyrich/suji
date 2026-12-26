@@ -696,7 +696,13 @@
     "copyImageShortcut": "复制图片（Ctrl+C）",
     "copied": "已复制图片",
     "copiedShort": "已复制",
-    "copyFailed": "复制图片失败"
+    "copyFailed": "复制图片失败",
+    "toolbarFit": "适应",
+    "toolbarPreview": "大图",
+    "toolbarAnnotate": "标注",
+    "toolbarZoomOut": "缩小 10%",
+    "toolbarZoomIn": "放大 10%",
+    "toolbarDelete": "删除图片"
   },
   "sync": {
     "title": "局域网同步",

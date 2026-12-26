@@ -677,7 +677,13 @@
     "copyImageShortcut": "複製圖片（Ctrl+C）",
     "copied": "已複製圖片",
     "copiedShort": "已複製",
-    "copyFailed": "複製圖片失敗"
+    "copyFailed": "複製圖片失敗",
+    "toolbarFit": "適應",
+    "toolbarPreview": "大圖",
+    "toolbarAnnotate": "標註",
+    "toolbarZoomOut": "縮小 10%",
+    "toolbarZoomIn": "放大 10%",
+    "toolbarDelete": "刪除圖片"
   },
   "sync": {
     "title": "區域網路同步",

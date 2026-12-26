@@ -105,4 +105,106 @@ describe("MarkdownPreview", () => {
     expect(markup).toContain("floral-task-item");
     expect(markup).toContain("floral-task-checkbox");
   });
+
+  test("omits ghost <br/> adjacent to Markdown images while preserving text line breaks", () => {
+    const afterImg = renderToStaticMarkup(
+      <MarkdownPreview content={"![](images/n1/a.png)\n图片说明"} imageBaseDir="/notes" />,
+    );
+    expect(afterImg).not.toContain("<br/>");
+    expect(afterImg).toContain("图片说明");
+    expect(afterImg).toMatch(/<img[^>]*\/>图片说明/);
+
+    const beforeImg = renderToStaticMarkup(
+      <MarkdownPreview content={"上文说明\n![](images/n1/a.png)"} imageBaseDir="/notes" />,
+    );
+    expect(beforeImg).not.toContain("<br/>");
+    expect(beforeImg).toMatch(/上文说明<img/);
+
+    const mixed = renderToStaticMarkup(
+      <MarkdownPreview
+        content={"上文\n![](images/n1/a.png)\n第一行\n第二行"}
+        imageBaseDir="/notes"
+      />,
+    );
+    expect(mixed).toMatch(/上文<img/);
+    expect(mixed).toMatch(/<img[^>]*\/>第一行<br\/>\s*第二行/);
+    expect(mixed.match(/<br\/>/g)).toHaveLength(1);
+
+    const twoImgs = renderToStaticMarkup(
+      <MarkdownPreview
+        content={"![](images/n1/a.png)\n![](images/n1/b.png)"}
+        imageBaseDir="/notes"
+      />,
+    );
+    expect(twoImgs).not.toContain("<br/>");
+
+    const linkedImg = renderToStaticMarkup(
+      <MarkdownPreview
+        content={"[![](images/n1/a.png)](https://example.com)\n带链接图注"}
+        imageBaseDir="/notes"
+      />,
+    );
+    expect(linkedImg).not.toContain("<br/>");
+    expect(linkedImg).toMatch(/<\/a>带链接图注/);
+  });
+
+  test("omits ghost <br/> adjacent to HTML <img> and <audio> when renderHtml is enabled", () => {
+    const htmlImg = renderToStaticMarkup(
+      <MarkdownPreview
+        content={
+          '上文\n<img src="images/n1/a.png" data-floral-image="images/n1/a.png" width="72%" />\n下文'
+        }
+        renderHtml
+        imageBaseDir="/notes"
+      />,
+    );
+    expect(htmlImg).not.toContain("<br/>");
+    expect(htmlImg).toContain('width="72%"');
+    expect(htmlImg).toMatch(/上文<img[^>]*\/>下文/);
+
+    const htmlAudio = renderToStaticMarkup(
+      <MarkdownPreview
+        content={'上文\n<audio src="audio/n1/1.webm" controls></audio>\n下文'}
+        renderHtml
+        imageBaseDir="/notes"
+      />,
+    );
+    expect(htmlAudio).not.toContain("<br/>");
+    expect(htmlAudio).toContain("上文");
+    expect(htmlAudio).toContain("下文");
+  });
+
+  test("preserves explicit <br/>, extra hard breaks, blank-line paragraphs, and alerts around images", () => {
+    const explicitBr = renderToStaticMarkup(
+      <MarkdownPreview
+        content={"![](images/n1/a.png)<br />显式换行"}
+        renderHtml
+        imageBaseDir="/notes"
+      />,
+    );
+    expect(explicitBr).toContain("<br/>");
+    expect(explicitBr).toContain("显式换行");
+
+    const doubleHardBreak = renderToStaticMarkup(
+      <MarkdownPreview content={"![](images/n1/a.png)\\\n\\\n两行硬断"} imageBaseDir="/notes" />,
+    );
+    expect(doubleHardBreak.match(/<br\/>/g)).toHaveLength(1);
+    expect(doubleHardBreak).toContain("两行硬断");
+
+    const separateParagraphs = renderToStaticMarkup(
+      <MarkdownPreview content={"![](images/n1/a.png)\n\n下一段正文"} imageBaseDir="/notes" />,
+    );
+    expect(separateParagraphs.match(/<p\b/g)).toHaveLength(2);
+    expect(separateParagraphs).not.toContain("<br/>");
+
+    const alertWithImg = renderToStaticMarkup(
+      <MarkdownPreview
+        content={"> [!NOTE]\n> 提示行1\n> ![](images/n1/a.png)\n> 提示行2"}
+        imageBaseDir="/notes"
+      />,
+    );
+    expect(alertWithImg).toContain("markdown-alert-note");
+    expect(alertWithImg).not.toContain("<br/>");
+    expect(alertWithImg).toMatch(/提示行1<img[^>]*\/>提示行2/);
+  });
 });

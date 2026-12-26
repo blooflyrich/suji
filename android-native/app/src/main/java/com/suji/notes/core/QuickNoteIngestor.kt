@@ -207,12 +207,14 @@ object QuickNoteIngestor {
                     ?: "速记 ${stampFmt.format(Date())}"
             }
 
+            val targetKind = QuickNoteContentComposer.normalizeQuickKind(repo.getDefaultNoteKind())
+            val isPlainNew = targetKind == "plain"
             val createRes = repo.createNote(
                 SaveNoteRequest(
                     title = title,
-                    content = QuickNoteContentComposer.quickTextToPlainHtml(textRaw),
+                    content = QuickNoteContentComposer.composeInitialNewContent(isPlainNew, textRaw),
                     category = "",
-                    kind = "plain"
+                    kind = targetKind
                 )
             )
             if (createRes.isFailure) {

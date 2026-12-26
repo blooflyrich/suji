@@ -9,6 +9,7 @@ import com.suji.notes.core.QuickNoteIngestor
 import com.suji.notes.core.QuickNoteQueueStore
 import com.suji.notes.core.QuickNoteRepositoryAdapter
 import com.suji.notes.core.SaveNoteRequest
+import com.suji.notes.ui.editor.ImageToolbarLayoutSpec
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.Json
@@ -38,6 +39,7 @@ class StageB3FloatingQuickNoteTests {
 
     private class FakeRepoAdapter : QuickNoteRepositoryAdapter {
         var initResult: Result<Boolean> = Result.success(true)
+        var defaultNoteKind: String = "markdown"
         val notes = LinkedHashMap<String, Note>()
         val getFailures = HashMap<String, Throwable>()
         val updateFailures = HashMap<String, Throwable>()
@@ -46,6 +48,8 @@ class StageB3FloatingQuickNoteTests {
         var nextIdSeq = 1
 
         override suspend fun ensureInitialized(): Result<Boolean> = initResult
+
+        override suspend fun getDefaultNoteKind(): String = defaultNoteKind
 
         override suspend fun getNote(id: String): Result<Note> {
             getFailures[id]?.let { return Result.failure(it) }
@@ -398,6 +402,104 @@ class StageB3FloatingQuickNoteTests {
         assertFalse(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_NO, UiModeManager.MODE_NIGHT_NO))
         assertFalse(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_UNDEFINED, null))
         assertTrue(resolveSystemDarkMode(Configuration.UI_MODE_NIGHT_YES, null))
+    }
+
+    @Test
+    fun quickNoteIngestorFollowsDefaultNoteKindMarkdownForScreenshotAndTextAndAudio() = runTest {
+        val tempDir = createTempDirCompat("suji_f1_md_quick")
+        try {
+            val shot1 = File(tempDir, "shot.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val shot2 = File(tempDir, "shot2.png").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+            val shotSpace = File(tempDir, "my shot (1).png").apply { writeBytes(byteArrayOf(10, 11)) }
+            val rec = File(tempDir, "rec.m4a").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+            val store = FakeQueueStore(
+                listOf(
+                    PendingQuickNoteItem(id = "q-shot", imagePaths = listOf(shot1.absolutePath)),
+                    PendingQuickNoteItem(
+                        id = "q-text-shot",
+                        text = "第一行\r\n第二行 #灵感",
+                        imagePaths = listOf(shot2.absolutePath),
+                    ),
+                    PendingQuickNoteItem(id = "q-audio", audioPaths = listOf(rec.absolutePath)),
+                    PendingQuickNoteItem(id = "q-space", imagePaths = listOf(shotSpace.absolutePath)),
+                )
+            )
+            val repo = FakeRepoAdapter().apply { defaultNoteKind = "markdown" }
+
+            val res = QuickNoteIngestor.drainWithDependencies(store, repo)
+            assertEquals(0, res.failedCount)
+            assertEquals(4, res.processedCount)
+            assertTrue(store.items.isEmpty())
+
+            val n1 = repo.notes["created-1"]!!
+            assertEquals("markdown", n1.kind)
+            assertTrue(n1.title.startsWith("灵感截屏 "))
+            assertEquals("![](images/created-1/shot.jpg)", n1.content)
+            assertFalse(n1.content.contains("<div>"))
+            assertFalse(n1.content.contains("<img"))
+
+            val n2 = repo.notes["created-2"]!!
+            assertEquals("markdown", n2.kind)
+            assertEquals("![](images/created-2/shot2.png)\n\n第一行\n第二行 #灵感", n2.content)
+
+            val n3 = repo.notes["created-3"]!!
+            assertEquals("markdown", n3.kind)
+            assertTrue(n3.title.startsWith("语音速记 "))
+            assertEquals("""<audio src="audio/created-3/rec.m4a" controls></audio>""", n3.content)
+
+            val n4 = repo.notes["created-4"]!!
+            assertEquals("markdown", n4.kind)
+            assertEquals("![](<images/created-4/my shot (1).png>)", n4.content)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun quickNoteIngestorRespectsDefaultNoteKindPlainWhenConfigured() = runTest {
+        val tempDir = createTempDirCompat("suji_f1_plain_quick")
+        try {
+            val shot = File(tempDir, "shot.png").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+            val store = FakeQueueStore(
+                listOf(
+                    PendingQuickNoteItem(
+                        id = "q-plain-shot",
+                        text = "说明文字",
+                        imagePaths = listOf(shot.absolutePath),
+                    )
+                )
+            )
+            val repo = FakeRepoAdapter().apply { defaultNoteKind = "plain" }
+
+            val res = QuickNoteIngestor.drainWithDependencies(store, repo)
+            assertEquals(0, res.failedCount)
+            assertEquals(1, res.processedCount)
+            val created = repo.notes["created-1"]!!
+            assertEquals("plain", created.kind)
+            assertTrue(created.content.contains("""<div><img src="images/created-1/shot.png" alt="" /></div>"""))
+            assertTrue(created.content.contains("<div>说明文字</div>"))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun imageToolbarLayoutSpecEnforcesZoomBoundsAndBalancedDeleteSection() {
+        assertFalse(ImageToolbarLayoutSpec.canZoomOut(20))
+        assertTrue(ImageToolbarLayoutSpec.canZoomOut(50))
+        assertTrue(ImageToolbarLayoutSpec.canZoomOut(100))
+
+        assertTrue(ImageToolbarLayoutSpec.canZoomIn(20))
+        assertTrue(ImageToolbarLayoutSpec.canZoomIn(50))
+        assertFalse(ImageToolbarLayoutSpec.canZoomIn(100))
+
+        assertEquals("20%", ImageToolbarLayoutSpec.formatPercent(10))
+        assertEquals("50%", ImageToolbarLayoutSpec.formatPercent(50))
+        assertEquals("100%", ImageToolbarLayoutSpec.formatPercent(140))
+
+        assertTrue(ImageToolbarLayoutSpec.showDeleteDivider(hasDelete = true))
+        assertFalse(ImageToolbarLayoutSpec.showDeleteDivider(hasDelete = false))
+        assertTrue(ImageToolbarLayoutSpec.endPaddingDp(hasDelete = true) >= ImageToolbarLayoutSpec.startPaddingDp())
     }
 
     @Test

@@ -267,8 +267,11 @@ object SujiMarkdownParser {
             var htmlStrike = false
             var insideHtmlAudio = false
             var audioEmittedInTag = false
+            var afterMedia = false
 
-            fun flushInlines() {
+            fun flushInlines(beforeMedia: Boolean) {
+                if (afterMedia) trimLeadingBoundaryBreak(pendingInlines)
+                if (beforeMedia) trimTrailingBoundaryBreak(pendingInlines)
                 val hasContent = pendingInlines.any { item ->
                     when (item) {
                         is MdInline.InlineMath -> true
@@ -279,6 +282,7 @@ object SujiMarkdownParser {
                     target.add(MdBlock.ParagraphBlock(pendingInlines.toList()))
                 }
                 pendingInlines.clear()
+                afterMedia = beforeMedia
             }
 
             fun walkPara(n: Node, bold: Boolean, italic: Boolean, strike: Boolean, link: String?) {
@@ -289,7 +293,7 @@ object SujiMarkdownParser {
                         is Image -> {
                             val src = c.destination?.trim().orEmpty()
                             if (src.isNotBlank()) {
-                                flushInlines()
+                                flushInlines(beforeMedia = true)
                                 target.add(MdBlock.ImageBlock(src, extractPlainRaw(c), null, nextImgOcc(src)))
                             }
                         }
@@ -298,7 +302,7 @@ object SujiMarkdownParser {
                             val extracted = mutableListOf<MdBlock>()
                             extractHtmlMedia(lit, ::nextImgOcc, extracted)
                             if (extracted.isNotEmpty()) {
-                                flushInlines()
+                                flushInlines(beforeMedia = true)
                                 target.addAll(extracted)
                                 if (lit.startsWith("<audio", ignoreCase = true) && !lit.contains("</audio>", ignoreCase = true)) {
                                     insideHtmlAudio = true
@@ -316,7 +320,7 @@ object SujiMarkdownParser {
                                     val sAttrs = parseAttrs(sm.groupValues[1])
                                     val src = (sAttrs["data-floral-src"] ?: sAttrs["src"])?.trim().orEmpty()
                                     if (src.isNotBlank()) {
-                                        flushInlines()
+                                        flushInlines(beforeMedia = true)
                                         target.add(MdBlock.AudioBlock(src))
                                         audioEmittedInTag = true
                                     }
@@ -364,8 +368,8 @@ object SujiMarkdownParser {
                         is Emphasis -> walkPara(c, bold, true, strike, link)
                         is Strikethrough -> walkPara(c, bold, italic, true, link)
                         is Link -> walkPara(c, bold, italic, strike, c.destination)
-                        is SoftLineBreak -> pendingInlines.add(MdInline.TextRun("\n", bold || htmlBold, italic || htmlItalic, strike || htmlStrike, htmlUnderline, htmlHighlight, false, link))
-                        is HardLineBreak -> pendingInlines.add(MdInline.TextRun("\n", bold || htmlBold, italic || htmlItalic, strike || htmlStrike, htmlUnderline, htmlHighlight, false, link))
+                        is SoftLineBreak -> if (!insideHtmlAudio) pendingInlines.add(MdInline.TextRun("\n", bold || htmlBold, italic || htmlItalic, strike || htmlStrike, htmlUnderline, htmlHighlight, false, link))
+                        is HardLineBreak -> if (!insideHtmlAudio) pendingInlines.add(MdInline.TextRun("\n", bold || htmlBold, italic || htmlItalic, strike || htmlStrike, htmlUnderline, htmlHighlight, false, link))
                         else -> walkPara(c, bold, italic, strike, link)
                     }
                     c = c.next
@@ -373,7 +377,7 @@ object SujiMarkdownParser {
             }
 
             walkPara(para, bold = false, italic = false, strike = false, link = null)
-            flushInlines()
+            flushInlines(beforeMedia = false)
         }
 
         fun extractTable(table: TableBlock): MdBlock.TableData {
@@ -707,6 +711,46 @@ object SujiMarkdownParser {
             if (src.isNotBlank()) {
                 target.add(MdBlock.AudioBlock(src))
             }
+        }
+    }
+
+    private val LEADING_BOUNDARY_BREAK_RE = Regex("""^[ \t]*(?:\r\n|\r|\n)""")
+    private val TRAILING_BOUNDARY_BREAK_RE = Regex("""(?:\r\n|\r|\n)[ \t]*$""")
+
+    private fun isHorizontalWhitespaceOnly(text: String): Boolean =
+        text.all { it == ' ' || it == '\t' }
+
+    private fun trimLeadingBoundaryBreak(inlines: MutableList<MdInline>) {
+        var idx = 0
+        while (idx < inlines.size) {
+            val run = inlines[idx] as? MdInline.TextRun ?: return
+            if (isHorizontalWhitespaceOnly(run.text)) {
+                idx++
+                continue
+            }
+            val match = LEADING_BOUNDARY_BREAK_RE.find(run.text) ?: return
+            val remaining = run.text.removeRange(match.range)
+            repeat(idx) { inlines.removeAt(0) }
+            if (remaining.isEmpty()) inlines.removeAt(0)
+            else inlines[0] = run.copy(text = remaining)
+            return
+        }
+    }
+
+    private fun trimTrailingBoundaryBreak(inlines: MutableList<MdInline>) {
+        var idx = inlines.lastIndex
+        while (idx >= 0) {
+            val run = inlines[idx] as? MdInline.TextRun ?: return
+            if (isHorizontalWhitespaceOnly(run.text)) {
+                idx--
+                continue
+            }
+            val match = TRAILING_BOUNDARY_BREAK_RE.find(run.text) ?: return
+            val remaining = run.text.removeRange(match.range)
+            while (inlines.lastIndex > idx) inlines.removeAt(inlines.lastIndex)
+            if (remaining.isEmpty()) inlines.removeAt(idx)
+            else inlines[idx] = run.copy(text = remaining)
+            return
         }
     }
 

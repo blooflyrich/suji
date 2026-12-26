@@ -100,8 +100,28 @@ const TaskListContext = createContext<((offset: number, checked: boolean) => voi
   undefined,
 );
 
-const remarkPluginsWithMath = [remarkGfm, remarkMath, remarkAlerts, remarkBreaks];
-const remarkPluginsNoMath = [remarkGfm, remarkAlerts, remarkBreaks];
+const remarkPluginsDefaultWithMath = [
+  remarkGfm,
+  remarkMath,
+  remarkAlerts,
+  [remarkBreaks, { htmlMedia: false }],
+] as Parameters<typeof Markdown>[0]["remarkPlugins"];
+const remarkPluginsDefaultNoMath = [
+  remarkGfm,
+  remarkAlerts,
+  [remarkBreaks, { htmlMedia: false }],
+] as Parameters<typeof Markdown>[0]["remarkPlugins"];
+const remarkPluginsWithHtmlWithMath = [
+  remarkGfm,
+  remarkMath,
+  remarkAlerts,
+  [remarkBreaks, { htmlMedia: true }],
+] as Parameters<typeof Markdown>[0]["remarkPlugins"];
+const remarkPluginsWithHtmlNoMath = [
+  remarkGfm,
+  remarkAlerts,
+  [remarkBreaks, { htmlMedia: true }],
+] as Parameters<typeof Markdown>[0]["remarkPlugins"];
 const sanitizeSchema = {
   ...defaultSchema,
   // v1.2.8：录音在 Markdown 笔记里以 <audio> 标签内联播放。
@@ -408,7 +428,13 @@ const MarkdownBody = memo(function MarkdownBody({
     return <p className="text-ink-ghost leading-[1.9]">{emptyHint}</p>;
   }
   const hasMath = content.includes("$");
-  const activeRemarkPlugins = hasMath ? remarkPluginsWithMath : remarkPluginsNoMath;
+  const activeRemarkPlugins = renderHtml
+    ? hasMath
+      ? remarkPluginsWithHtmlWithMath
+      : remarkPluginsWithHtmlNoMath
+    : hasMath
+      ? remarkPluginsDefaultWithMath
+      : remarkPluginsDefaultNoMath;
   const activeRehypePlugins = renderHtml
     ? hasMath
       ? rehypePluginsWithHtmlWithMath

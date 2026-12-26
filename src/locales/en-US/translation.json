@@ -696,7 +696,13 @@
     "copyImageShortcut": "Copy image (Ctrl+C)",
     "copied": "Image copied",
     "copiedShort": "Copied",
-    "copyFailed": "Failed to copy image"
+    "copyFailed": "Failed to copy image",
+    "toolbarFit": "Fit",
+    "toolbarPreview": "View",
+    "toolbarAnnotate": "Markup",
+    "toolbarZoomOut": "Zoom out 10%",
+    "toolbarZoomIn": "Zoom in 10%",
+    "toolbarDelete": "Delete image"
   },
   "sync": {
     "title": "LAN Sync",
