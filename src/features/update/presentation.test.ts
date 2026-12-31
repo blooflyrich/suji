@@ -7,6 +7,7 @@ import {
   getInitialUpdateStatusNotice,
   getUpdateCheckCompletionNotice,
   getUpdateStatusHydrationNotice,
+  hasPendingUpdate,
 } from "./presentation";
 import type { UpdateState } from "./types";
 import { describe, expect, test } from "vitest";
@@ -182,5 +183,23 @@ describe("update presentation helpers", () => {
       tone: "idle",
       text: "正在读取更新设置...",
     });
+  });
+
+  test("ignores stale latestVersion when currentVersion is already equal or newer", () => {
+    const staleStatus: UpdateState = {
+      ...availableStatus,
+      currentVersion: "5.0.2",
+      latestVersion: "5.0.1",
+      status: "available",
+    };
+
+    expect(hasPendingUpdate(staleStatus)).toBe(false);
+    expect(hasPendingUpdate({ currentVersion: "5.0.2", latestVersion: "5.0.2" })).toBe(false);
+    expect(hasPendingUpdate({ currentVersion: "5.0.2", latestVersion: "5.0.2-beta.1" })).toBe(
+      false,
+    );
+    expect(hasPendingUpdate({ currentVersion: "5.0.2-beta.1", latestVersion: "5.0.2" })).toBe(true);
+    expect(getInitialUpdateStatusNotice(staleStatus, i18n.t.bind(i18n))).toBeNull();
+    expect(getUpdateCheckCompletionNotice(staleStatus, i18n.t.bind(i18n))).toBeNull();
   });
 });

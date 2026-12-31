@@ -16,14 +16,80 @@ export interface AboutUpdateReminderState {
   showText: boolean;
 }
 
-export function hasPendingUpdate(
-  status: Pick<UpdateState, "latestVersion"> | null | undefined,
+const SEMVER_RE = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+interface ParsedSemver {
+  major: number;
+  minor: number;
+  patch: number;
+  pre: string[];
+}
+
+function parseSemver(raw: string | null | undefined): ParsedSemver | null {
+  if (!raw) return null;
+  const match = raw.trim().match(SEMVER_RE);
+  if (!match) return null;
+  return {
+    major: Number(match[1]),
+    minor: Number(match[2]),
+    patch: Number(match[3]),
+    pre: match[4] ? match[4].split(".") : [],
+  };
+}
+
+function compareIdentifiers(a: string, b: string): number {
+  const aNum = /^\d+$/.test(a);
+  const bNum = /^\d+$/.test(b);
+  if (aNum && bNum) return Number(a) - Number(b);
+  if (aNum) return -1;
+  if (bNum) return 1;
+  if (a < b) return -1;
+  if (a > b) return 1;
+  return 0;
+}
+
+function compareSemver(a: ParsedSemver, b: ParsedSemver): number {
+  if (a.major !== b.major) return a.major - b.major;
+  if (a.minor !== b.minor) return a.minor - b.minor;
+  if (a.patch !== b.patch) return a.patch - b.patch;
+  if (a.pre.length === 0 && b.pre.length === 0) return 0;
+  if (a.pre.length === 0) return 1;
+  if (b.pre.length === 0) return -1;
+  const len = Math.max(a.pre.length, b.pre.length);
+  for (let i = 0; i < len; i += 1) {
+    if (i >= a.pre.length) return -1;
+    if (i >= b.pre.length) return 1;
+    const diff = compareIdentifiers(a.pre[i], b.pre[i]);
+    if (diff !== 0) return diff;
+  }
+  return 0;
+}
+
+export function isCandidateVersionNewer(
+  currentVersion: string | null | undefined,
+  latestVersion: string | null | undefined,
 ): boolean {
-  return Boolean(status?.latestVersion);
+  if (!latestVersion) return false;
+  const current = parseSemver(currentVersion);
+  const latest = parseSemver(latestVersion);
+  if (!current || !latest) return true;
+  return compareSemver(latest, current) > 0;
+}
+
+export function hasPendingUpdate(
+  status:
+    | (Pick<UpdateState, "latestVersion"> & Partial<Pick<UpdateState, "currentVersion">>)
+    | null
+    | undefined,
+): boolean {
+  return isCandidateVersionNewer(status?.currentVersion, status?.latestVersion);
 }
 
 export function createAboutUpdateReminderState(
-  status: Pick<UpdateState, "latestVersion"> | null | undefined,
+  status:
+    | (Pick<UpdateState, "latestVersion"> & Partial<Pick<UpdateState, "currentVersion">>)
+    | null
+    | undefined,
 ): AboutUpdateReminderState {
   return {
     hasPendingUpdate: hasPendingUpdate(status),
@@ -33,7 +99,10 @@ export function createAboutUpdateReminderState(
 
 export function applyAboutUpdateStatus(
   current: AboutUpdateReminderState,
-  status: Pick<UpdateState, "latestVersion"> | null | undefined,
+  status:
+    | (Pick<UpdateState, "latestVersion"> & Partial<Pick<UpdateState, "currentVersion">>)
+    | null
+    | undefined,
 ): AboutUpdateReminderState {
   if (!hasPendingUpdate(status)) {
     return { hasPendingUpdate: false, showText: false };
@@ -63,6 +132,7 @@ export function getUpdateCheckCompletionNotice(
   translate: TFunction,
 ): UpdateInlineNotice | null {
   if (status.status === "available") {
+    if (!hasPendingUpdate(status)) return null;
     return {
       tone: "success",
       text: translate("settings.update.available", {
@@ -104,7 +174,7 @@ export function getInitialUpdateStatusNotice(
     };
   }
 
-  if (status.status === "downloaded" && status.latestVersion) {
+  if (status.status === "downloaded" && hasPendingUpdate(status)) {
     return {
       tone: "success",
       text: translate("settings.update.downloadedReady", {
@@ -114,7 +184,7 @@ export function getInitialUpdateStatusNotice(
     };
   }
 
-  if (status.status === "downloading" && status.latestVersion) {
+  if (status.status === "downloading" && hasPendingUpdate(status)) {
     return {
       tone: "idle",
       text: translate("settings.update.downloadingStatus", {
@@ -124,7 +194,7 @@ export function getInitialUpdateStatusNotice(
     };
   }
 
-  if (status.status === "available" && status.latestVersion) {
+  if (status.status === "available" && hasPendingUpdate(status)) {
     return {
       tone: "success",
       text: translate("settings.update.available", {

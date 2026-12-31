@@ -2465,3 +2465,102 @@ async fn e2e_v5_and_v4_mixed_version_sync_zero_abort() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn e2e_split_paragraph_conflict_and_followup_divergence_never_nest_conflict_markers() {
+    let hub = Arc::new(LoopbackHub::new());
+    let a_store = Arc::new(MemStore::new("dev-a"));
+    let b_store = Arc::new(MemStore::new("dev-b"));
+    let a = make_engine("dev-a", "dev-b", a_store.clone(), hub.clone());
+    let b = make_engine("dev-b", "dev-a", b_store.clone(), hub.clone());
+
+    let base_text = "顶部\n\n- [ ]\n![](a.png)\n说明文字\n\n底部";
+    a_store.local_write("bug-note", base_text);
+    let _ = run_round(a.clone(), b.clone(), &hub).await;
+    assert_eq!(b_store.note("bug-note").as_deref(), Some(base_text));
+
+    // 第 1 轮：同段一边合到同行，一边加空行拆段 -> 单块冲突、无假删除、无块外重复、双端逐字节一致
+    a_store.local_write("bug-note", "顶部\n\n- [ ] ![](a.png)\n说明文字\n\n底部");
+    b_store.local_write("bug-note", "顶部\n\n- [ ]\n\n![](a.png)\n说明文字\n\n底部");
+    let (res1_a, res1_b) = run_round(a.clone(), b.clone(), &hub).await;
+    assert!(
+        matches!(res1_a, SyncResult::Completed { conflicts: 1, .. }),
+        "{res1_a:?}"
+    );
+    assert!(
+        matches!(res1_b, SyncResult::Completed { conflicts: 1, .. }),
+        "{res1_b:?}"
+    );
+
+    let after_round1 = a_store.note("bug-note").unwrap();
+    assert_eq!(
+        b_store.note("bug-note").as_deref(),
+        Some(after_round1.as_str())
+    );
+    assert_eq!(after_round1.matches("<<<<<<<").count(), 1, "{after_round1}");
+    assert_eq!(after_round1.matches(">>>>>>>").count(), 1, "{after_round1}");
+    assert!(!after_round1.contains("已删除"), "{after_round1}");
+    assert_eq!(
+        after_round1.matches("说明文字").count(),
+        2,
+        "{after_round1}"
+    );
+
+    // 第 1 轮收敛后空跑一轮必须零变更
+    let (idle_a, idle_b) = run_round(a.clone(), b.clone(), &hub).await;
+    assert!(
+        matches!(
+            idle_a,
+            SyncResult::Completed {
+                merged: 0,
+                conflicts: 0,
+                ..
+            }
+        ),
+        "{idle_a:?}"
+    );
+    assert!(
+        matches!(
+            idle_b,
+            SyncResult::Completed {
+                merged: 0,
+                conflicts: 0,
+                ..
+            }
+        ),
+        "{idle_b:?}"
+    );
+
+    // 第 2 轮：在仍含未解决冲突标记的正文上，两端继续改同一冲突块 -> 触发防嵌套降级 LWW，绝不出现嵌套 `<<<<<<<`
+    let conflict_v_a = after_round1.replace("说明文字", "说明文字-A新改");
+    let conflict_v_b = after_round1.replace("说明文字", "说明文字-B新改");
+    a_store.local_write("bug-note", &conflict_v_a);
+    b_store.local_write("bug-note", &conflict_v_b);
+    let (res2_a, res2_b) = run_round(a.clone(), b.clone(), &hub).await;
+    assert!(
+        matches!(res2_a, SyncResult::Completed { conflicts: 1, .. }),
+        "{res2_a:?}"
+    );
+    assert!(
+        matches!(res2_b, SyncResult::Completed { conflicts: 1, .. }),
+        "{res2_b:?}"
+    );
+
+    let after_round2 = a_store.note("bug-note").unwrap();
+    assert_eq!(
+        b_store.note("bug-note").as_deref(),
+        Some(after_round2.as_str())
+    );
+    assert_eq!(
+        after_round2.matches("<<<<<<<").count(),
+        1,
+        "不得产生嵌套冲突开标记: {after_round2}"
+    );
+    assert_eq!(
+        after_round2.matches(">>>>>>>").count(),
+        1,
+        "不得产生双层冲突闭标记: {after_round2}"
+    );
+    assert!(a_store.conflict_count() >= 2);
+    assert!(b_store.conflict_count() >= 2);
+}

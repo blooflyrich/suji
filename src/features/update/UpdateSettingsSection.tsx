@@ -26,6 +26,7 @@ import {
   getInitialUpdateStatusNotice,
   getUpdateCheckCompletionNotice,
   getUpdateStatusHydrationNotice,
+  hasPendingUpdate,
   type UpdateInlineNotice,
 } from "./presentation";
 import { getUpdateErrorCode, getUpdateErrorMessage } from "./updateErrors";
@@ -323,7 +324,9 @@ export function UpdateSettingsSection({
   const percent =
     downloadProgress?.percent ??
     (status?.status === "downloaded" ? 100 : status?.status === "downloading" ? 0 : null);
+  const hasActionableUpdate = hasPendingUpdate(status);
   const canDownload =
+    hasActionableUpdate &&
     status?.latestVersion != null &&
     status?.assetName != null &&
     status?.assetSize != null &&
@@ -331,6 +334,7 @@ export function UpdateSettingsSection({
     status?.status !== "installScheduled" &&
     !isDownloading;
   const canInstall =
+    hasActionableUpdate &&
     status?.latestVersion != null &&
     status?.assetPath != null &&
     status?.assetSize != null &&
@@ -653,23 +657,25 @@ export function UpdateSettingsSection({
             </button>
           </div>
 
-          {renderDownloadCard({
-            t,
-            status,
-            source: currentSource,
-            totalBytes,
-            downloadedBytes,
-            percent,
-            bytesPerSecond: downloadProgress?.bytesPerSecond ?? 0,
-            canDownload,
-            canCancel,
-            canInstall,
-            installBusy: busyAction === "install",
-            isInstalling,
-            onDownload: () => void handleDownload(),
-            onCancel: () => void handleCancel(),
-            onInstall: () => void handleInstall(),
-          })}
+          {hasActionableUpdate
+            ? renderDownloadCard({
+                t,
+                status,
+                source: currentSource,
+                totalBytes,
+                downloadedBytes,
+                percent,
+                bytesPerSecond: downloadProgress?.bytesPerSecond ?? 0,
+                canDownload,
+                canCancel,
+                canInstall,
+                installBusy: busyAction === "install",
+                isInstalling,
+                onDownload: () => void handleDownload(),
+                onCancel: () => void handleCancel(),
+                onInstall: () => void handleInstall(),
+              })
+            : null}
         </>
       ) : null}
 

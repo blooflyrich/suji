@@ -1,84 +1,49 @@
-//! 块级三方合并（需求 2.3）。
+//! 块级三方合并（diff3 区间对齐 + 冲突区间内行级无冲突细粒度合并）。
 //!
-//! base = 上次一致版本，local = 本机当前版本，remote = 对端当前版本。
-//! 用成熟 crate `similar` 做序列对齐（不自己实现 diff 算法），逐块判定：
-//!   - 两边改动落在不同块 → 自动合并；
-//!   - 同一块都被改且结果不同 → 冲突，保留双方内容，绝不静默覆盖；
-//!   - 一边删除、另一边未改 → 采纳删除（墓碑语义，删除不复活）；
-//!   - 一边删除、另一边修改同一块 → 冲突（改 vs 删）。
+//! base = 上次一致版本，a/b = 经字典序对称规范化的两版正文。
+//! 用成熟 crate `similar` 做 Myers 序列对齐，按真正回归共同 Equal 锚点的区间对齐：
+//!   - 仅一端改动（含 1 块拆成 N 块、N 块合并为 1 块）→ 直接采纳改方；
+//!   - 双方在同一插入点新增不同块 → 按内容字典序确定性保留去重；
+//!   - 双方同时改动同一区间（如一端加空行拆段、另一端修改段尾）→ 若双方均不含冲突标记，
+//!     先尝试行级 diff3 自动合并；仍有行级重叠才生成单个干净冲突块（绝不出现假删除或块外重复）；
+//!   - 一端真正整块删除、另一端修改同区间 → 冲突并标记已删除；
+//!   - 一端删除、另一端未改 → 采纳删除（墓碑语义，删除不复活）。
 //!
 //! 本模块只做纯字符串计算，无文件 IO、无网络、无 tauri 依赖。
 
 use similar::{capture_diff_slices, Algorithm, DiffTag};
-use std::collections::BTreeMap;
 
-use crate::data::blocks::{join_blocks, split_blocks};
+use crate::data::blocks::{contains_conflict_markers, join_blocks, split_blocks};
 use crate::data::model::{ConflictBlock, MergeOutcome};
 
-/// base 中每个块在 target 里的对应内容；None 表示该块被 target 删除。
-type BaseMap = Vec<Option<String>>;
-/// 在 base 第 k 个块「之前」插入的新块。
-type InsertMap = BTreeMap<usize, Vec<String>>;
-
-/// 计算 target 相对 base 的块级变更映射。
-fn diff_against_base(base: &[String], target: &[String]) -> (BaseMap, InsertMap) {
-    let ops = capture_diff_slices(Algorithm::Myers, base, target);
-    let mut per_base: BaseMap = base.iter().cloned().map(Some).collect();
-    let mut inserts: InsertMap = BTreeMap::new();
-    let mut base_idx = 0usize;
-
-    for op in ops {
-        // 使用 similar 提供的稳定 API（不同小版本的 DiffOp 字段名可能变化）
-        let (tag, old_range, new_range) = op.as_tag_tuple();
-        match tag {
-            DiffTag::Equal => {
-                base_idx = old_range.end;
-            }
-            DiffTag::Delete => {
-                for idx in old_range.clone() {
-                    if idx < per_base.len() {
-                        per_base[idx] = None;
-                    }
-                }
-                base_idx = old_range.end;
-            }
-            DiffTag::Insert => {
-                let added: Vec<String> =
-                    new_range.clone().map(|j| target[j].clone()).collect();
-                inserts.entry(base_idx).or_default().extend(added);
-            }
-            DiffTag::Replace => {
-                let replacement: Vec<String> =
-                    new_range.clone().map(|j| target[j].clone()).collect();
-                let old_len = old_range.end - old_range.start;
-                if old_len == replacement.len() {
-                    // 等长替换视为逐块就地修改，保留块位置的对应关系
-                    for (offset, idx) in old_range.clone().enumerate() {
-                        if idx < per_base.len() {
-                            per_base[idx] = Some(replacement[offset].clone());
-                        }
-                    }
-                } else {
-                    // 长度变化视为「删旧块 + 在原位置插新块」
-                    for idx in old_range.clone() {
-                        if idx < per_base.len() {
-                            per_base[idx] = None;
-                        }
-                    }
-                    inserts
-                        .entry(old_range.start)
-                        .or_default()
-                        .extend(replacement);
-                }
-                base_idx = old_range.end;
-            }
-        }
-    }
-
-    (per_base, inserts)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct EditSpan {
+    base_start: usize,
+    base_end: usize,
+    target_start: usize,
+    target_end: usize,
 }
 
-/// 把冲突块写入结果正文（带可读标记）并记录到 conflicts，供上层生成冲突副本。
+/// 收集 target 相对 base 的全部非 Equal 编辑区间。
+fn collect_edit_spans(base: &[String], target: &[String]) -> Vec<EditSpan> {
+    let ops = capture_diff_slices(Algorithm::Myers, base, target);
+    let mut spans = Vec::new();
+    for op in ops {
+        let (tag, old_range, new_range) = op.as_tag_tuple();
+        if tag == DiffTag::Equal {
+            continue;
+        }
+        spans.push(EditSpan {
+            base_start: old_range.start,
+            base_end: old_range.end,
+            target_start: new_range.start,
+            target_end: new_range.end,
+        });
+    }
+    spans
+}
+
+/// 把冲突块写入结果正文（对称中性标签，与字典序规范化完全一致）并记录到 conflicts。
 fn push_conflict(
     out: &mut Vec<String>,
     conflicts: &mut Vec<ConflictBlock>,
@@ -89,12 +54,12 @@ fn push_conflict(
 ) {
     let local_text = local
         .clone()
-        .unwrap_or_else(|| "（该块已被本地删除）".to_string());
+        .unwrap_or_else(|| "（该块在版本 A 中已删除）".to_string());
     let remote_text = remote
         .clone()
-        .unwrap_or_else(|| "（该块已被对端删除）".to_string());
+        .unwrap_or_else(|| "（该块在版本 B 中已删除）".to_string());
     out.push(format!(
-        "<<<<<<< 本地\n{local_text}\n=======\n{remote_text}\n>>>>>>> 对端"
+        "<<<<<<< 版本 A\n{local_text}\n=======\n{remote_text}\n>>>>>>> 版本 B"
     ));
     conflicts.push(ConflictBlock {
         index,
@@ -105,132 +70,346 @@ fn push_conflict(
 }
 
 /// 合并双方在同一插入点新增的块。
-/// 新增内容没有 base 基准，不构成「覆盖」：内容相同则去重，不同则都保留（宁可多留副本）。
-fn merge_insertions(local: &[String], remote: &[String], out: &mut Vec<String>) {
-    if local.is_empty() && remote.is_empty() {
+/// 新增内容没有 base 基准，不构成「覆盖」：内容相同则去重，不同则按内容字典序确定性排列去重。
+fn merge_insertions(a_ins: &[String], b_ins: &[String], out: &mut Vec<String>) {
+    if a_ins.is_empty() && b_ins.is_empty() {
         return;
     }
-    if local.is_empty() {
-        out.extend(remote.iter().cloned());
+    if a_ins.is_empty() {
+        out.extend(b_ins.iter().cloned());
         return;
     }
-    if remote.is_empty() {
-        out.extend(local.iter().cloned());
+    if b_ins.is_empty() {
+        out.extend(a_ins.iter().cloned());
         return;
     }
-    if local == remote {
-        out.extend(local.iter().cloned());
+    if a_ins == b_ins {
+        out.extend(a_ins.iter().cloned());
         return;
     }
-    // 双方在同一位置插入了不同内容：按**内容字典序**确定性排列并去重。
-    // v1.2.8 用「本地在前、对端在后」，两端 local/remote 恰好相反，
-    // 于是同一轮算出顺序不同的两份正文（一端 1 遍、一端 2 遍），
-    // 下一轮又把它当并发分叉继续拼，形成永久振荡。
-    // 排序让 merge(base, A, B) == merge(base, B, A)，且以合并结果作为
-    // 新 base 再合并时不会把同一段落无限累积。
-    let mut all: Vec<String> = local.iter().chain(remote.iter()).cloned().collect();
+    let mut all: Vec<String> = a_ins.iter().chain(b_ins.iter()).cloned().collect();
     all.sort();
     all.dedup();
     out.extend(all);
 }
 
-/// 执行三方合并。返回自动合并结果或带冲突标记的结果。
+/// 将目标索引推进到与 `base_pos` 对应的位置（利用 `Equal` 区间偏移）。
+fn map_target_pos(target_pos: usize, prev_base_pos: usize, next_base_pos: usize) -> usize {
+    target_pos + next_base_pos.saturating_sub(prev_base_pos)
+}
+
+/// 对冲突块区间尝试行级 diff3 无冲突合并。
+/// 仅在任意行区间均无冲突时返回 `Some(merged_text)`；若存在任何行级冲突则返回 `None` 由调用方回退单个块级冲突。
+fn try_merge_lines(base_text: &str, a_text: &str, b_text: &str) -> Option<String> {
+    let base: Vec<String> = base_text.split('\n').map(str::to_string).collect();
+    let a: Vec<String> = a_text.split('\n').map(str::to_string).collect();
+    let b: Vec<String> = b_text.split('\n').map(str::to_string).collect();
+
+    let spans_a = collect_edit_spans(&base, &a);
+    let spans_b = collect_edit_spans(&base, &b);
+
+    let mut out: Vec<String> = Vec::new();
+    let mut ia = 0usize;
+    let mut ib = 0usize;
+    let mut base_pos = 0usize;
+    let mut a_pos = 0usize;
+    let mut b_pos = 0usize;
+
+    loop {
+        let next_a = spans_a.get(ia).map(|s| s.base_start);
+        let next_b = spans_b.get(ib).map(|s| s.base_start);
+        let next_start = match (next_a, next_b) {
+            (Some(sa), Some(sb)) => sa.min(sb),
+            (Some(sa), None) => sa,
+            (None, Some(sb)) => sb,
+            (None, None) => break,
+        };
+
+        if next_start > base_pos {
+            out.extend(base[base_pos..next_start].iter().cloned());
+            a_pos = map_target_pos(a_pos, base_pos, next_start);
+            b_pos = map_target_pos(b_pos, base_pos, next_start);
+            base_pos = next_start;
+        }
+
+        let a_pure_ins = spans_a
+            .get(ia)
+            .filter(|s| s.base_start == base_pos && s.base_end == base_pos)
+            .copied();
+        let b_pure_ins = spans_b
+            .get(ib)
+            .filter(|s| s.base_start == base_pos && s.base_end == base_pos)
+            .copied();
+        if a_pure_ins.is_some() || b_pure_ins.is_some() {
+            let a_slice = match a_pure_ins {
+                Some(s) => {
+                    ia += 1;
+                    a_pos = s.target_end;
+                    &a[s.target_start..s.target_end]
+                }
+                None => &[],
+            };
+            let b_slice = match b_pure_ins {
+                Some(s) => {
+                    ib += 1;
+                    b_pos = s.target_end;
+                    &b[s.target_start..s.target_end]
+                }
+                None => &[],
+            };
+            if a_slice.is_empty() {
+                out.extend(b_slice.iter().cloned());
+            } else if b_slice.is_empty() || a_slice == b_slice {
+                out.extend(a_slice.iter().cloned());
+            } else {
+                // 同一行插入点两边插入了不同内容，交回块级冲突展示
+                return None;
+            }
+            continue;
+        }
+
+        let region_lo = base_pos;
+        let mut region_hi = base_pos;
+        if let Some(s) = spans_a.get(ia).filter(|s| s.base_start == region_lo) {
+            region_hi = region_hi.max(s.base_end);
+        }
+        if let Some(s) = spans_b.get(ib).filter(|s| s.base_start == region_lo) {
+            region_hi = region_hi.max(s.base_end);
+        }
+
+        let mut a_end = a_pos;
+        let mut b_end = b_pos;
+        let mut last_a_base = region_lo;
+        let mut last_b_base = region_lo;
+        loop {
+            let mut extended = false;
+            while let Some(s) = spans_a.get(ia).filter(|s| s.base_start < region_hi) {
+                a_end = s.target_end;
+                last_a_base = s.base_end;
+                if s.base_end > region_hi {
+                    region_hi = s.base_end;
+                    extended = true;
+                }
+                ia += 1;
+            }
+            while let Some(s) = spans_b.get(ib).filter(|s| s.base_start < region_hi) {
+                b_end = s.target_end;
+                last_b_base = s.base_end;
+                if s.base_end > region_hi {
+                    region_hi = s.base_end;
+                    extended = true;
+                }
+                ib += 1;
+            }
+            if !extended {
+                break;
+            }
+        }
+        a_end = map_target_pos(a_end, last_a_base, region_hi);
+        b_end = map_target_pos(b_end, last_b_base, region_hi);
+
+        let base_slice = &base[region_lo..region_hi];
+        let a_slice = &a[a_pos..a_end];
+        let b_slice = &b[b_pos..b_end];
+
+        if a_slice == b_slice || b_slice == base_slice {
+            out.extend(a_slice.iter().cloned());
+        } else if a_slice == base_slice {
+            out.extend(b_slice.iter().cloned());
+        } else {
+            return None;
+        }
+
+        base_pos = region_hi;
+        a_pos = a_end;
+        b_pos = b_end;
+    }
+
+    if base_pos < base.len() {
+        out.extend(base[base_pos..].iter().cloned());
+    }
+    Some(out.join("\n"))
+}
+
+/// 执行确定性对称三方合并。返回自动合并结果或带干净冲突标记的结果。
 ///
-/// v1.2.9：入口先做**确定性规范化**。主动端与被动端调用本函数时
-/// `local`/`remote` 恰好是相反的两版，若函数结果依赖参数顺序，两端就会
-/// 算出不同正文，下一轮再被判为并发分叉 —— 这是永久振荡的根因之一。
-/// 按正文内容字典序固定参数顺序后，`merge(base, A, B) == merge(base, B, A)`
-/// 恒成立，两端无需中心裁判也能各自算出同一份结果。
+/// 入口按正文内容字典序固定 `(a_text, b_text)` 参数顺序，保证
+/// `merge(base, A, B) == merge(base, B, A)` 恒成立，双端各自算出逐字节一致的结果。
 pub fn merge_blocks(base_text: &str, local_text: &str, remote_text: &str) -> MergeOutcome {
-    let (local_text, remote_text) = if local_text <= remote_text {
+    let (a_text, b_text) = if local_text <= remote_text {
         (local_text, remote_text)
     } else {
         (remote_text, local_text)
     };
-    let base = split_blocks(base_text);
-    let local = split_blocks(local_text);
-    let remote = split_blocks(remote_text);
 
-    let (local_map, local_inserts) = diff_against_base(&base, &local);
-    let (remote_map, remote_inserts) = diff_against_base(&base, &remote);
+    if a_text == b_text {
+        return MergeOutcome::Clean {
+            content: a_text.to_string(),
+        };
+    }
+    if a_text == base_text {
+        return MergeOutcome::Clean {
+            content: b_text.to_string(),
+        };
+    }
+    if b_text == base_text {
+        return MergeOutcome::Clean {
+            content: a_text.to_string(),
+        };
+    }
+
+    let base = split_blocks(base_text);
+    let a = split_blocks(a_text);
+    let b = split_blocks(b_text);
+
+    let spans_a = collect_edit_spans(&base, &a);
+    let spans_b = collect_edit_spans(&base, &b);
 
     let mut out: Vec<String> = Vec::new();
     let mut conflicts: Vec<ConflictBlock> = Vec::new();
+    let mut ia = 0usize;
+    let mut ib = 0usize;
+    let mut base_pos = 0usize;
+    let mut a_pos = 0usize;
+    let mut b_pos = 0usize;
 
-    for k in 0..=base.len() {
-        // 1) 合并插入点 k 之前双方新增的块
-        let li = local_inserts.get(&k).cloned().unwrap_or_default();
-        let ri = remote_inserts.get(&k).cloned().unwrap_or_default();
-        merge_insertions(&li, &ri, &mut out);
+    loop {
+        let next_a = spans_a.get(ia).map(|s| s.base_start);
+        let next_b = spans_b.get(ib).map(|s| s.base_start);
+        let next_start = match (next_a, next_b) {
+            (Some(sa), Some(sb)) => sa.min(sb),
+            (Some(sa), None) => sa,
+            (None, Some(sb)) => sb,
+            (None, None) => break,
+        };
 
-        if k == base.len() {
-            break;
+        // 1) 输出未变更的共同 Equal 块
+        if next_start > base_pos {
+            out.extend(base[base_pos..next_start].iter().cloned());
+            a_pos = map_target_pos(a_pos, base_pos, next_start);
+            b_pos = map_target_pos(b_pos, base_pos, next_start);
+            base_pos = next_start;
         }
 
-        // 2) 合并 base[k] 这块本身
-        let base_block = &base[k];
-        let local_block = local_map[k].clone();
-        let remote_block = remote_map[k].clone();
-        let local_changed = local_block.as_deref() != Some(base_block.as_str());
-        let remote_changed = remote_block.as_deref() != Some(base_block.as_str());
+        // 2) 若在 base_pos 处存在纯插入 span（base_start == base_end == base_pos），成对确定性保留去重
+        let a_pure_ins = spans_a
+            .get(ia)
+            .filter(|s| s.base_start == base_pos && s.base_end == base_pos)
+            .copied();
+        let b_pure_ins = spans_b
+            .get(ib)
+            .filter(|s| s.base_start == base_pos && s.base_end == base_pos)
+            .copied();
+        if a_pure_ins.is_some() || b_pure_ins.is_some() {
+            let a_slice = match a_pure_ins {
+                Some(s) => {
+                    ia += 1;
+                    a_pos = s.target_end;
+                    &a[s.target_start..s.target_end]
+                }
+                None => &[],
+            };
+            let b_slice = match b_pure_ins {
+                Some(s) => {
+                    ib += 1;
+                    b_pos = s.target_end;
+                    &b[s.target_start..s.target_end]
+                }
+                None => &[],
+            };
+            merge_insertions(a_slice, b_slice, &mut out);
+            continue;
+        }
 
-        match (local_block, remote_block) {
-            (Some(lv), Some(rv)) => {
-                if lv == rv {
-                    // 两边一致（含两边都没改）
-                    out.push(lv);
-                } else if !local_changed {
-                    // 只有对端改了 → 采纳对端
-                    out.push(rv);
-                } else if !remote_changed {
-                    // 只有本地改了 → 采纳本地
-                    out.push(lv);
-                } else {
-                    // 两边都改且不同 → 冲突
-                    push_conflict(
-                        &mut out,
-                        &mut conflicts,
-                        k,
-                        Some(base_block.clone()),
-                        Some(lv),
-                        Some(rv),
-                    );
+        // 3) 非空修改区间 [region_lo..region_hi]：吸收两侧全部重叠编辑，直至重新回到共同 Equal 锚点
+        let region_lo = base_pos;
+        let mut region_hi = base_pos;
+        if let Some(s) = spans_a.get(ia).filter(|s| s.base_start == region_lo) {
+            region_hi = region_hi.max(s.base_end);
+        }
+        if let Some(s) = spans_b.get(ib).filter(|s| s.base_start == region_lo) {
+            region_hi = region_hi.max(s.base_end);
+        }
+
+        let mut a_end = a_pos;
+        let mut b_end = b_pos;
+        let mut last_a_base = region_lo;
+        let mut last_b_base = region_lo;
+        loop {
+            let mut extended = false;
+            while let Some(s) = spans_a.get(ia).filter(|s| s.base_start < region_hi) {
+                a_end = s.target_end;
+                last_a_base = s.base_end;
+                if s.base_end > region_hi {
+                    region_hi = s.base_end;
+                    extended = true;
                 }
+                ia += 1;
             }
-            (None, None) => {
-                // 两边都删除 → 保持删除
-            }
-            (None, Some(rv)) => {
-                // 本地删除
-                if remote_changed {
-                    // 对端改了同一块：删除 vs 修改 → 冲突，保留对端改动
-                    push_conflict(
-                        &mut out,
-                        &mut conflicts,
-                        k,
-                        Some(base_block.clone()),
-                        None,
-                        Some(rv),
-                    );
+            while let Some(s) = spans_b.get(ib).filter(|s| s.base_start < region_hi) {
+                b_end = s.target_end;
+                last_b_base = s.base_end;
+                if s.base_end > region_hi {
+                    region_hi = s.base_end;
+                    extended = true;
                 }
-                // 对端未改 → 采纳本地删除（墓碑语义，不复活）
+                ib += 1;
             }
-            (Some(lv), None) => {
-                // 对端删除
-                if local_changed {
-                    // 本地改了同一块：修改 vs 删除 → 冲突，保留本地改动
-                    push_conflict(
-                        &mut out,
-                        &mut conflicts,
-                        k,
-                        Some(base_block.clone()),
-                        Some(lv),
-                        None,
-                    );
-                }
-                // 本地未改 → 采纳对端删除
+            if !extended {
+                break;
             }
         }
+        a_end = map_target_pos(a_end, last_a_base, region_hi);
+        b_end = map_target_pos(b_end, last_b_base, region_hi);
+
+        let base_slice = &base[region_lo..region_hi];
+        let a_slice = &a[a_pos..a_end];
+        let b_slice = &b[b_pos..b_end];
+
+        if a_slice == b_slice || b_slice == base_slice {
+            out.extend(a_slice.iter().cloned());
+        } else if a_slice == base_slice {
+            out.extend(b_slice.iter().cloned());
+        } else {
+            let base_joined = join_blocks(base_slice);
+            let a_joined = join_blocks(a_slice);
+            let b_joined = join_blocks(b_slice);
+            let can_try_lines = !base_slice.is_empty()
+                && !a_slice.is_empty()
+                && !b_slice.is_empty()
+                && !contains_conflict_markers(&base_joined)
+                && !contains_conflict_markers(&a_joined)
+                && !contains_conflict_markers(&b_joined);
+
+            if can_try_lines {
+                if let Some(line_merged) = try_merge_lines(&base_joined, &a_joined, &b_joined) {
+                    out.extend(split_blocks(&line_merged));
+                    base_pos = region_hi;
+                    a_pos = a_end;
+                    b_pos = b_end;
+                    continue;
+                }
+            }
+
+            let a_opt = (!a_slice.is_empty()).then_some(a_joined);
+            let b_opt = (!b_slice.is_empty()).then_some(b_joined);
+            push_conflict(
+                &mut out,
+                &mut conflicts,
+                region_lo,
+                Some(base_joined),
+                a_opt,
+                b_opt,
+            );
+        }
+
+        base_pos = region_hi;
+        a_pos = a_end;
+        b_pos = b_end;
+    }
+
+    if base_pos < base.len() {
+        out.extend(base[base_pos..].iter().cloned());
     }
 
     let content = join_blocks(&out);
@@ -386,8 +565,12 @@ mod tests {
         let remote = "远端的新笔记内容";
 
         let result = merge_blocks("", local, remote);
-        assert!(blocks(result.content()).iter().any(|b| b == "本地的新笔记内容"));
-        assert!(blocks(result.content()).iter().any(|b| b == "远端的新笔记内容"));
+        assert!(blocks(result.content())
+            .iter()
+            .any(|b| b == "本地的新笔记内容"));
+        assert!(blocks(result.content())
+            .iter()
+            .any(|b| b == "远端的新笔记内容"));
     }
 
     // ---------- v1.2.9：确定性收敛（双端振荡回归） ----------
@@ -398,7 +581,11 @@ mod tests {
         let b = "第一段\n\n第二段\n\n第三段（B改）";
         let ab = merge_blocks(base, a, b);
         let ba = merge_blocks(base, b, a);
-        assert_eq!(ab.content(), ba.content(), "交换两端参数必须得到逐字节相同的结果");
+        assert_eq!(
+            ab.content(),
+            ba.content(),
+            "交换两端参数必须得到逐字节相同的结果"
+        );
         assert_eq!(ab.is_conflict(), ba.is_conflict());
     }
 
@@ -411,8 +598,14 @@ mod tests {
         let ba = merge_blocks(base, b, a);
         assert_eq!(ab.content(), ba.content());
         let bs = blocks(ab.content());
-        assert_eq!(bs.iter().filter(|x| x.as_str() == "来自 A 的段落").count(), 1);
-        assert_eq!(bs.iter().filter(|x| x.as_str() == "来自 B 的段落").count(), 1);
+        assert_eq!(
+            bs.iter().filter(|x| x.as_str() == "来自 A 的段落").count(),
+            1
+        );
+        assert_eq!(
+            bs.iter().filter(|x| x.as_str() == "来自 B 的段落").count(),
+            1
+        );
     }
 
     #[test]
@@ -432,5 +625,84 @@ mod tests {
         let again = merge_blocks(&converged, &converged, &converged);
         assert!(!again.is_conflict());
         assert_eq!(again.content(), converged, "重复同步不得再增长正文");
+    }
+
+    // ---------- bug-12.25 回归：段落拆/合不产生假删除与块外重复 ----------
+    #[test]
+    fn split_paragraph_vs_inline_edit_has_no_duplication_or_fake_deletion() {
+        let base = "- [ ]\n![](a.png)\n说明文字";
+        let inline = "- [ ] ![](a.png)\n说明文字";
+        let split = "- [ ]\n\n![](a.png)\n说明文字";
+
+        let ab = merge_blocks(base, inline, split);
+        let ba = merge_blocks(base, split, inline);
+        assert!(ab.is_conflict());
+        assert_eq!(ab.content(), ba.content(), "交换参数必须逐字节对称");
+        assert!(
+            !ab.content().contains("已删除"),
+            "拆段冲突不得出现假删除标记: {}",
+            ab.content()
+        );
+        assert_eq!(
+            ab.content().matches("<<<<<<<").count(),
+            1,
+            "只应生成 1 个冲突块: {}",
+            ab.content()
+        );
+        assert_eq!(
+            ab.content().matches("说明文字").count(),
+            2,
+            "说明文字只能出现在冲突双方内，绝不能在块外重复: {}",
+            ab.content()
+        );
+    }
+
+    #[test]
+    fn split_paragraph_vs_non_overlapping_tail_edit_auto_merges_cleanly() {
+        let base = "- [ ]\n![](a.png)\n说明文字";
+        let split = "- [ ]\n\n![](a.png)\n说明文字";
+        let tail_edit = "- [ ]\n![](a.png)\n说明文字【已解决】";
+
+        let ab = merge_blocks(base, split, tail_edit);
+        let ba = merge_blocks(base, tail_edit, split);
+        assert!(
+            !ab.is_conflict(),
+            "一端加空行拆段、另一端改段尾应行级无冲突合并: {}",
+            ab.content()
+        );
+        assert_eq!(ab.content(), ba.content());
+        assert_eq!(ab.content(), "- [ ]\n\n![](a.png)\n说明文字【已解决】");
+    }
+
+    #[test]
+    fn join_paragraphs_vs_edit_has_no_duplication_or_fake_deletion() {
+        let base = "- [ ]\n\n![](a.png)\n说明文字";
+        let joined = "- [ ]\n![](a.png)\n说明文字";
+        let edited = "- [ ]\n\n![](a.png)\n说明文字【已改】";
+
+        let ab = merge_blocks(base, joined, edited);
+        let ba = merge_blocks(base, edited, joined);
+        assert!(
+            !ab.is_conflict(),
+            "并段与非重叠段尾修改应行级无冲突合并: {}",
+            ab.content()
+        );
+        assert_eq!(ab.content(), ba.content());
+        assert_eq!(ab.content(), "- [ ]\n![](a.png)\n说明文字【已改】");
+        assert!(!ab.content().contains("已删除"));
+    }
+
+    #[test]
+    fn atomic_conflict_block_with_blank_lines_is_not_shattered_on_remerge() {
+        let conflict_block = "<<<<<<< 版本 A\n- [ ] ![](a.png)\n说明\n=======\n- [ ]\n\n![](a.png)\n说明\n>>>>>>> 版本 B";
+        let base = format!("开头\n\n{conflict_block}\n\n结尾");
+        let a = format!("开头已改\n\n{conflict_block}\n\n结尾");
+        let b = format!("开头\n\n{conflict_block}\n\n结尾已改");
+
+        let merged = merge_blocks(&base, &a, &b);
+        assert!(!merged.is_conflict(), "修改无关段不应破坏含空行冲突块");
+        assert_eq!(merged.content().matches(conflict_block).count(), 1);
+        assert!(merged.content().contains("开头已改"));
+        assert!(merged.content().contains("结尾已改"));
     }
 }

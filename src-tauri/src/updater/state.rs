@@ -57,6 +57,17 @@ fn load_with_current_version_unlocked(
 
 fn normalize_state(mut state: UpdateStateDto, current_version: &str) -> UpdateStateDto {
     state.current_version = current_version.to_string();
+    if !matches!(
+        state.status,
+        UpdateStatus::Installing | UpdateStatus::InstallScheduled
+    ) && state
+        .latest_version
+        .as_deref()
+        .is_some_and(|latest| is_target_version_satisfied(latest, current_version))
+    {
+        return stale_update_reset_state(&state, current_version);
+    }
+
     let asset_missing = state
         .asset_path
         .as_deref()
@@ -108,7 +119,24 @@ pub fn recover_with_current_version(
     current_version: &str,
 ) -> Result<UpdateStateDto, AppError> {
     let _lock = acquire_update_state_lock(&paths.state_path()).map_err(map_state_lock_error)?;
+    let stale_asset_path = fs::read_to_string(paths.state_path())
+        .ok()
+        .and_then(|raw| serde_json::from_str::<UpdateStateDto>(&raw).ok())
+        .filter(|raw| {
+            !matches!(
+                raw.status,
+                UpdateStatus::Installing | UpdateStatus::InstallScheduled
+            ) && raw
+                .latest_version
+                .as_deref()
+                .is_some_and(|latest| is_target_version_satisfied(latest, current_version))
+        })
+        .and_then(|raw| raw.asset_path);
+
     let mut state = load_with_current_version_unlocked(paths, current_version)?;
+    if stale_asset_path.is_some() {
+        remove_download_dir(stale_asset_path);
+    }
 
     match state.status {
         UpdateStatus::Checking => {
@@ -131,9 +159,7 @@ pub fn recover_with_current_version(
             save_unlocked(paths, &state)?;
         }
         UpdateStatus::Installing | UpdateStatus::InstallScheduled => {
-            if state.status == UpdateStatus::Installing
-                && installed_version_matches_target(&state, current_version)
-            {
+            if installed_version_matches_target(&state, current_version) {
                 let asset_path = state.asset_path.clone();
                 state = verified_install_state(state, current_version);
                 save_unlocked(paths, &state)?;
@@ -188,18 +214,28 @@ fn map_state_lock_error(error: io::Error) -> AppError {
     error.into()
 }
 
+fn is_target_version_satisfied(latest_version: &str, current_version: &str) -> bool {
+    match (
+        version::normalize_version(current_version),
+        version::normalize_version(latest_version),
+    ) {
+        (Ok(current), Ok(target)) => current >= target,
+        _ => current_version.trim() == latest_version.trim(),
+    }
+}
+
 fn installed_version_matches_target(state: &UpdateStateDto, current_version: &str) -> bool {
     let Some(target_version) = state.latest_version.as_deref() else {
         return false;
     };
 
-    match (
-        version::normalize_version(current_version),
-        version::normalize_version(target_version),
-    ) {
-        (Ok(current), Ok(target)) => current == target,
-        _ => current_version.trim() == target_version.trim(),
-    }
+    is_target_version_satisfied(target_version, current_version)
+}
+
+fn stale_update_reset_state(previous: &UpdateStateDto, current_version: &str) -> UpdateStateDto {
+    let mut next = UpdateStateDto::idle_with_version(current_version);
+    next.channel = previous.channel.clone();
+    next
 }
 
 fn verified_install_state(previous: UpdateStateDto, current_version: &str) -> UpdateStateDto {
@@ -484,5 +520,101 @@ mod tests {
             "updateStateCorrupted"
         );
         assert!(paths.state_path().exists());
+    }
+
+    #[test]
+    fn clears_stale_available_version_when_runtime_version_is_newer() {
+        let paths = test_paths("state-stale-available");
+        let mut state = UpdateStateDto::idle_with_version("5.0.0");
+        state.status = UpdateStatus::Available;
+        state.channel = UpdateChannel::Beta;
+        state.latest_version = Some("5.0.1".into());
+        state.checked_at = Some(chrono::Utc::now());
+        state.asset_name = Some("suji-desktop-v5.0.1-x64-setup.exe".into());
+        state.asset_size = Some(1234);
+        save(&paths, &state).expect("save stale available state");
+
+        let loaded = load_with_current_version(&paths, "5.0.2").expect("load normalized state");
+
+        assert_eq!(loaded.status, UpdateStatus::Idle);
+        assert_eq!(loaded.current_version, "5.0.2");
+        assert_eq!(loaded.latest_version, None);
+        assert_eq!(loaded.checked_at, None);
+        assert_eq!(loaded.channel, UpdateChannel::Beta);
+        assert_eq!(loaded.asset_name, None);
+        assert_eq!(loaded.asset_size, None);
+    }
+
+    #[test]
+    fn clears_stale_downloaded_version_and_removes_download_dir_when_runtime_version_is_newer() {
+        let paths = test_paths("state-stale-downloaded-cleanup");
+        let asset_path = paths
+            .downloads_dir()
+            .join("5.0.1")
+            .join("suji-desktop-v5.0.1-x64-setup.exe");
+        fs::create_dir_all(asset_path.parent().expect("asset parent")).expect("create asset dir");
+        fs::write(&asset_path, b"old setup").expect("write old asset");
+
+        let mut state = UpdateStateDto::idle_with_version("5.0.0");
+        state.status = UpdateStatus::Downloaded;
+        state.latest_version = Some("5.0.1".into());
+        state.asset_path = Some(asset_path.to_string_lossy().to_string());
+        state.asset_size = Some(9);
+        save(&paths, &state).expect("save stale downloaded state");
+
+        let recovered = recover_with_current_version(&paths, "5.0.2").expect("recover state");
+
+        assert_eq!(recovered.status, UpdateStatus::Idle);
+        assert_eq!(recovered.current_version, "5.0.2");
+        assert_eq!(recovered.latest_version, None);
+        assert_eq!(recovered.asset_path, None);
+        assert!(!paths.downloads_dir().join("5.0.1").exists());
+    }
+
+    #[test]
+    fn clears_stale_downloaded_version_with_missing_asset_without_marking_failed() {
+        let paths = test_paths("state-stale-downloaded-missing");
+        let mut state = UpdateStateDto::idle_with_version("5.0.0");
+        state.status = UpdateStatus::Downloaded;
+        state.latest_version = Some("5.0.1".into());
+        state.asset_path = Some(
+            paths
+                .downloads_dir()
+                .join("5.0.1")
+                .join("missing.exe")
+                .to_string_lossy()
+                .to_string(),
+        );
+        save(&paths, &state).expect("save stale downloaded state");
+
+        let loaded = load_with_current_version(&paths, "5.0.2").expect("load normalized state");
+
+        assert_eq!(loaded.status, UpdateStatus::Idle);
+        assert_eq!(loaded.latest_version, None);
+        assert_eq!(loaded.last_error, None);
+    }
+
+    #[test]
+    fn finalizes_installing_state_when_runtime_version_exceeds_target() {
+        let paths = test_paths("state-recover-install-newer");
+        let asset_path = paths.downloads_dir().join("1.0.5").join("asset.zip");
+        fs::create_dir_all(asset_path.parent().expect("asset parent")).expect("create asset dir");
+        fs::write(&asset_path, b"installable asset").expect("write asset");
+
+        let mut state = UpdateStateDto::idle();
+        state.status = UpdateStatus::Installing;
+        state.current_version = "1.0.3".into();
+        state.latest_version = Some("1.0.5".into());
+        state.channel = UpdateChannel::Stable;
+        state.asset_path = Some(asset_path.to_string_lossy().to_string());
+        state.asset_size = Some(17);
+        save(&paths, &state).expect("save installing state");
+
+        let recovered = recover_with_current_version(&paths, "1.0.6").expect("recover state");
+
+        assert_eq!(recovered.status, UpdateStatus::Idle);
+        assert_eq!(recovered.current_version, "1.0.6");
+        assert_eq!(recovered.latest_version, None);
+        assert!(!paths.downloads_dir().join("1.0.5").exists());
     }
 }

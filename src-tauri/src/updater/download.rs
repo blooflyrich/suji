@@ -1430,7 +1430,8 @@ mod tests {
             result.asset_path.as_deref(),
             Some(final_path.to_string_lossy().as_ref())
         );
-        let saved_state = state::load(&paths).expect("load saved state");
+        let saved_state =
+            state::load_with_current_version(&paths, "1.0.3").expect("load saved state");
         assert_eq!(saved_state.status, UpdateStatus::Downloaded);
         assert_eq!(
             saved_state.asset_path.as_deref(),
@@ -1559,7 +1560,8 @@ mod tests {
 
         assert_eq!(result.status, UpdateStatus::Downloaded);
         assert_eq!(result.source, Some(DownloadSourceUsed::Github));
-        let saved_state = state::load(&paths).expect("load saved state");
+        let saved_state =
+            state::load_with_current_version(&paths, "1.0.3").expect("load saved state");
         assert_eq!(saved_state.status, UpdateStatus::Downloaded);
         assert_eq!(saved_state.source, Some(DownloadSourceUsed::Github));
         assert_eq!(
@@ -1613,7 +1615,8 @@ mod tests {
             .expect_err("unknown install kind should be rejected");
 
         assert_eq!(error.code, "updatePlatformUnsupported");
-        let saved_state = state::load(&paths).expect("load failed state");
+        let saved_state =
+            state::load_with_current_version(&paths, "1.0.3").expect("load failed state");
         assert_eq!(saved_state.status, UpdateStatus::Failed);
         assert_eq!(
             saved_state
@@ -1649,7 +1652,8 @@ mod tests {
             .expect_err("portable install kind should be rejected");
 
         assert_eq!(error.code, "updatePortableManualOnly");
-        let saved_state = state::load(&paths).expect("load failed state");
+        let saved_state =
+            state::load_with_current_version(&paths, "1.0.3").expect("load failed state");
         assert_eq!(saved_state.status, UpdateStatus::Failed);
         assert_eq!(
             saved_state

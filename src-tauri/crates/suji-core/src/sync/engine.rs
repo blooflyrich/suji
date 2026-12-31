@@ -17,6 +17,7 @@ use base64::{engine::general_purpose::STANDARD, Engine as _};
 use tokio::sync::Mutex;
 
 use crate::data::{
+    blocks::contains_conflict_markers,
     hash::{content_hash, sha256_hex},
     merge::merge_blocks,
     model::{AttachmentMeta, DocState, NoteSyncMeta, SyncState},
@@ -1009,6 +1010,7 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
             };
 
             let degraded = trusted_base.is_none() || streak >= MERGE_STREAK_LIMIT;
+            let mut effective_degraded = degraded;
             let (content, outcome_conflict) = if degraded {
                 // 确定性 LWW：选 (updated_at, rev, hash) 最大者，两端结果相同。
                 let winner = if (x.updated_at, x.rev, &x.content_hash)
@@ -1020,13 +1022,30 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 };
                 (winner.content.clone(), true)
             } else {
-                let outcome =
-                    merge_blocks(trusted_base.as_deref().unwrap(), &x.content, &y.content);
+                let base_str = trusted_base.as_deref().unwrap();
+                let outcome = merge_blocks(base_str, &x.content, &y.content);
                 let conflict = outcome.is_conflict();
-                (outcome.content().to_string(), conflict)
+                let has_existing_markers = contains_conflict_markers(&x.content)
+                    || contains_conflict_markers(&y.content)
+                    || contains_conflict_markers(base_str);
+                if conflict && has_existing_markers {
+                    // 防嵌套冲突降级：已含未解决冲突标记的文档再次发生冲突时，不再写入嵌套 `<<<<<<<`，
+                    // 改为确定性 LWW 收敛并保留干净双版本冲突副本供人工核对。
+                    effective_degraded = true;
+                    let winner = if (x.updated_at, x.rev, &x.content_hash)
+                        >= (y.updated_at, y.rev, &y.content_hash)
+                    {
+                        x
+                    } else {
+                        y
+                    };
+                    (winner.content.clone(), true)
+                } else {
+                    (outcome.content().to_string(), conflict)
+                }
             };
 
-            if degraded || outcome_conflict {
+            if effective_degraded || outcome_conflict {
                 conflicts += 1;
                 // 归档两版**干净的原文**：合并结果已经带冲突标记，再存一份
                 // 只是重复；真正需要留底的是裁决前的两个原始版本。
@@ -1061,16 +1080,19 @@ impl<D: SyncDataStore, T: PeerTransport> SyncEngine<D, T> {
                 return Err(self.fail(SyncPhase::Commit, &e));
             }
             set_converged_doc(&mut new_state, doc_id, doc);
-            if degraded {
+            if effective_degraded {
                 // 强制收敛：清掉熔断计数，本轮结果就是双方共同版本。
                 new_state.merge_streak.remove(doc_id);
-                self.diag.log(
-                    SyncPhase::Merge,
-                    "warn",
+                let reason = if degraded {
                     format!(
                         "{doc_id} 无可信基准或连续分叉 {streak} 轮，已确定性裁决强制收敛并保留冲突副本"
-                    ),
-                );
+                    )
+                } else {
+                    format!(
+                        "{doc_id} 仍含未解决冲突标记且再次冲突，已防止嵌套冲突标记并确定性收敛（干净双版本已留存冲突副本）"
+                    )
+                };
+                self.diag.log(SyncPhase::Merge, "warn", reason);
             } else {
                 new_state
                     .merge_streak

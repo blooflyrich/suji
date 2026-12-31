@@ -1587,7 +1587,8 @@ mod tests {
             .expect_err("unconfigured providers should fail");
 
         assert_eq!(error.code, "updateSourceNotConfigured");
-        let saved_state = state::load(&paths).expect("load failed state");
+        let saved_state =
+            state::load_with_current_version(&paths, "1.0.3").expect("load failed state");
         assert_eq!(saved_state.status, UpdateStatus::Failed);
         assert_eq!(saved_state.latest_version.as_deref(), Some("1.0.5"));
         assert_eq!(

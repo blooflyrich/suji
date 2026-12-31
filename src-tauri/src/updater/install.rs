@@ -1014,7 +1014,7 @@ mod tests {
             .run(&paths, state.clone())
             .expect("install launch should succeed");
 
-        let saved = state::load(&paths).expect("load saved state");
+        let saved = state::load_with_current_version(&paths, "1.0.3").expect("load saved state");
         assert_eq!(result.status, UpdateStatus::InstallScheduled);
         assert_eq!(result.mode, UpdateInstallMode::Apply);
         assert_eq!(saved.status, UpdateStatus::InstallScheduled);
@@ -1057,7 +1057,7 @@ mod tests {
             .run(&paths, downloaded_state(&paths))
             .expect("test validation should succeed");
 
-        let saved = state::load(&paths).expect("load saved state");
+        let saved = state::load_with_current_version(&paths, "1.0.3").expect("load saved state");
         assert_eq!(result.status, UpdateStatus::Downloaded);
         assert_eq!(result.mode, UpdateInstallMode::Test);
         assert_eq!(saved.status, UpdateStatus::Downloaded);
@@ -1155,7 +1155,7 @@ mod tests {
             .run(&paths, downloaded_state(&paths))
             .expect_err("spawn failure should surface");
 
-        let saved = state::load(&paths).expect("load failed state");
+        let saved = state::load_with_current_version(&paths, "1.0.3").expect("load failed state");
         assert_eq!(error.code, "updateInstallSpawnFailed");
         assert_eq!(saved.status, UpdateStatus::Failed);
     }
@@ -1182,7 +1182,7 @@ mod tests {
             .run(&paths, downloaded_state(&paths))
             .expect_err("persisted helper failure should surface");
 
-        let saved = state::load(&paths).expect("load failed state");
+        let saved = state::load_with_current_version(&paths, "1.0.3").expect("load failed state");
         assert_eq!(error.code, "updateInstallInstallerFailed");
         assert_eq!(saved.status, UpdateStatus::Failed);
         assert_eq!(
