@@ -22,6 +22,7 @@ import { convertFileSrc } from "@tauri-apps/api/core";
 import type { Components, ExtraProps } from "react-markdown";
 import "katex/dist/katex.min.css";
 import remarkAlerts from "./remarkAlerts";
+import remarkBareTaskLists from "./remarkBareTaskLists";
 import remarkBreaks from "./remarkBreaks";
 import rehypeTaskLists from "./rehypeTaskLists";
 import { resolveMarkdownImageSrc } from "./imageSrc";
@@ -102,23 +103,27 @@ const TaskListContext = createContext<((offset: number, checked: boolean) => voi
 
 const remarkPluginsDefaultWithMath = [
   remarkGfm,
+  remarkBareTaskLists,
   remarkMath,
   remarkAlerts,
   [remarkBreaks, { htmlMedia: false }],
 ] as Parameters<typeof Markdown>[0]["remarkPlugins"];
 const remarkPluginsDefaultNoMath = [
   remarkGfm,
+  remarkBareTaskLists,
   remarkAlerts,
   [remarkBreaks, { htmlMedia: false }],
 ] as Parameters<typeof Markdown>[0]["remarkPlugins"];
 const remarkPluginsWithHtmlWithMath = [
   remarkGfm,
+  remarkBareTaskLists,
   remarkMath,
   remarkAlerts,
   [remarkBreaks, { htmlMedia: true }],
 ] as Parameters<typeof Markdown>[0]["remarkPlugins"];
 const remarkPluginsWithHtmlNoMath = [
   remarkGfm,
+  remarkBareTaskLists,
   remarkAlerts,
   [remarkBreaks, { htmlMedia: true }],
 ] as Parameters<typeof Markdown>[0]["remarkPlugins"];

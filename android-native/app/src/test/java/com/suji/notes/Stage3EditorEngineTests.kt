@@ -417,4 +417,98 @@ class Stage3EditorEngineTests {
         assertEquals("NOTE", quote.alertType)
         assertEquals("提示1\n提示2", plainText((quote.children.single() as com.suji.notes.ui.editor.MdBlock.ParagraphBlock).inlines))
     }
+
+    @Test
+    fun centeredCursorGeometryAvoidsCoveringNarrowBangGlyph() {
+        // 3.5x 密度下 1.5dp 光标宽 5.25px，居中在 cursorLeft=138f 时右缘 140.625f < 142f（! 竖干左沿）
+        val geom = com.suji.notes.ui.editor.computeCenteredCursorGeometry(
+            cursorLeft = 138f,
+            cursorTop = 100f,
+            cursorBottom = 180f,
+            fontSizePx = 42f,
+            strokeWidthPx = 5.25f,
+            containerWidthPx = 900f
+        )
+        assertEquals(138f, geom.centerX, 0.001f)
+        assertTrue(geom.centerX + 5.25f * 0.5f < 142f)
+        // 垂直居中且不超过行高
+        assertEquals(140f, (geom.top + geom.bottom) * 0.5f, 0.001f)
+        assertTrue(geom.top > 100f && geom.bottom < 180f)
+
+        // 左边界 cursorLeft=0f 夹紧至 halfW，防止左侧描边被裁切
+        val edge = com.suji.notes.ui.editor.computeCenteredCursorGeometry(
+            cursorLeft = 0f,
+            cursorTop = 0f,
+            cursorBottom = 60f,
+            fontSizePx = 40f,
+            strokeWidthPx = 5f,
+            containerWidthPx = 500f
+        )
+        assertEquals(2.5f, edge.centerX, 0.001f)
+    }
+
+    @Test
+    fun mediaInsertAfterBareTaskStaysInlineAndParserKeepsTaskCheckboxes() {
+        val afterSpacedTodo = MarkdownEditHelpers.insertImageMarkdown(
+            TextFieldValue("- [ ] ", TextRange(6)),
+            "images/n1/a.png"
+        )
+        assertEquals("- [ ] ![](images/n1/a.png)\n", afterSpacedTodo.text)
+
+        val afterCompactTodo = MarkdownEditHelpers.insertImageMarkdown(
+            TextFieldValue("- [ ]", TextRange(5)),
+            "images/n1/a.png"
+        )
+        assertEquals("- [ ] ![](images/n1/a.png)\n", afterCompactTodo.text)
+
+        val afterQuotedTodo = MarkdownEditHelpers.insertImageMarkdown(
+            TextFieldValue("> - [x] ", TextRange(8)),
+            "images/n1/a.png"
+        )
+        assertEquals("> - [x] ![](images/n1/a.png)\n", afterQuotedTodo.text)
+
+        val audioAfterTodo = MarkdownEditHelpers.insertAudioMarkdown(
+            TextFieldValue("- [ ] ", TextRange(6)),
+            "audio/n1/v.m4a",
+            appendAtEnd = false
+        )
+        assertEquals("- [ ] <audio src=\"audio/n1/v.m4a\" controls></audio>\n", audioAfterTodo.text)
+
+        val afterText = MarkdownEditHelpers.insertImageMarkdown(
+            TextFieldValue("正文说明", TextRange(4)),
+            "images/n1/a.png"
+        )
+        assertEquals("正文说明\n![](images/n1/a.png)\n", afterText.text)
+
+        val cases = listOf(
+            "- [ ] ![](images/n1/a.png)",
+            "- [ ] \n![](images/n1/a.png)",
+            "- [ ]\n![](images/n1/a.png)",
+            "- [ ]\n\n![](images/n1/a.png)",
+            "- [ ]![](images/n1/a.png)"
+        )
+        for (md in cases) {
+            val blocks = SujiMarkdownParser.parse(md, renderHtml = false)
+            val entry = blocks.firstOrNull() as? com.suji.notes.ui.editor.MdBlock.ListEntry
+            assertNotNull("expected ListEntry for: $md", entry)
+            assertTrue("expected isTask=true for: $md", entry!!.isTask)
+            assertFalse(
+                "unexpected literal [ ] for: $md",
+                entry.inlines.any { it is com.suji.notes.ui.editor.MdInline.TextRun && it.text.contains("[ ]") }
+            )
+            val hasImage = entry.mediaBlocks.any { it is com.suji.notes.ui.editor.MdBlock.ImageBlock } ||
+                blocks.drop(1).any { it is com.suji.notes.ui.editor.MdBlock.ImageBlock }
+            assertTrue("expected image block for: $md", hasImage)
+        }
+
+        val twoTasks = "- [ ]\n![](images/n1/a.png)\n\n- [ ] 任务2"
+        val parsedTwo = SujiMarkdownParser.parse(twoTasks, renderHtml = false)
+            .filterIsInstance<com.suji.notes.ui.editor.MdBlock.ListEntry>()
+        assertEquals(2, parsedTwo.size)
+        assertEquals(0, parsedTwo[0].taskOrdinal)
+        assertEquals(1, parsedTwo[1].taskOrdinal)
+        val toggledSecond = SujiMarkdownParser.toggleTaskCheckbox(twoTasks, 1)
+        assertTrue(toggledSecond.contains("- [ ]\n![](images/n1/a.png)"))
+        assertTrue(toggledSecond.contains("- [x] 任务2"))
+    }
 }

@@ -138,6 +138,8 @@ async function processImageFile(file: File, noteId: string, t?: TFunction): Prom
   return saveImage(noteId, new Uint8Array(buffer), ext);
 }
 
+const BARE_TASK_PREFIX_RE = /^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s*$/;
+
 export function insertTextAtCursor(
   textarea: HTMLTextAreaElement,
   setContent: (value: string) => void,
@@ -147,8 +149,15 @@ export function insertTextAtCursor(
   const end = textarea.selectionEnd ?? start;
   const before = textarea.value.slice(0, start);
   const after = textarea.value.slice(end);
-  const needsLeadingNewline = before.length > 0 && !before.endsWith("\n");
-  const insertion = (needsLeadingNewline ? "\n" : "") + text + "\n";
+  const lineBefore = before.slice(before.lastIndexOf("\n") + 1);
+  const leading = BARE_TASK_PREFIX_RE.test(lineBefore)
+    ? /[ \t]$/.test(lineBefore)
+      ? ""
+      : " "
+    : before.length > 0 && !before.endsWith("\n")
+      ? "\n"
+      : "";
+  const insertion = leading + text + "\n";
 
   textarea.focus();
   let inserted = false;

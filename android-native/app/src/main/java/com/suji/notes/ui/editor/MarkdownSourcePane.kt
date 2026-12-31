@@ -1,5 +1,6 @@
 package com.suji.notes.ui.editor
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -11,6 +12,7 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -18,16 +20,23 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -38,6 +47,58 @@ import com.suji.notes.ui.theme.LocalSujiFontFamily
 import com.suji.notes.ui.theme.SujiTokens
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+
+/** 居中光标几何参数：严格居中在字符边界 `cursorLeft`，避免 Compose 默认右偏 `2.dp` 覆盖窄字符（如 `!`）。 */
+internal data class CenteredCursorGeometry(
+    val centerX: Float,
+    val top: Float,
+    val bottom: Float
+)
+
+internal fun computeCenteredCursorGeometry(
+    cursorLeft: Float,
+    cursorTop: Float,
+    cursorBottom: Float,
+    fontSizePx: Float,
+    strokeWidthPx: Float,
+    containerWidthPx: Float
+): CenteredCursorGeometry {
+    val halfW = strokeWidthPx * 0.5f
+    val maxX = (containerWidthPx - halfW).coerceAtLeast(halfW)
+    val centerX = cursorLeft.coerceIn(halfW, maxX)
+    val lineH = (cursorBottom - cursorTop).coerceAtLeast(0f)
+    val targetH = (fontSizePx * 1.28f).coerceAtMost(lineH).coerceAtLeast(fontSizePx.coerceAtMost(lineH))
+    val vPad = ((lineH - targetH) * 0.5f).coerceAtLeast(0f)
+    return CenteredCursorGeometry(
+        centerX = centerX,
+        top = cursorTop + vPad,
+        bottom = cursorBottom - vPad
+    )
+}
+
+@Composable
+private fun rememberCenteredCursorAlpha(
+    isFocused: Boolean,
+    selection: TextRange,
+    textLength: Int
+): State<Float> {
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    val alpha = remember { Animatable(0f) }
+    val active = isFocused && windowFocused && selection.collapsed
+    LaunchedEffect(active, selection, textLength) {
+        if (!active) {
+            alpha.snapTo(0f)
+            return@LaunchedEffect
+        }
+        while (true) {
+            alpha.snapTo(1f)
+            delay(500L)
+            alpha.snapTo(0f)
+            delay(500L)
+        }
+    }
+    return alpha.asState()
+}
 
 /** 计算光标进入可见区所需的滚动目标：仅当光标越出当前可视视口（含呼吸边距）时返回新滚动像素。 */
 internal fun computeCursorVisibleScrollTarget(
@@ -153,8 +214,17 @@ fun MarkdownSourcePane(
         fontFamily = fontFamily,
         fontSize = fontSizeSp.sp,
         lineHeight = (fontSizeSp * 1.85f).sp,
-        color = colors.inkSoft
+        color = colors.inkSoft,
+        platformStyle = PlatformTextStyle(includeFontPadding = false),
+        lineHeightStyle = LineHeightStyle(
+            alignment = LineHeightStyle.Alignment.Center,
+            trim = LineHeightStyle.Trim.None
+        )
     )
+    val fontSizePx = with(density) { fontSizeSp.sp.toPx() }
+    val cursorStrokePx = with(density) { 1.5.dp.toPx() }
+    val cursorColor = colors.accent
+    val cursorAlpha = rememberCenteredCursorAlpha(isFocused, value.selection, value.text.length)
     val isLongDoc = value.text.length > MARKDOWN_HIGHLIGHT_MAX_CHARS
     val syntaxVisual = remember(isLongDoc, colors.ink, colors.inkFaint, colors.inkGhost, colors.accent, colors.paperWarm) {
         if (isLongDoc) VisualTransformation.None
@@ -173,7 +243,8 @@ fun MarkdownSourcePane(
         onTextLayout = { textLayout = it },
         textStyle = textStyle,
         visualTransformation = syntaxVisual,
-        cursorBrush = SolidColor(colors.accent),
+        // 隐藏 Compose 内置右偏 2.dp 光标，改由 decorationBox 内 drawWithContent 在字符边界居中绘制（0 重组闪烁）
+        cursorBrush = SolidColor(Color.Transparent),
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 240.dp)
@@ -182,7 +253,37 @@ fun MarkdownSourcePane(
             .focusRequester(focusRequester)
             .onFocusChanged { isFocused = it.isFocused; onFocusChanged(it.isFocused) },
         decorationBox = { inner ->
-            Box(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .drawWithContent {
+                        drawContent()
+                        val a = cursorAlpha.value
+                        val layout = textLayout
+                        val cur = latestValue.value
+                        if (a > 0.01f && layout != null && cur.selection.collapsed) {
+                            val caret = cur.selection.end.coerceIn(0, layout.layoutInput.text.length)
+                            val rect = runCatching { layout.getCursorRect(caret) }.getOrNull()
+                            if (rect != null) {
+                                val geom = computeCenteredCursorGeometry(
+                                    cursorLeft = rect.left,
+                                    cursorTop = rect.top,
+                                    cursorBottom = rect.bottom,
+                                    fontSizePx = fontSizePx,
+                                    strokeWidthPx = cursorStrokePx,
+                                    containerWidthPx = size.width
+                                )
+                                drawLine(
+                                    color = cursorColor.copy(alpha = a),
+                                    start = Offset(geom.centerX, geom.top),
+                                    end = Offset(geom.centerX, geom.bottom),
+                                    strokeWidth = cursorStrokePx,
+                                    cap = StrokeCap.Round
+                                )
+                            }
+                        }
+                    }
+            ) {
                 if (value.text.isEmpty()) {
                     Text(
                         text = "${sujiString(R.string.tr_main_editor_content_placeholder)}（键入 / 可快捷插入）",

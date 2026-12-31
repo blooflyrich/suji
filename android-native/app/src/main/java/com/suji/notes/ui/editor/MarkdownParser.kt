@@ -120,6 +120,7 @@ object SujiMarkdownParser {
     private val HTML_TAG_STRIP_RE = Regex("<[^>]+>")
     private val SLUG_STRIP_RE = Regex("""[^\p{L}\p{N}\s-]""")
     private val SLUG_WS_RE = Regex("""\s+""")
+    private val BARE_TASK_TEXT_RE = Regex("""^\[([ xX])\]$""")
     private const val URL_TRAILING_PUNCT = ".,;:!?)]。，；！？"
 
     fun parse(markdown: String, renderHtml: Boolean = true): List<MdBlock> {
@@ -520,15 +521,15 @@ object SujiMarkdownParser {
                     var item = node.firstChild
                     while (item != null) {
                         if (item is ListItem) {
-                            val marker = findTaskMarker(item)
-                            val ordinal = if (marker != null) taskCounter++ else -1
+                            val taskChecked = resolveTaskItemChecked(item)
+                            val ordinal = if (taskChecked != null) taskCounter++ else -1
                             val (inlines, media, children) = collectListItemAll(item)
                             target.add(
                                 MdBlock.ListEntry(
                                     ordered = false,
                                     index = 0,
-                                    isTask = marker != null,
-                                    checked = marker?.isChecked == true,
+                                    isTask = taskChecked != null,
+                                    checked = taskChecked == true,
                                     taskOrdinal = ordinal,
                                     inlines = inlines,
                                     mediaBlocks = media,
@@ -544,15 +545,15 @@ object SujiMarkdownParser {
                     var item = node.firstChild
                     while (item != null) {
                         if (item is ListItem) {
-                            val marker = findTaskMarker(item)
-                            val ordinal = if (marker != null) taskCounter++ else -1
+                            val taskChecked = resolveTaskItemChecked(item)
+                            val ordinal = if (taskChecked != null) taskCounter++ else -1
                             val (inlines, media, children) = collectListItemAll(item)
                             target.add(
                                 MdBlock.ListEntry(
                                     ordered = true,
                                     index = idx++,
-                                    isTask = marker != null,
-                                    checked = marker?.isChecked == true,
+                                    isTask = taskChecked != null,
+                                    checked = taskChecked == true,
                                     taskOrdinal = ordinal,
                                     inlines = inlines,
                                     mediaBlocks = media,
@@ -755,6 +756,25 @@ object SujiMarkdownParser {
     }
 
     private fun parseAttrs(raw: String): Map<String, String> = MarkdownMathAndMutations.parseAttrs(raw)
+
+    private fun resolveTaskItemChecked(item: ListItem): Boolean? {
+        findTaskMarker(item)?.let { return it.isChecked }
+        val para = item.firstChild as? Paragraph ?: return null
+        val first = para.firstChild as? Text ?: return null
+        val m = BARE_TASK_TEXT_RE.matchEntire(first.literal) ?: return null
+        val next = first.next
+        val validFollowing = next == null ||
+            next is SoftLineBreak ||
+            next is HardLineBreak ||
+            next is Image ||
+            next is HtmlInline
+        if (!validFollowing) return null
+        first.unlink()
+        if (next is SoftLineBreak || next is HardLineBreak) {
+            next.unlink()
+        }
+        return m.groupValues[1].equals("x", ignoreCase = true)
+    }
 
     private fun findTaskMarker(item: ListItem): TaskListItemMarker? {
         var c = item.firstChild

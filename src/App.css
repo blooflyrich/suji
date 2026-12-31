@@ -398,6 +398,7 @@ html.theme-transition .sliding-highlight {
 }
 .markdown-selectable li.floral-task-item {
   position: relative;
+  min-height: 1.9em;
   padding-left: 1.65em;
 }
 .markdown-selectable li.floral-task-item > p:first-child {

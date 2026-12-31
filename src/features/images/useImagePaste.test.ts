@@ -1,5 +1,5 @@
-import { describe, expect, test } from "vitest";
-import { extractClipboardImageFiles } from "./useImagePaste";
+import { describe, expect, test, vi } from "vitest";
+import { extractClipboardImageFiles, insertTextAtCursor } from "./useImagePaste";
 
 function mockDataTransfer(options: {
   items?: Array<{ kind: string; file: File | null }>;
@@ -63,5 +63,43 @@ describe("extractClipboardImageFiles", () => {
 
     const extracted = extractClipboardImageFiles(dt);
     expect(extracted.map((f) => f.name)).toEqual(["a.png", "b.png"]);
+  });
+});
+
+describe("insertTextAtCursor", () => {
+  function mockTextarea(value: string, start: number, end = start): HTMLTextAreaElement {
+    const el = {
+      value,
+      selectionStart: start,
+      selectionEnd: end,
+      focus: vi.fn(),
+      setSelectionRange: vi.fn((s: number, e: number) => {
+        el.selectionStart = s;
+        el.selectionEnd = e;
+      }),
+    };
+    return el as unknown as HTMLTextAreaElement;
+  }
+
+  test("keeps image markdown on the same line after a bare task prefix", () => {
+    let content = "";
+    const withSpace = mockTextarea("- [ ] ", 6);
+    insertTextAtCursor(withSpace, (v) => (content = v), "![](images/n1/a.png)");
+    expect(content).toBe("- [ ] ![](images/n1/a.png)\n");
+
+    const withoutSpace = mockTextarea("- [ ]", 5);
+    insertTextAtCursor(withoutSpace, (v) => (content = v), "![](images/n1/a.png)");
+    expect(content).toBe("- [ ] ![](images/n1/a.png)\n");
+
+    const quotedTask = mockTextarea("> - [x] ", 8);
+    insertTextAtCursor(quotedTask, (v) => (content = v), "![](images/n1/a.png)");
+    expect(content).toBe("> - [x] ![](images/n1/a.png)\n");
+  });
+
+  test("still inserts a leading newline after regular text", () => {
+    let content = "";
+    const textarea = mockTextarea("正文说明", 4);
+    insertTextAtCursor(textarea, (v) => (content = v), "![](images/n1/a.png)");
+    expect(content).toBe("正文说明\n![](images/n1/a.png)\n");
   });
 });

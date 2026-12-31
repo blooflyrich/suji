@@ -207,4 +207,22 @@ describe("MarkdownPreview", () => {
     expect(alertWithImg).not.toContain("<br/>");
     expect(alertWithImg).toMatch(/提示行1<img[^>]*\/>提示行2/);
   });
+
+  test("renders bare and image-adjacent task list items as checkboxes instead of literal [ ]", () => {
+    const cases = [
+      "- [ ] ![](images/n1/a.png)",
+      "- [ ] \n![](images/n1/a.png)",
+      "- [ ]\n![](images/n1/a.png)",
+      "- [ ]\n\n![](images/n1/a.png)",
+      "- [ ]![](images/n1/a.png)",
+    ];
+    for (const content of cases) {
+      const markup = renderToStaticMarkup(
+        <MarkdownPreview content={content} imageBaseDir="/notes" />,
+      );
+      expect(markup, content).toContain("floral-task-checkbox");
+      expect(markup, content).not.toContain("[ ]");
+      expect(markup, content).toContain("<img");
+    }
+  });
 });

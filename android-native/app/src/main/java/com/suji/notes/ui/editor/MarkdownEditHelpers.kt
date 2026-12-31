@@ -81,6 +81,17 @@ object MarkdownEditHelpers {
     private val HTML_TAG_RE = Regex("<[^>]+>")
     private val MEDIA_MD_RE = Regex("""!\[[^\]]*]\([^)]+\)""")
     private val MEDIA_HTML_RE = Regex("""<(?:img|audio)\b""", RegexOption.IGNORE_CASE)
+    private val BARE_TASK_PREFIX_RE = Regex("""^\s*(?:>\s*)*(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s*$""")
+
+    private fun resolveMediaInsertPrefix(text: String, pos: Int): String {
+        val lineStart = text.lastIndexOf('\n', (pos - 1).coerceAtLeast(0))
+            .let { if (it < 0 || pos == 0) 0 else it + 1 }
+        val lineBefore = text.substring(lineStart, pos)
+        if (BARE_TASK_PREFIX_RE.matches(lineBefore)) {
+            return if (lineBefore.endsWith(' ') || lineBefore.endsWith('\t')) "" else " "
+        }
+        return if (pos > 0 && text[pos - 1] != '\n') "\n" else ""
+    }
 
     fun applyFormat(value: TextFieldValue, action: MarkdownFormatAction): TextFieldValue {
         val text = value.text
@@ -160,7 +171,7 @@ object MarkdownEditHelpers {
         val snippet = "![$alt]($safePath)"
         val text = value.text
         val pos = value.selection.max.coerceIn(0, text.length)
-        val prefix = if (pos > 0 && text[pos - 1] != '\n') "\n" else ""
+        val prefix = resolveMediaInsertPrefix(text, pos)
         val inserted = "$prefix$snippet\n"
         val nextText = text.substring(0, pos) + inserted + text.substring(pos)
         return TextFieldValue(text = nextText, selection = TextRange(pos + inserted.length))
@@ -175,7 +186,11 @@ object MarkdownEditHelpers {
         val snippet = """<audio src="$safe" controls></audio>"""
         val text = value.text
         val pos = if (appendAtEnd) text.length else value.selection.max.coerceIn(0, text.length)
-        val prefix = if (pos > 0 && text[pos - 1] != '\n') "\n" else ""
+        val prefix = if (appendAtEnd) {
+            if (pos > 0 && text[pos - 1] != '\n') "\n" else ""
+        } else {
+            resolveMediaInsertPrefix(text, pos)
+        }
         val inserted = "$prefix$snippet\n"
         val nextText = text.substring(0, pos) + inserted + text.substring(pos)
         return TextFieldValue(text = nextText, selection = TextRange(pos + inserted.length))
